@@ -247,6 +247,7 @@ test('traduz erros do OpenRouter, preserva só Retry-After numérico e protege a
     assert.ok(!failure.message.includes(BASE.messages[0].content))
     assert.equal(calls.length, index + 1)
   }
+  assert.deepEqual(logs.map(line => line.upstreamStatus), [401, 402, 403, 404, 429, 503, 429, undefined, 429, 429])
   assert.ok(!JSON.stringify(logs).includes(KEY))
   assert.ok(!JSON.stringify(logs).includes(BASE.messages[0].content))
 })

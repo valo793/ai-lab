@@ -22,7 +22,7 @@ vi.mock('react-dom/client', async importOriginal => {
   }) }
 })
 vi.mock('../src/port', () => ({
-  conversationsEnabled: async () => true, customModelsEnabled: async () => false,
+  conversationsEnabled: async () => true, customModelsEnabled: async () => false, dictation: {},
   listModels: vi.fn(), modelSettings: {}, port: {}, prepareModel: vi.fn(), selectRoot: vi.fn(), store: {}, updater: {},
 }))
 vi.mock('@ai-lab/ui/agent', async () => {

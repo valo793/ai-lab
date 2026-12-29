@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AgentWorkspace, AppUpdate, type AppUpdater, type AgentEvent, type AgentPort, type ConversationStore, type CustomModels, type ModelInfo, type ModelProvider, type ModelSettingsPreview, type EventPayloads, type Permissions } from '@ai-lab/ui/agent'
+import { AgentWorkspace, AppUpdate, type AppUpdater, type Dictation, type Recorder, type AgentEvent, type AgentPort, type ConversationStore, type CustomModels, type ModelInfo, type ModelProvider, type ModelSettingsPreview, type EventPayloads, type Permissions } from '@ai-lab/ui/agent'
 
 import discountSource from '../../../fixtures/projeto-demo/src/desconto.js?raw'
 
@@ -342,10 +342,39 @@ export function DemoUpdate({ scenario }: { scenario: string | null }) {
   return kind ? <AppUpdate updater={updater} risk={scenario === 'atualizacao-rascunho' ? 'draft' : null} /> : null
 }
 
+const spokenText = 'Cria uma página com o resumo do pedido e deixa o total em destaque.'
+
+/** The browser preview never touches the real microphone. */
+function demoDictation(scenario: string | null): { dictation?: Dictation; recorder?: Recorder } {
+  if (!scenario?.startsWith('ditado')) return {}
+  let ready = !/oferta|baixando|falhou/.test(scenario)
+  return {
+    dictation: {
+      status: async () => ({ ready, megabytes: 199 }),
+      async prepare(onProgress) {
+        onProgress(scenario === 'ditado-baixando' ? 42 : 100)
+        if (scenario === 'ditado-baixando') await new Promise(() => {})
+        if (scenario === 'ditado-falhou') throw { message: 'O download parou. Confira a internet e tente de novo.' }
+        ready = true
+      },
+      transcribe: () => scenario === 'ditado-transcrevendo' ? new Promise(() => {}) : Promise.resolve(scenario === 'ditado-mudo' ? '' : spokenText),
+    },
+    async recorder() {
+      if (scenario === 'ditado-sem-microfone') throw { name: 'NotFoundError' }
+      let at = 0
+      return {
+        level: () => { at += 1; return Math.abs(Math.sin(at / 3) * Math.sin(at / 11)) * .9 },
+        lost: new Promise(() => {}), stop: async () => new Uint8Array(), cancel() {},
+      }
+    },
+  }
+}
+
 export function AgentPreview({ scenario }: { scenario: string | null }) {
   const [port] = useState(() => createMockPort(scenario))
   const [store] = useState(() => createMockStore(scenario))
   const { custom, settings } = useDemoModels(scenario)
+  const [speech] = useState(() => demoDictation(scenario))
   const configuration = scenario !== null && Object.hasOwn(configurations, scenario)
   const [settingsOpen, setSettingsOpen] = useState(configuration)
   const [settingsPreview, setSettingsPreview] = useState(() => scenario ? configurations[scenario] ?? undefined : undefined)
@@ -353,7 +382,7 @@ export function AgentPreview({ scenario }: { scenario: string | null }) {
   const stagedFiles = scenario === 'anexos' ? attachmentFiles : scenario === 'anexos-sem-imagem' ? noImageFiles : undefined
   const deepLink = hasScenario(scenario) || Boolean(delivery)
   const [catalog] = useState(() => scenario === 'anexos' ? visionModels : models)
-  return <AgentWorkspace port={port} store={store} selectRoot={async () => demoRoot} simulated models={configuration ? [...models.slice(0, 2), ...custom] : catalog}
+  return <AgentWorkspace port={port} store={store} selectRoot={async () => demoRoot} simulated {...speech} models={configuration ? [...models.slice(0, 2), ...custom] : catalog}
     customModels={configuration ? settings : undefined} settingsOpen={settingsOpen} settingsPreview={settingsPreview}
     onSettingsOpenChange={open => { if (!open) setSettingsPreview(undefined); setSettingsOpen(open) }}
     initialRoot={deepLink || stagedFiles ? demoRoot : undefined} initialPermissions={deepLink ? permissions : undefined}

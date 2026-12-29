@@ -155,6 +155,15 @@ export interface AgentPort {
   subscribe(listener: (event: AgentEvent) => void): () => void
 }
 
+/** Speech to text on the user's own computer. */
+export interface Dictation {
+  status(): Promise<{ ready: boolean; megabytes: number }>
+  /** Downloads what is missing. */
+  prepare(onProgress: (percent: number) => void): Promise<void>
+  /** Mono 16-bit samples at 16 kHz. An empty answer means that nobody spoke. */
+  transcribe(samples: Uint8Array): Promise<string>
+}
+
 export type AvailableUpdate = { version: string; current: string; notes: string[] }
 
 /** What the user would lose if the app closed right now. */

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { AgentEvent, AgentPort, AppUpdater, ConversationStore, CustomModels, ModelInfo } from '@ai-lab/ui/agent'
+import type { AgentEvent, AgentPort, AppUpdater, ConversationStore, CustomModels, Dictation, ModelInfo } from '@ai-lab/ui/agent'
 
 export const selectRoot = (start?: string) => invoke<string | null>('select_root', { start })
 export const listModels = () => invoke<ModelInfo[]>('list_models')
@@ -41,6 +41,15 @@ export const modelSettings: Omit<CustomModels, 'enabled'> = {
     input: key_from ? { ...input, key_from: key_from.replace(/^externo:/, '') } : input
   }),
   remove: id => invoke('remove_custom_model', { id: id.replace(/^externo:/, '') })
+}
+
+export const dictation: Dictation = {
+  status: () => invoke('dictation_status'),
+  async prepare(onProgress) {
+    const stop = await listen<number>('dictation-progress', event => onProgress(event.payload))
+    try { await invoke('prepare_dictation') } finally { stop() }
+  },
+  transcribe: samples => invoke('transcribe', samples),
 }
 
 export const updater: AppUpdater = {

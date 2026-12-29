@@ -46,6 +46,10 @@ it('só considera verificação com código 0 depois da última mudança', () =>
 })
 
 function workspace(...events: AgentEvent[]) {
+  return renderWorkspace(events)
+}
+
+function renderWorkspace(events: AgentEvent[], overrides?: Partial<AgentPort>) {
   let listener: (event: AgentEvent) => void
   const port: AgentPort = {
     subscribe(callback) { listener = callback; return () => {} },
@@ -57,6 +61,7 @@ function workspace(...events: AgentEvent[]) {
     cancel_task: vi.fn(),
     revert_change: vi.fn(),
     close_session: vi.fn(),
+    ...overrides,
   }
   render(<AgentWorkspace port={port} simulated models={[{ id: 'Modelo', efforts: ['low', 'xhigh'], default_effort: 'xhigh' }]} selectRoot={async () => 'C:/exemplo'} />)
   return port
@@ -176,19 +181,6 @@ it('ao abrir, espera o servidor, prepara o modelo uma vez e deixa tentar de novo
   vi.useRealTimers()
 })
 
-it('oferece tela cheia só onde ela existe e mostra como sair', async () => {
-  const toggle = vi.fn()
-  const port = { subscribe: () => () => {} } as unknown as AgentPort
-  const screenWith = (fullscreen?: { on: boolean; toggle: () => void }) => <AgentWorkspace port={port} models={[]} selectRoot={async () => null} fullscreen={fullscreen} />
-  const { rerender } = render(screenWith())
-  expect(screen.queryByRole('button', { name: 'Tela cheia' })).not.toBeInTheDocument()
-  rerender(screenWith({ on: false, toggle }))
-  await userEvent.click(screen.getByRole('button', { name: 'Tela cheia' }))
-  expect(toggle).toHaveBeenCalledOnce()
-  rerender(screenWith({ on: true, toggle }))
-  expect(screen.getByRole('button', { name: 'Sair da tela cheia' })).toBeInTheDocument()
-})
-
 const outside = { id: 'externo:nvidia/nemotron-3-ultra-550b-a55b:free', efforts: [], default_effort: null,
   data_policy: { provider: 'NVIDIA', trains_on_data: true, notice: 'Os dados saem da sua rede.' } }
 const mine = { id: 'Modelo', efforts: [], default_effort: null }
@@ -275,4 +267,105 @@ it('a conversa mostra o que foi enviado para fora da rede', async () => {
   await user.type(screen.getByLabelText('Tarefa'), 'Oi')
   await user.click(screen.getByRole('button', { name: 'Enviar tarefa' }))
   expect(screen.getByText('Enviado para fora da sua rede: Nemotron 3 Ultra')).toBeInTheDocument()
+})
+
+it('fecha uma sessão pela lista', async () => {
+  const close_session = vi.fn(async () => {})
+  const port = { subscribe: () => () => {}, close_session, open_session: async () => ({ session_id: 's1', root: 'C:/projetos/horta', permissions: 'read_only', limits: {} }) } as unknown as AgentPort
+  render(<AgentWorkspace port={port} models={[]} selectRoot={async () => 'C:/projetos/horta'} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Escolher pasta' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Fechar Nova sessão' }))
+  expect(close_session).toHaveBeenCalledWith({ session_id: 's1' })
+  expect(await screen.findByText('Vamos começar?')).toBeInTheDocument()
+})
+
+it('só solicita o HTML após abrir a prévia e revoga o acesso ao fechar', async () => {
+  const path = 'index.html'
+  const open_preview = vi.fn(async () => ({ token: 'preview-token', url: 'http://previa.localhost/preview-token/index.html' }))
+  const close_preview = vi.fn(async () => {})
+  const content = '<script>const a = 42</script>'
+  const read_code = vi.fn(async () => content)
+  renderWorkspace([
+    { ...change, path },
+    { ...identity, seq: 3, type: 'task_finished', status: 'completed', message: '' },
+  ], { open_preview, close_preview, read_code })
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Escolher pasta' }))
+  await user.type(screen.getByLabelText('Tarefa'), 'Crie a página')
+  await user.click(screen.getByRole('button', { name: 'Enviar tarefa' }))
+  expect(open_preview).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: path }))
+  expect(await screen.findByRole('button', { name: 'Código' })).toHaveAttribute('aria-pressed', 'true')
+  await waitFor(() => expect(read_code).toHaveBeenCalledWith({ session_id: 'session', path }))
+  expect(document.querySelector('.delivery-code script')).toBeNull()
+  expect(open_preview).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Prévia' }))
+  const frame = await screen.findByTitle('Prévia de index.html')
+  expect(frame).toHaveAttribute('sandbox', 'allow-scripts')
+  expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(close_preview).toHaveBeenCalledWith({ token: 'preview-token' }))
+  expect(screen.queryByTitle('Prévia de index.html')).not.toBeInTheDocument()
+})
+
+it('bloqueia o envio de imagem ao modelo sem suporte até a remoção', async () => {
+  vi.stubGlobal('URL', class extends URL {
+    static override createObjectURL = vi.fn(() => 'blob:http://localhost/foto')
+    static override revokeObjectURL = vi.fn()
+  })
+  const port = workspace()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Escolher pasta' }))
+  const image = new File(['imagem'], 'foto.png', { type: 'image/png' })
+  Object.defineProperty(image, 'arrayBuffer', { value: async () => Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10).buffer })
+  fireEvent.paste(screen.getByLabelText('Tarefa'), { clipboardData: { files: [image] } })
+  await screen.findByText('foto.png')
+  await user.type(screen.getByLabelText('Tarefa'), 'Ver imagem')
+  expect(screen.getByRole('button', { name: 'Enviar tarefa' })).toBeDisabled()
+  expect(port.start_task).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Tirar imagens' }))
+  expect(screen.getByRole('button', { name: 'Enviar tarefa' })).toBeEnabled()
+})
+
+it('envia o texto e os anexos aceitos, omitindo o PDF recusado', async () => {
+  const port = workspace()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Escolher pasta' }))
+  const task = screen.getByLabelText('Tarefa')
+  const text = new File(['OK'], 'notas.txt')
+  Object.defineProperty(text, 'arrayBuffer', { value: async () => Uint8Array.of(79, 75).buffer })
+  const pdf = new File(['%PDF-1.6'], 'manual.pdf', { type: 'application/pdf' })
+  fireEvent.paste(task, { clipboardData: { files: [text, pdf] } })
+  const rejection = await screen.findByText(/PDF ainda não é aceito/)
+  expect(rejection).toHaveTextContent('Não será enviado')
+  expect(rejection.closest('li')).toHaveAttribute('title', expect.stringContaining('PNG'))
+  const send = screen.getByRole('button', { name: 'Enviar tarefa' })
+  expect(send).toBeDisabled()
+  await user.type(task, 'Leia as notas')
+  await user.click(send)
+  expect(port.start_task).toHaveBeenCalledWith(expect.objectContaining({
+    prompt: 'Leia as notas', attachments: [{ name: 'notas.txt', data: 'T0s=' }],
+  }))
+})
+
+it('abre a mudança completa no painel a partir do cartão compacto', async () => {
+  const path = 'entrega/index.html'
+  const diff = ['@@ -0,0 +1,12 @@', ...Array.from({ length: 12 }, (_, i) => '+linha ' + (i + 1))].join('\n')
+  renderWorkspace([
+    { ...identity, seq: 1, type: 'approval_requested', approval_id: 'a1', call_id: 'c1', kind: 'change',
+      change: { path, action: 'create', diff, added: 12, removed: 0 } },
+    { ...change, path, action: 'create' },
+    { ...identity, seq: 3, type: 'task_finished', status: 'completed', message: '' },
+  ], { open_preview: vi.fn() })
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Escolher pasta' }))
+  await user.type(screen.getByLabelText('Tarefa'), 'Crie a página')
+  await user.click(screen.getByRole('button', { name: 'Enviar tarefa' }))
+  const summary = (await screen.findByRole('button', { name: 'Tarefa encerrada' })).closest('.task-summary')
+  expect(summary?.lastElementChild).toHaveTextContent('Ver prévia')
+  const compact = screen.getByLabelText('Diff de ' + path)
+  expect(compact).toHaveAttribute('data-compact')
+  await user.click(screen.getByRole('button', { name: 'Ver mudança completa' }))
+  expect(screen.getByRole('button', { name: 'Mudança' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('complementary', { name: 'Arquivos entregues' })).toHaveTextContent('+linha 12')
 })

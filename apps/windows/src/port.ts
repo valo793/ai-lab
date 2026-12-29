@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { AgentEvent, AgentPort, ConversationStore, ModelInfo } from '@ai-lab/ui/agent'
+import type { AgentEvent, AgentPort, ConversationStore, CustomModels, ModelInfo } from '@ai-lab/ui/agent'
 
 export const selectRoot = (start?: string) => invoke<string | null>('select_root', { start })
 export const listModels = () => invoke<ModelInfo[]>('list_models')
@@ -9,6 +9,9 @@ export const prepareModel = (model: string) => invoke<void>('prepare_model', { m
 export const port: AgentPort = {
   open_session: input => invoke('open_session', { ...input }),
   set_permissions: input => invoke('set_permissions', { ...input }),
+  read_code: input => invoke('read_code', { ...input }),
+  open_preview: input => invoke('open_preview', { ...input }),
+  close_preview: input => invoke('close_preview', { ...input }),
   start_task: input => invoke('start_task', { ...input }),
   resolve_approval: input => invoke('resolve_approval', { ...input }),
   cancel_task: input => invoke('cancel_task', { ...input }),
@@ -26,4 +29,14 @@ export const store: ConversationStore = {
   load: id => invoke('load_conversation', { id }),
   save: (id, draft) => invoke('save_conversation', { id, draft }),
   delete: id => invoke('delete_conversation', { id }),
+}
+
+export const customModelsEnabled = () => invoke<boolean>('custom_models_enabled')
+
+export const modelSettings: Omit<CustomModels, 'enabled'> = {
+  discover: input => invoke('discover_custom_models', { input: { ...input, remember: true } }),
+  add: ({ key_from, ...input }) => invoke('add_custom_model', {
+    input: key_from ? { ...input, key_from: key_from.replace(/^externo:/, '') } : input
+  }),
+  remove: id => invoke('remove_custom_model', { id: id.replace(/^externo:/, '') })
 }

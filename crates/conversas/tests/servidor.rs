@@ -503,3 +503,67 @@ fn sigterm_encerra_binario_com_codigo_zero() {
     let wal = file.with_extension("sqlite-wal");
     assert!(std::fs::metadata(wal).map_or(true, |meta| meta.len() == 0));
 }
+
+#[test]
+fn cofre_preserva_banco_anterior_e_recusa_versao_antiga() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("anterior.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE conversas (
+            id TEXT PRIMARY KEY NOT NULL, titulo TEXT NOT NULL, projeto TEXT NOT NULL,
+            criada_em TEXT NOT NULL, atualizada_em TEXT NOT NULL, revisao INTEGER NOT NULL,
+            conteudo TEXT NOT NULL
+        );
+        CREATE INDEX conversas_ordem ON conversas (atualizada_em DESC, id DESC);
+        INSERT INTO conversas VALUES (
+            '00000000-0000-4000-8000-000000000001', 'Anterior', 'projeto',
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 1, '{}'
+        );
+        PRAGMA user_version=1;",
+    )
+    .unwrap();
+    drop(db);
+    let server = Server::start(&path);
+    assert_eq!(
+        server
+            .request("GET", &format!("/v1/conversas/{A}"), None)
+            .status,
+        200
+    );
+    assert_eq!(
+        server.request("GET", "/cofre", None).json(),
+        json!({ "version": 0, "block": "" })
+    );
+    let headers = [AUTH[0], AUTH[1], ("Origin", "https://example.test")];
+    assert_eq!(
+        request(server.address, "GET", "/cofre", &headers, None).status,
+        403
+    );
+    let put = |version, block: &str| {
+        let body = json!({ "version": version, "block": block }).to_string();
+        server.request("PUT", "/cofre", Some(&body))
+    };
+    assert_eq!(put(0, "bloco-opaco").status, 200);
+    assert_eq!(put(0, "versão-antiga").status, 409);
+    assert_eq!(put(1, &"x".repeat(256 * 1024 + 1)).status, 413);
+    assert_eq!(
+        server.request("GET", "/cofre", None).json(),
+        json!({ "version": 1, "block": "bloco-opaco" })
+    );
+    drop(server);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        version, 1,
+        "a versão anterior precisa continuar abrindo o banco"
+    );
+    drop(db);
+    let server = Server::start(&path);
+    assert_eq!(
+        server.request("GET", "/cofre", None).json(),
+        json!({ "version": 1, "block": "bloco-opaco" })
+    );
+}

@@ -15,6 +15,23 @@ Aplicativo de Windows que usa um modelo de IA da sua própria rede como agente d
 
 O modelo pede ferramentas no formato `tool_calls` da OpenAI. O executor confere cada pedido, espera a sua decisão e devolve o resultado. As regras completas estão em [docs/contrato.md](docs/contrato.md).
 
+## Conferir a entrega e anexar arquivos
+
+Abra um arquivo alterado, o cartão **Tarefa encerrada** ou o botão **Mudanças**
+para conferir o código e o diff. Use **Ver prévia** para abrir HTML, SVG, imagens
+e Markdown. Arraste o divisor do painel ou use as setas com ele em foco. Em telas
+estreitas o painel cobre a conversa. Na prévia de HTML, escolha a largura de
+celular, tablet ou computador. Use caminhos relativos para os recursos do HTML.
+
+Use o clipe, solte arquivos na conversa ou cole no campo da tarefa. Cada pedido
+aceita até 10 anexos. Textos UTF-8 têm limite de 256 KiB por arquivo e 1 MiB no
+total. Imagens PNG, JPG e WebP têm limite de 5 MiB cada e exigem um modelo
+compatível. Ao retomar uma conversa guardada, envie os anexos novamente.
+
+No site de demonstração, abra `agent-preview.html` com `?estado=previa`,
+`?estado=previa-codigo`, `?estado=previa-celular`, `?estado=anexos` ou
+`?estado=anexos-sem-imagem`.
+
 ## Limites de segurança
 
 - O agente só alcança a pasta que você escolher. Arquivos de segredo, como `.env` e chaves, ficam de fora.
@@ -64,3 +81,17 @@ cargo test --manifest-path crates/conversas/Cargo.toml
 ## Licença
 
 [MIT](LICENSE). O código é fornecido como está, sem garantia.
+
+## Cadastrar modelos externos
+
+Abra **Configurações** no app, informe a chave de API e escolha o provedor. Use
+**Buscar modelos** para escolher um modelo disponível ou digite o nome do modelo.
+Informe o nível de uso dos dados e salve. O provedor pode cobrar pelo uso. Os dados
+saem da sua rede em todos os níveis e o app pede confirmação antes de enviá-los.
+
+O app acessa o serviço de modelos por `AI_LAB_EXTERNAL_URL`, que deve apontar para
+`127.0.0.1`. Para habilitar o cadastro, configure `COFRE_KEY_FILE` e `COFRE_URL` no
+[serviço de modelos](services/modelos/README.md). O banco existente de conversas
+recebe a migração automaticamente.
+
+A prévia web usa dados de demonstração em `agent-preview.html?estado=configuracoes`.

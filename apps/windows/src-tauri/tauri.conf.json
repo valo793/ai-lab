@@ -5,8 +5,8 @@
   "identifier": "local.ailab.desktop",
   "build": { "frontendDist": "../dist" },
   "app": {
-    "windows": [{ "title": "AI Lab", "width": 1180, "height": 780, "minWidth": 390, "minHeight": 560, "backgroundColor": "#0C0D11", "theme": "Dark" }],
-    "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost" }
+    "windows": [{ "title": "AI Lab", "width": 1180, "height": 780, "minWidth": 390, "minHeight": 560, "backgroundColor": "#0C0D11", "theme": "Dark", "decorations": false, "dragDropEnabled": false }],
+    "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; frame-src http://previa.localhost" }
   },
   "bundle": { "active": true, "targets": ["nsis"], "icon": ["icons/icon.ico"], "windows": { "nsis": { "installMode": "currentUser" } } }
 }

@@ -10,7 +10,7 @@ const KEY = 'fake-key-for-local-tests'
 const ULTRA = 'nvidia/nemotron-3-ultra-550b-a55b:free'
 const SUPER = 'nvidia/nemotron-3.5-super-vl:free'
 const CHAT = '/v1/chat/completions'
-const LIMIT = 8 * 1024 * 1024
+const LIMIT = 12 * 1024 * 1024
 const BASE = { model: ULTRA, messages: [{ role: 'user', content: 'mensagem privada de teste' }] }
 const HEADERS = { 'Content-Type': 'application/json', 'X-Data-Exposure': 'accepted' }
 const RESPONSE = { choices: [{ message: { role: 'assistant', content: 'Resposta de teste.' } }] }
@@ -89,7 +89,7 @@ test('rotas, catálogo e restrições de Host e Origin', async t => {
 
   const data = [
     { id: ULTRA, object: 'model', reasoning: { supported_efforts: ['none', 'medium', 'high'], default_effort: 'high' }, data_policy: POLICY },
-    { id: SUPER, object: 'model', reasoning: { supported_efforts: [], default_effort: null }, data_policy: POLICY }
+    { id: SUPER, object: 'model', images: true, reasoning: { supported_efforts: [], default_effort: null }, data_policy: POLICY }
   ]
   for (const host of ['127.0.0.1', 'localhost:8080', '[::1]:8080']) {
     const result = await raw(base, '/v1/models', { headers: { Host: host } })
@@ -275,4 +275,16 @@ test('desconectar o cliente cancela o upstream', { timeout: 3000 }, async t => {
   for (let i = 0; !logs.length && i < 20; i++) await delay(10)
   assert.equal(calls.length, 1)
   assert.deepEqual(logs.map(entry => [entry.model, entry.status]), [[ULTRA, 499]])
+})
+
+test('encaminha partes de texto e imagem somente para o modelo visual', async t => {
+  const { chat, calls } = await setup(t)
+  const messages = [{ role: 'user', content: [
+    { type: 'text', text: 'Considere a imagem.' },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=', detail: 'low' } },
+  ] }]
+  await error(await chat({ model: ULTRA, messages }), 400, 'images_not_supported')
+  assert.equal(calls.length, 0)
+  assert.equal((await chat({ model: SUPER, messages })).status, 200)
+  assert.deepEqual(calls[0].body.messages, messages)
 })

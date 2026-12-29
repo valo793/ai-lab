@@ -1,8 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { Icon, type IconName } from './conversation'
 
 /** A button with a panel attached to it. The panel stays inside the window and closes on Esc or outside clicks. */
-export function Popover({ label, trigger, children, open, onOpenChange, side = 'top', align = 'start', role = 'dialog', className = '', panelClass = '', disabled, value, title }: {
+export function Popover({ label, trigger, children, open, onOpenChange, side = 'top', align = 'start', role = 'dialog', className = '', panelClass = '', disabled, value, title, triggerRef }: {
   label: string
   trigger: ReactNode
   children: ReactNode
@@ -16,9 +16,11 @@ export function Popover({ label, trigger, children, open, onOpenChange, side = '
   disabled?: boolean
   value?: string
   title?: string
+  triggerRef?: RefObject<HTMLButtonElement | null>
 }) {
   const anchor = useRef<HTMLDivElement>(null)
-  const button = useRef<HTMLButtonElement>(null)
+  const ownButton = useRef<HTMLButtonElement>(null)
+  const button = triggerRef ?? ownButton
   const panel = useRef<HTMLDivElement>(null)
   const id = useId()
 
@@ -62,8 +64,9 @@ export function Popover({ label, trigger, children, open, onOpenChange, side = '
 export type Option = { value: string; label: string; hint?: string; icon?: IconName; warn?: boolean }
 
 /** The list used inside every menu: arrows move, Enter chooses, the current one is ticked. */
-export function OptionList({ options, value, onChoose, disabled }: {
+export function OptionList({ options, value, onChoose, disabled, action }: {
   options: Option[]; value: string; onChoose: (value: string) => void; disabled?: boolean
+  action?: { label: string; onClick: () => void }
 }) {
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => { list.current?.querySelector<HTMLElement>('[aria-checked="true"], button')?.focus() }, [])
@@ -81,18 +84,26 @@ export function OptionList({ options, value, onChoose, disabled }: {
       {option.icon && <Icon name={option.icon} />}
       <span className="option-text"><span>{option.label}</span>{option.hint && <small>{option.hint}</small>}</span>
       <span className="option-check">{option.value === value && <Icon name="check" />}</span>
-    </button>)}</div>
+    </button>)}
+    {action && <button type="button" role="menuitem" className="option-action" onClick={action.onClick}>
+      <Icon name="plus" /><span>{action.label}</span>
+    </button>}
+  </div>
 }
 
-export function Select({ label, options, value, onChange, disabled, icon, empty }: {
+export function Select({ label, options, value, onChange, disabled, icon, empty, action }: {
   label: string; options: Option[]; value: string; onChange: (value: string) => void; disabled?: boolean; icon?: IconName; empty?: string
+  action?: { label: string; onClick: (origin: HTMLButtonElement | null) => void }
 }) {
   const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
   const current = options.find(option => option.value === value)
-  return <Popover label={label} role="menu" className={`pill ${current?.warn ? 'pill-alert' : ''}`} open={open} onOpenChange={setOpen} disabled={disabled || !options.length} value={value}
+  return <Popover label={label} title={current?.label ?? empty ?? label} role="menu" className={`pill ${icon === 'model' ? 'pill-model' : ''} ${current?.warn ? 'pill-alert' : ''}`} open={open} onOpenChange={setOpen} disabled={disabled || (!options.length && !action)} value={value}
+    triggerRef={trigger}
     trigger={<>{icon && <Icon name={icon} />}<span>{current?.label ?? empty}</span><Icon name="chevron" /></>}>
     <p className="menu-title">{label}</p>
-    <OptionList options={options} value={value} onChoose={next => { onChange(next); setOpen(false) }} />
+    <OptionList options={options} value={value} onChoose={next => { onChange(next); setOpen(false) }}
+      action={action && { label: action.label, onClick: () => { setOpen(false); action.onClick(trigger.current) } }} />
   </Popover>
 }
 

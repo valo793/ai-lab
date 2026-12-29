@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto'
+import { createVault } from './cofre.mjs'
+import { containsKey, destination, modelInfo, POLICIES, providerRequest } from './custom.mjs'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { env } from 'node:process'
@@ -5,6 +8,8 @@ import { pathToFileURL } from 'node:url'
 import { MODELS, NOTICE } from './models.mjs'
 
 const LIMIT = 8 * 1024 * 1024
+// 8 MB de imagens em base64 mais o texto. O contêiner tem 128 MB: não aumente sem rever a memória.
+const REQUEST_LIMIT = 12 * 1024 * 1024
 const HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i
 const CHAT = '/v1/chat/completions'
 const DATA_POLICY = {
@@ -52,12 +57,12 @@ function sendError(res, status, code, message) {
   send(res, status, { error })
 }
 
-async function readJson(chunks) {
+async function readJson(chunks, limit = LIMIT) {
   let size = 0
   const buffers = []
   for await (const chunk of chunks) {
     size += chunk.length
-    if (size > LIMIT) fail(413, 'body_too_large', 'O corpo ultrapassa 8 MiB.')
+    if (size > limit) fail(413, 'body_too_large', 'O corpo ultrapassa o limite de tamanho.')
     buffers.push(chunk)
   }
 
@@ -81,6 +86,10 @@ function buildPayload(body, model) {
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
     fail(400, 'invalid_messages', 'Envie ao menos uma mensagem no campo messages.')
   }
+  if (!model.images && body.messages.some(message =>
+    Array.isArray(message?.content) && message.content.some(part => part?.type === 'image_url'))) {
+    fail(400, 'images_not_supported', 'Este modelo não aceita imagens.')
+  }
   if (Object.hasOwn(body, 'tools') &&
       (!Array.isArray(body.tools) || body.tools.some(tool => tool?.type !== 'function'))) {
     fail(400, 'invalid_tools', 'Use apenas ferramentas do tipo function.')
@@ -93,7 +102,7 @@ function buildPayload(body, model) {
   }
   const effort = body.reasoning_effort ?? model.defaultEffort
   if (effort !== null) payload.reasoning = { effort }
-  payload.provider = { max_price: { prompt: 0, completion: 0 }, allow_fallbacks: false }
+  if (!model.custom) payload.provider = { max_price: { prompt: 0, completion: 0 }, allow_fallbacks: false }
   return payload
 }
 
@@ -120,7 +129,7 @@ async function forward(res, upstream, key, payload, timeoutMs, disconnected) {
       const status = typeof code === 'string' && /^[0-9]{3}$/.test(code) ? Number(code) : code
       return sendError(res, ...(UPSTREAM_ERRORS.get(status) ?? UNAVAILABLE))
     }
-    if (JSON.stringify(body).includes(JSON.stringify(key).slice(1, -1))) {
+    if (containsKey(body, key)) {
       return sendError(res, ...UNAVAILABLE)
     }
     send(res, 200, body)
@@ -135,22 +144,191 @@ async function forward(res, upstream, key, payload, timeoutMs, disconnected) {
   }
 }
 
+const CUSTOM_ERRORS = new Map([
+  [400, [502, 'upstream_refused', 'O provedor recusou o pedido. O modelo pode não aceitar imagens, ferramentas ou conversas deste tamanho.']],
+  [401, [502, 'invalid_key', 'O provedor recusou a chave deste modelo. Cadastre-o de novo com uma chave válida.']],
+  [402, [502, 'no_credit', 'A conta neste provedor está sem créditos.']],
+  [403, [502, 'upstream_refused', 'O provedor não liberou este modelo para a sua chave.']],
+  [404, [502, 'no_endpoint', 'O provedor não encontrou este modelo.']],
+  [429, [429, 'rate_limited', 'O limite de uso neste provedor acabou por agora.']]
+])
+const refusesKey = status => status === 401 || status === 403
+
+async function loadVault(vault, required = true) {
+  try {
+    return await vault.load()
+  } catch {
+    if (required) fail(503, 'vault_unavailable', 'O cofre de modelos está indisponível. Confira a configuração do serviço.')
+    return { entries: [] }
+  }
+}
+
+function safeDecode(value) {
+  try { return decodeURIComponent(value) } catch { return value }
+}
+
+function checkedDestination(body, key) {
+  const url = destination(body.provider, body.base_url)
+  if (!url || !/^[!-~]{1,4096}$/.test(key) || containsKey(url, key) ||
+      containsKey(new URL(url).hostname, key) || containsKey(safeDecode(url), key)) {
+    fail(400, 'invalid_provider', 'Confira o provedor, o endereço HTTPS e a chave de API.')
+  }
+  return url
+}
+
+function forgetDiscovery(discoveries, token) {
+  clearTimeout(discoveries.get(token)?.timer)
+  discoveries.delete(token)
+}
+
+async function customRoute(req, res, path, vault, timeoutMs, disconnected, requestProvider, fixedKey, discoveries) {
+  const snapshot = await loadVault(vault)
+  const { entries } = snapshot
+  const secrets = [...entries.map(entry => entry.key), fixedKey]
+  const signal = AbortSignal.any([disconnected, AbortSignal.timeout(timeoutMs)])
+  let created
+  let usedToken
+  if (req.method === 'DELETE') {
+    const id = path.slice('/v1/custom-models/'.length)
+    snapshot.entries = entries.filter(entry => entry.id !== id)
+    if (snapshot.entries.length === entries.length) fail(404, 'not_found', 'Modelo não encontrado.')
+  } else {
+    requireJson(req)
+    const body = await readJson(req.iterator({ destroyOnReturn: false }))
+    const discover = path.endsWith('/discover')
+    let key = typeof body.key === 'string' ? body.key.trim() : ''
+    if (!discover && Object.hasOwn(body, 'key_from')) {
+      const source = entries.find(entry => entry.id === body.key_from)
+      if (Object.hasOwn(body, 'key') || !source || source.provider !== body.provider ||
+          source.url !== destination(body.provider, body.base_url)) {
+        fail(400, 'invalid_key_source', 'Escolha uma chave do mesmo provedor e endereço.')
+      }
+      key = source.key
+    }
+    if (!discover && Object.hasOwn(body, 'discovery_token')) {
+      const source = discoveries.get(body.discovery_token)
+      if (Object.hasOwn(body, 'key') || Object.hasOwn(body, 'key_from') || !source ||
+          source.expires <= Date.now() || source.provider !== body.provider ||
+          source.url !== destination(body.provider, body.base_url)) {
+        fail(400, 'invalid_key_source', 'Busque os modelos novamente ou informe a chave.')
+      }
+      key = source.key
+      usedToken = body.discovery_token
+    }
+    const url = checkedDestination(body, key)
+    if (secrets.some(secret => containsKey(safeDecode(url), secret))) {
+      fail(400, 'invalid_provider', 'Confira o endereço HTTPS do provedor.')
+    }
+    if (entries.some(entry => entry.key === key && (entry.provider !== body.provider || entry.url !== url))) {
+      fail(400, 'invalid_key_source', 'Essa chave pertence a outro provedor ou endereço.')
+    }
+    const discovered = models => {
+      const result = { models, ...(models.length ? {} : { manual: true }) }
+      if (body.remember === true) {
+        const token = randomUUID()
+        if (discoveries.size >= 128) forgetDiscovery(discoveries, discoveries.keys().next().value)
+        const timer = setTimeout(() => discoveries.delete(token), 300_000).unref()
+        discoveries.set(token, { provider: body.provider, url, key, expires: Date.now() + 300_000, timer })
+        result.discovery_token = token
+      }
+      return send(res, 200, result)
+    }
+    secrets.push(key)
+    if (discover) {
+      try {
+        const reply = await requestProvider({ provider: body.provider, url, key }, '/models', signal)
+        if (reply.statusCode !== 200) {
+          reply.destroy()
+          if ([404, 405, 501].includes(reply.statusCode)) return discovered([])
+          if (refusesKey(reply.statusCode)) fail(401, 'invalid_key', 'O provedor recusou a chave.')
+          throw new Error()
+        }
+        const catalog = await readJson(reply)
+        if (!Array.isArray(catalog.data)) return discovered([])
+        const models = catalog.data
+          .filter(item => typeof item?.id === 'string' && item.id.length <= 512)
+          .map(item => ({ id: item.id, name: [item.name, item.display_name, item.id].find(value => typeof value === 'string' && value.length <= 512) }))
+          .filter(item => !secrets.some(secret => containsKey(item, secret)))
+        return discovered(models)
+      } catch (error) {
+        if (error instanceof RequestError && error.status === 401) throw error
+        fail(502, 'discovery_failed', 'Não foi possível buscar modelos. Confira a chave ou digite o modelo.')
+      }
+    }
+    const { model, name = model, policy = 'unknown' } = body
+    if ([model, name].some(value => typeof value !== 'string' || !value.trim() || value.length > 512) ||
+        !POLICIES.includes(policy) || secrets.some(secret => containsKey([model, name], secret)) ||
+        entries.some(entry => containsKey(modelInfo(entry), key))) {
+      fail(400, 'invalid_model', 'Confira o nome do modelo e o nível dos dados.')
+    }
+    const openRouter = body.provider === 'openrouter' || new URL(url).hostname === 'openrouter.ai'
+    const entry = {
+      id: 'custom/' + randomUUID(), provider: body.provider, url, key, model: model.trim(), name: name.trim(),
+      policy: openRouter && model.trim().endsWith(':free') ? 'trains' : policy
+    }
+    created = modelInfo(entry)
+    if (secrets.some(secret => containsKey(created, secret))) fail(400, 'invalid_model', 'Confira a chave de API.')
+    entries.push(entry)
+  }
+  const result = await vault.save(snapshot).catch(() => null)
+  if (result === 'conflict') fail(409, 'vault_conflict', 'A lista de modelos mudou. Tente de novo.')
+  if (result === 'full') fail(413, 'vault_full', 'O cofre de modelos está cheio.')
+  if (result !== 'saved') fail(503, 'vault_unavailable', 'Não foi possível gravar no cofre de modelos.')
+  if (usedToken) forgetDiscovery(discoveries, usedToken)
+  if (created) return send(res, 201, created)
+  res.writeHead(204).end()
+}
+
+function requireJson(req) {
+  if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+    fail(415, 'unsupported_media_type', 'Envie Content-Type: application/json.')
+  }
+  if (Number(req.headers['content-length']) > LIMIT) {
+    fail(413, 'body_too_large', 'O corpo ultrapassa 8 MiB.')
+  }
+}
+
+async function forwardCustom(res, entry, payload, timeoutMs, disconnected, requestProvider, secrets) {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  try {
+    const reply = await requestProvider(entry, '/chat/completions', AbortSignal.any([timeout, disconnected]), payload)
+    if (reply.statusCode !== 200) {
+      reply.destroy()
+      const retry = reply.headers?.['retry-after']
+      if (/^[0-9]{1,6}$/.test(retry ?? '')) res.setHeader('Retry-After', retry)
+      return sendError(res, ...(CUSTOM_ERRORS.get(reply.statusCode) ?? [502, 'model_unavailable', 'O provedor não respondeu ao pedido.']))
+    }
+    const body = await readJson(reply)
+    if (!Array.isArray(body.choices) || secrets.some(secret => containsKey(body, secret))) throw new Error()
+    send(res, 200, body)
+  } catch {
+    if (!disconnected.aborted) {
+      sendError(res, timeout.aborted ? 504 : 502, 'model_unavailable', 'O provedor não respondeu ao pedido.')
+    }
+  }
+}
+
 export function createApp({
   apiKey,
+  vault = createVault(env.COFRE_KEY_FILE, env.COFRE_URL),
+  requestProvider = providerRequest,
   upstream = 'https://openrouter.ai/api/v1/chat/completions',
   // Node's fetch gives up at 300 s by itself, with a less clear error.
   timeoutMs = 290_000,
   log = console.log
 } = {}) {
+  const discoveries = new Map()
   const rawKey = apiKey ?? ''
   const key = rawKey.replace(/^ +| +$/g, '')
   const invalidKey = /[^\x20-\x7e]/.test(rawKey) || / /.test(key)
 
   return createServer(async (req, res) => {
     const start = performance.now()
-    const path = req.url.split('?', 1)[0]
+    const path = req.url.split('?', 1)[0].replace(/^\/v1\/custom-models\/custom%2f/i, '/v1/custom-models/custom/')
     let modelId = null
     const isChat = path === CHAT
+    const custom = path === '/v1/custom-models' || path === '/v1/custom-models/discover'
+    const remove = /^\/v1\/custom-models\/custom\/[a-f0-9-]{36}$/.test(path)
     const disconnected = new AbortController()
     res.on('close', () => {
       if (!res.writableFinished) disconnected.abort()
@@ -164,22 +342,26 @@ export function createApp({
         fail(403, 'forbidden_origin', 'Use o endereço local do serviço, sem o cabeçalho Origin.')
       }
 
-      if (path !== '/health' && path !== '/v1/models' && !isChat) {
+      if (path !== '/health' && path !== '/v1/models' && !isChat && !custom && !remove) {
         fail(404, 'not_found', 'Rota não encontrada.')
       }
-      const allowed = isChat ? 'POST' : 'GET'
+      const allowed = remove ? 'DELETE' : isChat || custom ? 'POST' : 'GET'
       if (req.method !== allowed) {
         res.setHeader('Allow', allowed)
         fail(405, 'method_not_allowed', 'Método não permitido nesta rota.')
       }
+      if (custom || remove) return await customRoute(req, res, path, vault, timeoutMs, disconnected.signal, requestProvider, key, discoveries)
       if (path === '/health') return send(res, 200, { status: 'ok' })
       if (path === '/v1/models') {
         const data = Array.from(MODELS, ([id, model]) => ({
           id,
           object: 'model',
+          ...(model.images && { images: true }),
           reasoning: { supported_efforts: model.efforts, default_effort: model.defaultEffort },
           data_policy: DATA_POLICY
         }))
+        const { entries } = await loadVault(vault, false)
+        data.push(...entries.map(modelInfo))
         return send(res, 200, { object: 'list', data })
       }
 
@@ -187,16 +369,32 @@ export function createApp({
         fail(403, 'data_exposure_not_accepted',
           NOTICE + ' Um agente deve parar e só continuar se a pessoa responsável autorizar o envio destes dados. Para confirmar, envie X-Data-Exposure: accepted.')
       }
+      let snapshot
+      if (invalidKey || !key) {
+        snapshot = await loadVault(vault, false)
+        if (!snapshot.entries.length) {
+          if (invalidKey) return sendError(res, ...UPSTREAM_ERRORS.get(401))
+          fail(503, 'missing_key', 'O serviço está sem chave do OpenRouter.')
+        }
+      }
+      requireJson(req)
+      const body = await readJson(req.iterator({ destroyOnReturn: false }), REQUEST_LIMIT)
+      if (typeof body.model === 'string' && body.model.startsWith('custom/')) {
+        const { entries } = snapshot ?? await loadVault(vault)
+        const entry = entries.find(item => item.id === body.model)
+        if (!entry) fail(400, 'model_not_allowed', 'Escolha um modelo listado em /v1/models.')
+        modelId = entry.id
+        const payload = buildPayload(body, { custom: true, images: true, efforts: [], defaultEffort: null })
+        payload.model = entry.model
+        if (entry.provider === 'openai' && payload.max_tokens !== undefined) {
+          payload.max_completion_tokens = payload.max_tokens
+          delete payload.max_tokens
+        }
+        return await forwardCustom(res, entry, payload, timeoutMs, disconnected.signal, requestProvider,
+          [...entries.map(item => item.key), key])
+      }
       if (invalidKey) return sendError(res, ...UPSTREAM_ERRORS.get(401))
-      if (!key) fail(503, 'missing_key', 'O serviço está sem a chave do OpenRouter.')
-      if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
-        fail(415, 'unsupported_media_type', 'Envie Content-Type: application/json.')
-      }
-      if (Number(req.headers['content-length']) > LIMIT) {
-        fail(413, 'body_too_large', 'O corpo ultrapassa 8 MiB.')
-      }
-
-      const body = await readJson(req.iterator({ destroyOnReturn: false }))
+      if (!key) fail(503, 'missing_key', 'O serviço está sem chave do OpenRouter.')
       const model = MODELS.get(body.model)
       if (!model) fail(400, 'model_not_allowed', 'Escolha um modelo listado em /v1/models.')
       modelId = body.model

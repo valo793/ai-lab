@@ -1,15 +1,20 @@
-import { Fragment, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { LevelBars, LevelSlider, Notice, OptionList, Popover, Select, Sidebar, type Option } from '../controls'
 import { Icon, narrowLayout, submitOnEnter, useConversationScroll, type IconName } from '../conversation'
 import { Markdown } from '../Markdown'
 import { LetterStar, Mark } from '../Star'
 import { commandLine, CommandBlock, Diff, Elapsed, fullCommand, toolLabel, ToolRow, type Request } from './Activity'
-import type { AgentEvent, AgentPort, Command, ConversationStore, ConversationSummary, ModelInfo, Permissions, Session, TaskStatus } from './contract'
+import type { AgentEvent, AgentPort, Command, CustomModels, ConversationStore, ConversationSummary, ModelInfo, Permissions, Session, TaskStatus } from './contract'
+import { ModelSettings, type ModelSettingsPreview } from './ModelSettings'
 import { modelOption } from './models'
 import { reduceAgentEvent, verifiedCommand, type AgentState } from './reducer'
-import { isRestored, turns, unpack, useSaved } from './saved'
+import { AttachmentList, isImage, loadAttachment, type DraftAttachment } from './Attachments'
+import { canPreview, Delivery, type DeliveredFile, type DeliveryMode } from './Delivery'
+import { isRestored, turns, unpack, useSaved, type WaitForSaves } from './saved'
 
-type Update = AgentEvent | { type: 'open'; id: string; events?: AgentEvent[] } | { type: 'close'; id: string }
+type Update = AgentEvent | { type: 'open'; id: string; events?: AgentEvent[] }
+  | { type: 'retire'; id: string; root: string } | { type: 'close'; id: string }
+type SessionState = AgentState & { closedRoot?: string }
 /** A saved conversation is only readable until the user confirms its folder. */
 type Entry = Session & { saved?: boolean }
 type Decision = 'approve' | 'deny'
@@ -44,8 +49,12 @@ function savedEfforts(): Record<string, string> {
   } catch { return {} }
 }
 
-function collect(states: Record<string, AgentState>, event: Update) {
+function collect(states: Record<string, SessionState>, event: Update) {
   if (event.type === 'open') return { ...states, [event.id]: { session_id: event.id, seq: -1, events: event.events ?? [] } }
+  if (event.type === 'retire') {
+    const state = states[event.id]
+    return state ? { ...states, [event.id]: { ...state, closedRoot: event.root } } : states
+  }
   if (event.type === 'close') {
     const next = { ...states }
     delete next[event.id]
@@ -53,7 +62,7 @@ function collect(states: Record<string, AgentState>, event: Update) {
   }
   if (!('session_id' in event)) return states
   const current = states[event.session_id]
-  if (!current) return states
+  if (!current || current.closedRoot !== undefined) return states
   return { ...states, [event.session_id]: reduceAgentEvent(current, event) }
 }
 
@@ -61,20 +70,38 @@ const projectName = (root: string) => root.split(/[/\\]/).filter(Boolean).at(-1)
 const conversationTitle = (events: AgentEvent[]) =>
   Array.from(events.find(event => event.type === 'task_started')?.prompt.trim().replace(/\s+/g, ' ') ?? '').slice(0, 200).join('') || 'Nova sessão'
 
-export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPermissions, initialPrompt, fullscreen }: {
+function without<T>(items: Record<string, T>, id: string) {
+  const next = { ...items }
+  delete next[id]
+  return next
+}
+
+export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPermissions, initialPrompt, initialDelivery, initialAttachments, customModels, settingsOpen, onSettingsOpenChange, settingsPreview, inert, onSaveQueue }: {
   port: AgentPort
   store?: ConversationStore
+  inert?: boolean
+  onSaveQueue?: (wait: WaitForSaves) => void
   models: ModelInfo[]
+  customModels?: CustomModels
+  settingsOpen?: boolean
+  onSettingsOpenChange?: (open: boolean) => void
+  settingsPreview?: ModelSettingsPreview
   selectRoot: (start?: string) => Promise<string | null>
   simulated?: boolean
   initialRoot?: string
   initialPermissions?: Permissions
   initialPrompt?: string
-  fullscreen?: { on: boolean; toggle: () => void }
+  initialDelivery?: { path: string; mode: DeliveryMode; viewport?: string }
+  initialAttachments?: DraftAttachment[]
 }) {
   const [states, dispatch] = useReducer(collect, {})
   const [sessions, setSessions] = useState<Entry[]>([])
-  const [selected, setSelected] = useState<string | null>(null)
+  const [selected, updateSelected] = useState<string | null>(null)
+  const selection = useRef<string | null>(null)
+  const setSelected = useCallback((id: string | null) => {
+    selection.current = id
+    updateSelected(id)
+  }, [])
   const [tasks, setTasks] = useState<Record<string, string>>({})
   const [sidebar, setSidebar] = useState(() => !window.matchMedia(narrowLayout).matches)
   const [query, setQuery] = useState('')
@@ -83,14 +110,41 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const [consents, setConsents] = useState<ReadonlySet<string>>(new Set())
   const [efforts, setEfforts] = useState(savedEfforts)
   const [draft, setDraft] = useState('')
+  const [draftFiles, setDraftFiles] = useState<Record<string, DraftAttachment[]>>({})
+  const [readingFiles, setReadingFiles] = useState(0)
+  const [dragging, setDragging] = useState(false)
+  const dragDepth = useRef(0)
+  const filePicker = useRef<HTMLInputElement>(null)
+  const [delivery, setDelivery] = useState<{ session: string; path: string; mode: DeliveryMode; viewport?: string }>()
+  const [smallScreen, setSmallScreen] = useState(() => window.matchMedia(narrowLayout).matches)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
   const [menu, setMenu] = useState<'effort' | 'permissions' | 'trust' | 'changes' | null>(null)
   const [starts, setStarts] = useState<Record<string, number>>({})
   const composer = useRef<HTMLTextAreaElement>(null)
-  const [decisions, setDecisions] = useState<Record<string, Decision>>({})
+  const settingsOrigin = useRef<HTMLButtonElement | null>(null)
+  const settingsGear = useRef<HTMLButtonElement>(null)
+  const sidebarToggle = useRef<HTMLButtonElement>(null)
+  const [addingModel, setAddingModel] = useState(false)
+  const showSettings = Boolean(customModels && settingsOpen)
+  useLayoutEffect(() => {
+    if (showSettings || !settingsOrigin.current) return
+    const origin = settingsOrigin.current
+    settingsOrigin.current = null
+    origin.focus()
+    if (document.activeElement !== origin) (sidebar ? settingsGear.current : sidebarToggle.current)?.focus()
+  }, [showSettings, sidebar])
+
+  function openSettings(origin: HTMLButtonElement | null, adding = false) {
+    settingsOrigin.current = origin
+    setAddingModel(adding)
+    setMenu(null)
+    onSettingsOpenChange?.(true)
+  }
+  const [decisions, setDecisions] = useState<Record<string, Record<string, Decision>>>({})
   const session = sessions.find(item => item.session_id === selected)
   const events = selected ? states[selected]?.events ?? emptyEvents : emptyEvents
+  const files = selected ? draftFiles[selected] ?? [] : []
   const taskId = selected ? tasks[selected] : undefined
   const finished = events.some(event => event.type === 'task_finished' && event.task_id === taskId)
   const running = Boolean(taskId && !finished)
@@ -101,6 +155,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const awayModel = models.some(item => item.id === model) || !chosenPolicy ? '' : model
   const modelInfo = models.find(item => item.id === model) ?? (awayModel ? undefined : local)
   const currentModel = modelInfo?.id ?? awayModel
+  const badImages = !modelInfo?.images && files.some(file => !file.error && isImage(file))
   const policy = modelInfo?.data_policy
   const consentKey = `${selected} ${currentModel}`
   const needsConsent = Boolean(policy && !consents.has(consentKey))
@@ -111,18 +166,47 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const scroll = useConversationScroll(events, selected)
   const changes = events.filter(event => event.type === 'change_applied').filter(event => !events.some(later =>
     later.type === 'change_reverted' && later.seq > event.seq && later.change_id === event.change_id))
+  const canInspect = Boolean(session && !session.saved && (port.read_code || port.open_preview))
+  const delivered = new Map<string, DeliveredFile>()
+  for (const item of changes) {
+    const approval = events.findLast((event): event is Request => event.type === 'approval_requested' && event.task_id === item.task_id &&
+      event.seq < item.seq && event.change?.path === item.path)
+    const revision = events.findLast(event => (event.type === 'change_applied' || event.type === 'change_reverted') && event.path === item.path)?.seq ?? item.seq
+    delivered.set(item.path, { path: item.path, deleted: item.action === 'delete', change: approval?.change, revision })
+  }
+  const panel = canInspect && delivery?.session === selected ? delivery : undefined
+  const panelPath = panel && (delivered.has(panel.path) ? panel.path : delivered.keys().next().value ?? '')
   const pending = events.filter((event): event is Request => event.type === 'approval_requested' &&
-    event.task_id === taskId && running && !decisions[event.approval_id] && !events.some(later =>
+    event.task_id === taskId && running && !decisions[event.session_id]?.[event.approval_id] && !events.some(later =>
       later.type === 'tool_finished' && later.task_id === event.task_id && later.call_id === event.call_id))
   const title = (item: Session) => conversationTitle(states[item.session_id]?.events ?? emptyEvents)
-  const open = useMemo(() => sessions.map(({ session_id, root }) => {
+  const open = useMemo(() => [...sessions, ...Object.values(states).flatMap(state =>
+    state.closedRoot === undefined ? [] : [{ session_id: state.session_id, root: state.closedRoot }]
+  )].map(({ session_id, root }) => {
     const own = states[session_id]?.events ?? emptyEvents
-    return { session_id, root, events: own, title: conversationTitle(own), project: Array.from(projectName(root)).slice(0, 200).join('') }
+    return { session_id, root, events: own, closed: states[session_id]?.closedRoot !== undefined,
+      title: conversationTitle(own), project: Array.from(projectName(root)).slice(0, 200).join('') }
   }), [sessions, states])
   const saved = useSaved(store, open)
+  const { waitForSaves } = saved
+  useLayoutEffect(() => { onSaveQueue?.(waitForSaves) }, [onSaveQueue, waitForSaves])
+  useEffect(() => {
+    for (const item of open) {
+      if (item.closed) dispatch({ type: 'close', id: item.session_id })
+    }
+  }, [open])
   const [removing, setRemoving] = useState('')
 
   useEffect(() => port.subscribe(dispatch), [port])
+  useEffect(() => {
+    const media = window.matchMedia(narrowLayout)
+    const change = () => setSmallScreen(media.matches)
+    media.addEventListener?.('change', change)
+    return () => media.removeEventListener?.('change', change)
+  }, [])
+  useEffect(() => {
+    if (delivery && delivery.session !== selected) setDelivery(undefined)
+  }, [delivery, selected])
   useEffect(() => {
     if (!initialRoot) return
     let active = true
@@ -135,6 +219,8 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
         if (!active) return
         setSessions([{ ...opened, permissions: initialPermissions ?? opened.permissions }])
         setSelected(opened.session_id)
+        if (initialDelivery) setDelivery({ session: opened.session_id, ...initialDelivery })
+        if (initialAttachments) setDraftFiles({ [opened.session_id]: initialAttachments })
         if (initialPrompt && models[0]) {
           const task = await port.start_task({ session_id: opened.session_id, prompt: initialPrompt, model: models[0].id })
           if (active) setTasks({ [opened.session_id]: task.task_id })
@@ -144,20 +230,22 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       }
     })()
     return () => { active = false }
-  }, [port, initialRoot, initialPermissions, initialPrompt, models])
+  }, [port, initialRoot, initialPermissions, initialPrompt, initialDelivery, initialAttachments, models, setSelected])
 
   const sessionState = (item: Session) => {
     const task = tasks[item.session_id]
     const own = states[item.session_id]?.events.filter(event => event.task_id === task) ?? []
     if (!task || own.some(event => event.type === 'task_finished')) return 'idle'
-    return own.some(event => event.type === 'approval_requested' && !decisions[event.approval_id] && !own.some(later =>
+    return own.some(event => event.type === 'approval_requested' && !decisions[event.session_id]?.[event.approval_id] && !own.some(later =>
       later.type === 'tool_finished' && later.call_id === event.call_id)) ? 'waiting' : 'running'
   }
 
   async function act(operation: () => Promise<void>, error: string) {
     setBusy(true)
     setFailure('')
-    try { await operation() } catch { setFailure(error) } finally { setBusy(false) }
+    try { await operation() } catch (cause) {
+      setFailure(cause && typeof cause === 'object' && 'code' in cause && 'message' in cause && typeof cause.message === 'string' ? cause.message : error)
+    } finally { setBusy(false) }
   }
 
   function chooseModel(id: string) {
@@ -230,14 +318,47 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
     }, 'Não foi possível atualizar permissões.')
   }
 
+  function inspect(path: string, mode: DeliveryMode) {
+    if (!session || !canInspect) return
+    setMenu(null)
+    setDelivery({ session: session.session_id, path, mode })
+  }
+
+  function updateFiles(update: (files: DraftAttachment[]) => DraftAttachment[], id = selected) {
+    if (id) setDraftFiles(all => ({ ...all, [id]: update(all[id] ?? []) }))
+  }
+
+  function addFiles(items: File[]) {
+    if (!items.length || !session || session.saved || busy || running) return
+    const id = session.session_id
+    const batch = items.slice(0, 11)
+    setReadingFiles(count => count + 1)
+    if (policy) setConsents(previous => new Set([...previous].filter(key => key !== consentKey)))
+    void Promise.all(batch.map(loadAttachment)).then(added => updateFiles(previous => {
+      const next = [...previous]
+      const used = (images: boolean) => next.reduce((total, file) => total + (isImage(file) === images && !file.error ? file.size : 0), 0)
+      for (const file of added) {
+        // One additional chip explains the rejection when the batch exceeds capacity.
+        if (next.length === 11) break
+        if (next.length === 10) next.push({ ...file, data: undefined, error: 'Até 10 anexos por pedido.' })
+        else if (!file.error && used(isImage(file)) + file.size > (isImage(file) ? 8 : 1) * 1024 * 1024) {
+          next.push({ ...file, data: undefined, error: isImage(file) ? 'Imagens acima de 8 MB no total' : 'Textos acima de 1 MB no total' })
+        } else next.push(file)
+      }
+      return next
+    }, id)).finally(() => setReadingFiles(count => count - 1))
+  }
+
   function submit() {
-    if (!session || session.saved || busy || running || !draft.trim() || !modelInfo || needsConsent) return
+    if (!session || session.saved || busy || running || !draft.trim() || !modelInfo || needsConsent || badImages || readingFiles) return
+    const attachments = files.flatMap(({ name, data, error }) => error || data === undefined ? [] : [{ name, data }])
     scroll.jump()
     void act(async () => {
-      const { task_id } = await port.start_task({ session_id: session.session_id, prompt: draft.trim(), model: currentModel, effort, ...policy && { data_exposure_accepted: true } })
-      setStarts(items => ({ ...items, [task_id]: Date.now() }))
+      const { task_id } = await port.start_task({ session_id: session.session_id, prompt: draft.trim(), model: currentModel, effort, ...attachments.length > 0 && { attachments }, ...policy && { data_exposure_accepted: true } })
+      setStarts(items => ({ ...items, [session.session_id]: Date.now() }))
       setTasks(items => ({ ...items, [session.session_id]: task_id }))
       setDraft('')
+      updateFiles(() => [], session.session_id)
     }, 'Não foi possível iniciar a tarefa.')
   }
 
@@ -250,7 +371,9 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
     const active = running && event.task_id === taskId
     switch (event.type) {
       case 'task_started': return <Fragment key={event.seq}><p className="prompt">{event.prompt}</p>
+        <AttachmentList files={event.attachments ?? []} />
         {event.leaves_network && <p className="prompt-away"><Icon name="alert" />Enviado para fora da sua rede: {modelOption(event.model).label}</p>}</Fragment>
+      case 'attachment_notice': return <p className="muted" role="status" key={event.seq}>{event.message}</p>
       case 'assistant_text': return <div className="answer" key={event.seq}><Markdown>{event.text}</Markdown></div>
       case 'tool_requested': {
         if (related.some(item => item.type === 'approval_requested' && item.call_id === event.call_id)) return null
@@ -275,26 +398,32 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       case 'approval_requested': {
         const result = related.filter(item => item.type === 'tool_finished').findLast(item => item.call_id === event.call_id)
         const commandRan = related.some(item => (item.type === 'command_finished' || item.type === 'command_output') && item.call_id === event.call_id)
-        const decision = decisions[event.approval_id] ?? (result?.ok || commandRan ? 'approve' : result?.error_code === 'denied' ? 'deny' : undefined)
+        const decision = decisions[event.session_id]?.[event.approval_id] ?? (result?.ok || commandRan ? 'approve' : result?.error_code === 'denied' ? 'deny' : undefined)
         const waiting = pending.includes(event)
         if (event.command) return <CommandBlock key={event.seq} request={event as Request & { command: Command }} events={related}
           decision={decision} waiting={waiting} active={active} />
-        if (!event.change) return null
+        const change = event.change
+        if (!change) return null
         const failed = decision === 'approve' && result?.ok === false
-        return <Diff key={event.seq} change={event.change} state={waiting ? 'waiting' : failed ? 'failed' : decision === 'approve' ? 'ok' : 'idle'}
+        return <Diff key={event.seq} change={change}
+          onOpen={canInspect && delivered.get(change.path)?.change ? () => inspect(change.path, 'diff') : undefined} state={waiting ? 'waiting' : failed ? 'failed' : decision === 'approve' ? 'ok' : 'idle'}
           badge={waiting ? 'Aguardando' : failed ? 'Não aplicado' : decision === 'approve' ? 'Permitido' : decision === 'deny' ? 'Recusado' : 'Encerrado'} />
       }
       case 'task_finished': {
         const applied = changes.filter(item => item.task_id === event.task_id)
+        const available = applied.map(item => delivered.get(item.path)).find(item => item && !item.deleted && canPreview(item.path) &&
+          (/\.(md|markdown)$/i.test(item.path) ? port.read_code : port.open_preview))
         const snapshot = related.filter(item => item.seq <= event.seq)
         const proof = verifiedCommand(snapshot)
         const good = event.status === 'completed'
         return <div className="task-summary" key={event.seq} data-state={good ? proof || !applied.length ? 'ok' : 'warn' : 'failed'}>
-          <p className="summary-title"><Icon name={good ? 'check' : 'alert'} />{statusText[event.status]}</p>
+          <p className="summary-title"><Icon name={good ? 'check' : 'alert'} />{canInspect && applied.length ?
+            <button type="button" className="delivery-link" onClick={() => inspect(applied[0].path, 'diff')}>{statusText[event.status]}</button> : statusText[event.status]}</p>
           {!good && event.message && <p className="muted">{event.message}</p>}
           {proof && <p className="summary-line"><code>{commandLine(proof)}</code> passou</p>}
           {!proof && applied.length > 0 && <p className="summary-line">Alterado, mas não testado</p>}
           {applied.map(item => changeLine(item.change_id, item.path))}
+          {canInspect && available && <button type="button" className="button-outline" onClick={() => inspect(available.path, 'preview')}><Icon name="eye" />Ver prévia</button>}
         </div>
       }
       default: return null
@@ -302,7 +431,9 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   }
 
   function changeLine(id: string, path: string) {
-    return <div className="change-line" key={id}><Icon name="file" /><code title={path}>{path}</code>
+    return <div className="change-line" key={id}><Icon name="file" />{canInspect ?
+      <button type="button" className="delivery-link" title={path} onClick={() => inspect(path, 'code')}><code className="change-path"><bdi>{path}</bdi></code></button> :
+      <code className="change-path" title={path}><bdi>{path}</bdi></code>}
       {!isRestored(id) && <button type="button" className="button-quiet" disabled={busy || running} onClick={() => revert(id)}><Icon name="undo" />Desfazer</button>}</div>
   }
 
@@ -311,35 +442,27 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const openIds = sessions.map(item => saved.entry(item.session_id))
   const stored = saved.items.filter(item => !openIds.includes(item.id) && matches(`${item.titulo} ${item.projeto}`))
   const narrow = () => window.matchMedia(narrowLayout).matches
-  const started = taskId ? starts[taskId] : undefined
+  const started = selected ? starts[selected] : undefined
 
-  return <main className="conversation-shell">
-    <header className="conversation-top">
-      <button className="icon-button" aria-label={sidebar ? 'Recolher sessões' : 'Mostrar sessões'} aria-expanded={sidebar}
+  return <main className="conversation-shell" inert={inert}>
+    <header className="conversation-top" data-tauri-drag-region="deep" inert={showSettings}>
+      <button className="icon-button" ref={sidebarToggle} aria-label={sidebar ? 'Recolher sessões' : 'Mostrar sessões'} aria-expanded={sidebar}
         aria-controls="agent-sessions" onClick={() => setSidebar(!sidebar)}><Icon name="sidebar" /></button>
       <Mark />
       <h1>{session ? events.length ? title(session) : projectName(session.root) : 'AI Lab'}</h1>
       {(simulated || events.some(event => event.type === 'task_started' && event.simulated)) && <span className="simulation-tag">Simulado</span>}
       <div className="top-actions">
-        {session && <Popover label="Mudanças" side="bottom" align="end" className="icon-button" open={menu === 'changes'}
+        {canInspect && changes.length > 0 ? <button type="button" className="icon-button" aria-label="Mudanças"
+          onClick={() => inspect(changes.at(-1)!.path, 'diff')}><Icon name="changes" /><span className="count">{changes.length}</span></button> :
+        session && <Popover label="Mudanças" side="bottom" align="end" className="icon-button" open={menu === 'changes'}
           onOpenChange={open => setMenu(open ? 'changes' : null)} panelClass="changes-panel"
           trigger={<><Icon name="changes" />{changes.length > 0 && <span className="count">{changes.length}</span>}</>}>
           <p className="menu-title">Arquivos alterados</p>
           {changes.length ? changes.map(item => changeLine(item.change_id, item.path)) : <p className="menu-empty">Nada mudou nesta sessão.</p>}
         </Popover>}
-        {fullscreen && <button className="icon-button" aria-label={fullscreen.on ? 'Sair da tela cheia' : 'Tela cheia'}
-          title={fullscreen.on ? 'Sair da tela cheia (F11)' : 'Tela cheia (F11)'} onClick={fullscreen.toggle}><Icon name={fullscreen.on ? 'shrink' : 'expand'} /></button>}
-        {session && <button className="icon-button" aria-label="Fechar sessão" title="Fechar sessão" disabled={busy} onClick={() => void act(async () => {
-          if (!session.saved) await port.close_session({ session_id: session.session_id })
-          dispatch({ type: 'close', id: session.session_id })
-          setSessions(items => items.filter(item => item !== session))
-          setSelected(null)
-          setMenu(null)
-          setDraft('')
-        }, 'Não foi possível fechar a sessão.')}><Icon name="close" /></button>}
       </div>
     </header>
-    <div className="conversation-layout">
+    <div className="conversation-layout" inert={showSettings}>
       <Sidebar id="agent-sessions" label="Sessões" open={sidebar} onClose={() => setSidebar(false)} newLabel="Nova sessão"
         onNew={() => { setSelected(null); chooseModel(''); setDraft(''); setMenu(null); if (narrow()) setSidebar(false) }}
         searchLabel="Buscar sessões" query={query} onQuery={setQuery} listLabel="Abertas agora" empty="Suas sessões aparecem aqui."
@@ -356,14 +479,50 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
           </li>)}</ul>
           {saved.more && !query && <button type="button" className="button-quiet saved-more" onClick={() => void saved.showMore()}>Mostrar mais</button>}
         </>}
-        footer={<><span className="dot" data-state={local ? 'ok' : 'idle'} />{local ? 'Modelo conectado' : 'Procurando o modelo…'}</>}>
-        {shown.map(item => <li key={item.session_id}><button className="session" aria-label={title(item)} aria-current={item === session ? 'true' : undefined} onClick={() => {
+        footer={<><span className="dot" data-state={local ? 'ok' : 'idle'} />{local ? 'Modelo conectado' : 'Procurando o modelo…'}
+          {customModels && <button type="button" className="icon-button sidebar-settings" ref={settingsGear}
+            aria-label="Configurações" title="Configurações" onClick={event => openSettings(event.currentTarget)}>
+            <Icon name="settings" />
+          </button>}
+        </>}>
+        {shown.map(item => <li key={item.session_id} className="saved-item"><button className="session" aria-label={title(item)} aria-current={item === session ? 'true' : undefined} onClick={() => {
           setSelected(item.session_id); setMenu(null); setDraft(''); scroll.jump()
           if (narrow()) setSidebar(false)
         }}><span className="session-text"><span>{title(item)}</span><small>{projectName(item.root)}</small></span>
-          {sessionState(item) !== 'idle' && <span className="dot" data-state={sessionState(item)} />}</button></li>)}
+          {sessionState(item) !== 'idle' && <span className="dot" data-state={sessionState(item)} />}</button>
+          <button type="button" className="icon-button saved-remove" aria-label={`Fechar ${title(item)}`} title="Fechar sessão" disabled={busy} onClick={() => void act(async () => {
+            const id = item.session_id
+            if (!item.saved) await port.close_session({ session_id: id })
+            updateFiles(() => [], id)
+            dispatch(item.saved ? { type: 'close', id } : { type: 'retire', id, root: item.root })
+            setSessions(items => items.filter(other => other !== item))
+            setTasks(items => without(items, id))
+            setStarts(items => without(items, id))
+            setDecisions(items => without(items, id))
+            if (selection.current !== id) return
+            setSelected(null)
+            setMenu(null)
+            setDraft('')
+          }, 'Não foi possível fechar a sessão.')}><Icon name="close" /></button></li>)}
       </Sidebar>
-      <section className="conversation-pane" aria-label="Conversa do agente">
+      <section className="conversation-pane" aria-label="Conversa do agente" inert={Boolean(panel && smallScreen)}
+        data-file-drag={dragging || undefined}
+        onDragEnter={event => {
+          if (!Array.from(event.dataTransfer.types).includes('Files')) return
+          event.preventDefault()
+          dragDepth.current += 1
+          if (session && !session.saved && !busy && !running) setDragging(true)
+        }}
+        onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false) }}
+        onDragOver={event => { if (Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault() }}
+        onDrop={event => {
+          if (!Array.from(event.dataTransfer.types).includes('Files')) return
+          event.preventDefault()
+          dragDepth.current = 0
+          setDragging(false)
+          addFiles(Array.from(event.dataTransfer.files))
+        }}>
+        {dragging && <div className="attachment-drop" role="status">Solte os arquivos aqui</div>}
         <div className="feed" ref={scroll.feed} onScroll={scroll.onScroll}>
           <div className="reading-column" key={selected}>
             {!events.length && <div className="welcome">
@@ -395,7 +554,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
             <div className="actions">{(['deny', 'approve'] as const).map(decision => <button key={decision} type="button" disabled={busy}
               className={decision === 'approve' ? 'primary' : 'button-outline'} onClick={() => void act(async () => {
                 await port.resolve_approval({ approval_id: request.approval_id, decision })
-                setDecisions(items => ({ ...items, [request.approval_id]: decision }))
+                setDecisions(items => ({ ...items, [request.session_id]: { ...items[request.session_id], [request.approval_id]: decision } }))
               }, 'Não foi possível registrar a decisão.')}>{decision === 'approve' ? 'Permitir' : 'Recusar'}</button>)}</div>
           </section>)}</div>}
           {failure && <Notice onClose={() => setFailure('')}>{failure}</Notice>}
@@ -403,8 +562,9 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
           {session && !session.saved && policy && needsConsent && !running && <section className="approval-card approval-wide" aria-label="Aviso de privacidade">
             <span className="approval-icon"><Icon name="alert" /></span>
             <div className="approval-body">
-              <strong>{policy.trains_on_data ? 'Este modelo treina com o que você envia' : 'Este modelo fica fora da sua rede'}</strong>
-              <p>{policy.notice}</p>
+              <strong>{modelInfo?.policy === 'unknown' ? 'O uso dos dados é desconhecido' :
+                policy.trains_on_data ? 'Este modelo treina com o que você envia' : 'Este modelo fica fora da sua rede'}</strong>
+              <p>{policy.notice} Os anexos também saem da sua rede.</p>
               <p>Vale para esta sessão inteira, inclusive o que já foi conversado nela. Depois de enviado, não dá para desfazer.</p>
             </div>
             <div className="actions"><button type="button" className="button-outline" onClick={() => { setConsents(items => new Set(items).add(consentKey)); composer.current?.focus() }}>Entendi, usar mesmo assim</button>
@@ -413,15 +573,29 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
           {saved.problem && <Notice>{saved.problem}</Notice>}
           {session?.saved ? <div className="resume">
             <p>Conversa guardada. Para continuar, confirme a pasta <strong>{projectName(session.root)}</strong>.</p>
+            <p>Para usar os anexos de novo, envie os arquivos novamente.</p>
             <button type="button" className="primary" disabled={busy} onClick={() => goOn(session)}><Icon name="folder" />Continuar</button>
-          </div> : <form className="composer" data-full={fullEffort || undefined} onSubmit={event => { event.preventDefault(); submit() }}>
+          </div> : <form className="composer agent-composer" data-full={fullEffort || undefined} onSubmit={event => { event.preventDefault(); submit() }}>
             {policy && !needsConsent && <p className="away-line"><Icon name="alert" /><span>O que você enviar <strong>sai da sua rede</strong>{policy.trains_on_data && <> e <strong>treina modelos</strong> de terceiros</>}.</span></p>}
-            <textarea aria-label="Tarefa" ref={composer} value={draft} rows={1} onChange={event => setDraft(event.target.value)}
+            <AttachmentList files={files} onRemove={id => updateFiles(items => items.filter(item => item.id !== id))} />
+            {readingFiles > 0 && <p className="muted" role="status">Lendo anexos…</p>}
+            {badImages && <p className="attachment-warning" role="status">Este modelo não aceita imagens. <button type="button" className="button-quiet"
+              onClick={() => updateFiles(items => items.filter(item => !isImage(item)))}>Tirar imagens</button></p>}
+            <input ref={filePicker} type="file" multiple hidden onChange={event => {
+              addFiles(Array.from(event.currentTarget.files ?? []))
+              event.currentTarget.value = ''
+            }} />
+            <textarea aria-label="Tarefa" onPaste={event => {
+              const pasted = Array.from(event.clipboardData.files)
+              if (pasted.length) { event.preventDefault(); addFiles(pasted) }
+            }} ref={composer} value={draft} rows={1} onChange={event => setDraft(event.target.value)}
               onKeyDown={submitOnEnter} placeholder={session ? 'O que você quer fazer?' : 'Escolha uma pasta para começar'} />
             <div className="composer-footer">
-              <button className="pill" aria-label={session ? 'Trocar de pasta' : 'Abrir pasta'} title={session?.root ?? 'Abrir pasta'} type="button" disabled={busy || running} onClick={chooseFolder}>
+              <button className="pill pill-folder" aria-label={session ? 'Trocar de pasta' : 'Abrir pasta'} title={session?.root ?? 'Abrir pasta'} type="button" disabled={busy || running} onClick={chooseFolder}>
                 <Icon name="folder" /><span>{session ? projectName(session.root) : 'Pasta'}</span></button>
-              <Popover label="Permissões" role={menu === 'trust' ? 'dialog' : 'menu'} className={`pill ${level === 2 ? 'pill-alert' : ''}`}
+              <button className="icon-button attachment-picker" aria-label="Anexar arquivos" title="Anexar arquivos" type="button"
+                disabled={!session || busy || running} onClick={() => filePicker.current?.click()}><Icon name="clip" /></button>
+              <Popover label="Permissões" role={menu === 'trust' ? 'dialog' : 'menu'} title={`Permissões: ${permissionLevels[level].short}`} className={`pill pill-permissions ${level === 2 ? 'pill-alert' : ''}`}
                 open={menu === 'permissions' || menu === 'trust'} onOpenChange={open => setMenu(open ? 'permissions' : null)} disabled={!session || busy || running}
                 trigger={<><Icon name={permissionLevels[level].icon} /><span>{permissionLevels[level].short}</span><Icon name="chevron" /></>}>
                 {menu === 'trust' ? <div className="trust">
@@ -434,9 +608,10 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
                     onChoose={value => value === String(level) ? setMenu(null) : value === '2' ? setMenu('trust') : setLevel(Number(value))} /></>}
               </Popover>
               <span className="composer-space" />
-              <Select label="Modelo" icon="model" options={models.map(item => modelOption(item.id, item.data_policy))} value={currentModel} onChange={chooseModel}
+              <Select label="Modelo" icon="model" options={models.map(item => modelOption(item.id, item.data_policy, item.name))} value={currentModel} onChange={chooseModel}
+                action={customModels && { label: 'Adicionar modelo…', onClick: origin => openSettings(origin, true) }}
                 disabled={busy || running} empty={awayModel ? modelOption(awayModel).label : models.length ? 'Escolher modelo' : 'Sem modelo'} />
-              {effortLevels.length > 1 && effortAt >= 0 && <Popover label="Raciocínio" align="end" className="pill pill-effort" panelClass="effort-panel" value={effort}
+              {effortLevels.length > 1 && effortAt >= 0 && <Popover label="Raciocínio" title={`Raciocínio: ${effortLevels[effortAt].label}`} align="end" className="pill pill-effort" panelClass="effort-panel" value={effort}
                 open={menu === 'effort'} onOpenChange={open => setMenu(open ? 'effort' : null)} disabled={busy || running}
                 trigger={<><LevelBars at={effortAt} of={effortLevels.length} /><span data-full={fullEffort || undefined}>{effortLevels[effortAt].label}</span></>}>
                 <LevelSlider label="Raciocínio" levels={effortLevels} value={effortLevels[effortAt].value} onChange={chooseEffort} />
@@ -444,11 +619,15 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
               {running && taskId ? <button type="button" className="send-button" aria-label="Parar tarefa" title="Parar" disabled={busy}
                 onClick={() => void act(() => port.cancel_task({ task_id: taskId }), 'Não foi possível parar a tarefa.')}><Icon name="stop" /></button> :
                 <button type="submit" className="primary send-button" aria-label="Enviar tarefa" title="Enviar"
-                  disabled={!session || busy || !draft.trim() || !modelInfo || needsConsent}><Icon name="send" /></button>}
+                  disabled={!session || busy || !draft.trim() || !modelInfo || needsConsent || badImages || readingFiles > 0}><Icon name="send" /></button>}
             </div>
           </form>}
         </div>
       </section>
+      {panel && panelPath !== undefined && <Delivery key={panel.session} port={port} session={panel.session} files={[...delivered.values()]}
+        path={panelPath} mode={panel.mode} viewport={panel.viewport} onSelect={inspect} onClose={() => setDelivery(undefined)} />}
     </div>
+    {customModels && showSettings && <ModelSettings settings={customModels} models={models.filter(item => item.custom || item.data_policy)}
+      onClose={() => onSettingsOpenChange?.(false)} selected={currentModel} startAdding={addingModel} preview={settingsPreview} />}
   </main>
 }

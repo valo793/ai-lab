@@ -1,13 +1,13 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AgentWorkspace } from './AgentWorkspace'
 import type { AgentEvent, AgentPort, ConversationStore } from './contract'
-import { isRestored, turns, unpack } from './saved'
+import { isRestored, turns, unpack, useSaved, type Open } from './saved'
 
 beforeEach(() => vi.stubGlobal('matchMedia', () => ({ matches: false })))
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 const uuid = '0a0a0a0a-0000-4000-8000-000000000001'
 const base = { session_id: 'velha', task_id: '7' }
@@ -34,8 +34,8 @@ function open(store: ConversationStore, open_session?: AgentPort['open_session']
   const port: AgentPort = {
     subscribe(callback) { listener = callback; return () => {} },
     open_session: vi.fn(open_session ?? (async ({ root }) => ({ root, session_id: 'nova', permissions }))),
-    start_task: vi.fn(async ({ prompt }) => {
-      const identity = { session_id: 'nova', task_id: String(++task) }
+    start_task: vi.fn(async ({ prompt, session_id }) => {
+      const identity = { session_id, task_id: String(++task) }
       const seq = (task - 6) * 10
       listener({ ...identity, seq, type: 'task_started', prompt, model: 'm', simulated: false })
       listener({ ...identity, seq: seq + 1, type: 'assistant_text', text: 'Feito.' })
@@ -46,8 +46,96 @@ function open(store: ConversationStore, open_session?: AgentPort['open_session']
   }
   const selectRoot = vi.fn(async () => 'C:/loja')
   render(<AgentWorkspace port={port} store={store} models={[{ id: 'Modelo', efforts: [], default_effort: null }]} selectRoot={selectRoot} />)
-  return { port, selectRoot }
+  return { port, selectRoot, emit: (event: AgentEvent) => listener(event) }
 }
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+
+it('confirma a última resposta depois de fechar pela lateral durante o PUT', async () => {
+  const first = deferred<number>()
+  const save = vi.fn<ConversationStore['save']>().mockReturnValueOnce(first.promise).mockResolvedValue(2)
+  const { emit } = open(fakeStore({ save }))
+  await userEvent.click(screen.getByRole('button', { name: 'Escolher pasta' }))
+  await send('Primeira')
+  expect(save).toHaveBeenCalledTimes(1)
+  act(() => emit({ session_id: 'nova', task_id: '7', seq: 13, type: 'assistant_text', text: 'Última resposta' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Fechar Primeira' }))
+  expect(screen.queryByRole('button', { name: 'Fechar Primeira' })).not.toBeInTheDocument()
+  await act(async () => { first.resolve(1) })
+  expect(save).toHaveBeenCalledTimes(2)
+  expect(save.mock.calls[1][0]).toBe(save.mock.calls[0][0])
+  expect(save.mock.calls[1][1]).toMatchObject({ revisao: 1, conteudo: { eventos: expect.arrayContaining([
+    expect.objectContaining({ type: 'assistant_text', text: 'Última resposta' }),
+  ]) } })
+})
+
+const snapshot = (count: number): Open => ({
+  session_id: base.session_id, title: 'Projeto', project: 'loja', root: content.raiz, events: earlier.slice(0, count),
+})
+
+it('só repete uma falha transitória quando o temporizador vence', async () => {
+  vi.useFakeTimers()
+  const save = vi.fn<ConversationStore['save']>().mockRejectedValueOnce({ code: 'unavailable' }).mockResolvedValue(1)
+  const store = fakeStore({ save })
+  const { rerender } = renderHook(({ count }) => useSaved(store, [snapshot(count)]), { initialProps: { count: 1 } })
+  await act(async () => {})
+  rerender({ count: 4 })
+  await act(async () => { await vi.advanceTimersByTimeAsync(14_999) })
+  expect(save).toHaveBeenCalledTimes(1)
+  await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+  expect(save).toHaveBeenCalledTimes(3)
+})
+
+it('repete o corpo exato de um PUT com resposta perdida antes de enviar eventos novos', async () => {
+  vi.useFakeTimers()
+  const lost = deferred<number>()
+  const save = vi.fn<ConversationStore['save']>().mockReturnValueOnce(lost.promise).mockResolvedValueOnce(1).mockResolvedValueOnce(2)
+  const store = fakeStore({ save })
+  const { rerender } = renderHook(({ count }) => useSaved(store, [snapshot(count)]), { initialProps: { count: 1 } })
+  rerender({ count: 4 })
+  await act(async () => { lost.reject({ code: 'unavailable' }); await vi.advanceTimersByTimeAsync(15_000) })
+  expect(save).toHaveBeenCalledTimes(3)
+  const [original, retry, update] = save.mock.calls
+  expect(retry).toEqual(original)
+  expect(update[0]).toBe(original[0])
+  expect(update[1]).toMatchObject({ revisao: 1, conteudo: { eventos: earlier } })
+})
+
+it('preserva o rascunho da sessão selecionada enquanto outra fecha', async () => {
+  const close = deferred<void>()
+  let opened = 0
+  const { port } = open(fakeStore(), async ({ root }) => ({
+    session_id: String(++opened), root, permissions: { edit: false, execute: false, trusted_project: false },
+  }))
+  vi.mocked(port.close_session).mockReturnValue(close.promise)
+  await userEvent.click(screen.getByRole('button', { name: 'Escolher pasta' }))
+  await send('Sessão B')
+  await userEvent.click(screen.getByRole('button', { name: /^Nova sessão$/ }))
+  await userEvent.click(screen.getByRole('button', { name: 'Escolher pasta' }))
+  await send('Sessão A')
+  await userEvent.click(screen.getByRole('button', { name: 'Fechar Sessão A' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Sessão B' }))
+  const composer = screen.getByRole('textbox', { name: 'Tarefa' })
+  await userEvent.type(composer, 'Rascunho de B')
+  await act(async () => { close.resolve() })
+  expect(composer).toHaveValue('Rascunho de B')
+})
+
+it('libera o registro da fila de uma sessão fechada após confirmar sua gravação', async () => {
+  const pending = deferred<number>()
+  const store = fakeStore({ save: vi.fn().mockReturnValue(pending.promise) })
+  const initialProps: { open: Open[] } = { open: [snapshot(4)] }
+  const { result, rerender } = renderHook(({ open }) => useSaved(store, open), { initialProps })
+  rerender({ open: [] })
+  expect(result.current.entry(base.session_id)).toBeDefined()
+  await act(async () => { pending.resolve(1) })
+  expect(result.current.entry(base.session_id)).toBeUndefined()
+})
 const send = async (text: string) => {
   await userEvent.type(screen.getByRole('textbox', { name: 'Tarefa' }), text)
   await userEvent.click(screen.getByRole('button', { name: 'Enviar tarefa' }))

@@ -275,6 +275,103 @@ async fn finish(events: &mut mpsc::UnboundedReceiver<Event>) -> Event {
     }
 }
 
+#[tokio::test]
+async fn repeated_model_call_id_keeps_two_distinct_approvals() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
+    session
+        .set_permissions(Permissions {
+            edit: true,
+            ..Permissions::default()
+        })
+        .unwrap();
+    let (_, transcript) = start(
+        &session,
+        ["a.txt", "b.txt"]
+            .into_iter()
+            .map(|path| {
+                Call::new(
+                    "repeated",
+                    "create_file",
+                    json!({"path": path, "content": "texto"}),
+                )
+            })
+            .collect(),
+    );
+    let mut requested = Vec::new();
+    let mut approved = Vec::new();
+    let mut finished = Vec::new();
+    loop {
+        let event = next(&mut events).await;
+        match event.kind {
+            "tool_requested" => requested.push(event.data["call_id"].clone()),
+            "approval_requested" => {
+                approved.push(event.data["call_id"].clone());
+                session
+                    .resolve_approval(
+                        event.data["approval_id"].as_str().unwrap(),
+                        Decision::Approve,
+                    )
+                    .unwrap();
+            }
+            "tool_finished" => finished.push(event.data["call_id"].clone()),
+            "task_finished" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(requested.len(), 2);
+    assert_ne!(requested[0], requested[1]);
+    assert_eq!(approved, requested);
+    assert_eq!(finished, requested);
+    for result in transcript.lock().unwrap().iter() {
+        assert_eq!(result["tool_call_id"], "repeated");
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn git_status_refuses_filters_from_local_config_includes() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("project");
+    let git = root.join(".git");
+    fs::create_dir_all(git.join("objects")).unwrap();
+    fs::create_dir_all(git.join("refs")).unwrap();
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(git.join("config"), "[include]\n path = local-settings\n").unwrap();
+    fs::write(
+        git.join("local-settings"),
+        "[filter \"example\"]\n required = true\n",
+    )
+    .unwrap();
+
+    let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
+    let (_, transcript) = start(&session, vec![Call::new("status", "git_status", json!({}))]);
+    finish(&mut events).await;
+    let result = response(&transcript, 0);
+    assert_eq!(result["error"]["code"], "denied", "{result}");
+    assert!(result.to_string().contains("configuração local"));
+    fs::write(git.join("local-settings"), "").unwrap();
+    fs::write(
+        git.join("config"),
+        "[core]\n repositoryformatversion = 1\n[extensions]\n worktreeConfig = true\n",
+    )
+    .unwrap();
+    fs::write(
+        git.join("config.worktree"),
+        "[filter \"example\"]\n clean = example\n",
+    )
+    .unwrap();
+    let (_, transcript) = start(&session, vec![Call::new("status", "git_status", json!({}))]);
+    finish(&mut events).await;
+    assert_eq!(response(&transcript, 0)["error"]["code"], "denied");
+    fs::write(git.join("config.worktree"), "").unwrap();
+    let (_, transcript) = start(&session, vec![Call::new("status", "git_status", json!({}))]);
+    finish(&mut events).await;
+    assert_eq!(response(&transcript, 0)["exit_code"], 0);
+}
+
 fn response(transcript: &Transcript, index: usize) -> Value {
     serde_json::from_str(
         transcript.lock().unwrap()[index]["content"]
@@ -825,6 +922,18 @@ async fn outside_service_explains_its_refusal_and_other_servers_do_not() {
         .unwrap();
     worker.join().unwrap();
     assert_eq!(error.message, "Modelo retornou HTTP 403");
+    let (url, worker) = model_server(
+        "503 Service Unavailable",
+        r#"{"error":{"code":"insufficient_memory","message":"54525952 bytes are required"}}"#,
+    );
+    let error = HttpClient::new(&url, None)
+        .unwrap()
+        .complete("teste", &[])
+        .await
+        .err()
+        .unwrap();
+    worker.join().unwrap();
+    assert!(error.message.starts_with("Faltou memória no servidor"));
 }
 
 #[tokio::test]

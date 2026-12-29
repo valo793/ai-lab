@@ -90,6 +90,10 @@ impl DataPolicy {
 /// A model and the reasoning levels it accepts, if any.
 #[derive(Clone, Debug, Serialize)]
 pub struct ModelInfo {
+    pub images: bool,
+    pub name: Option<String>,
+    pub custom: bool,
+    pub policy: Option<String>,
     pub id: String,
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
@@ -168,8 +172,9 @@ fn completion_transport_error() -> Error {
 /// Only the service of outside models explains its errors in words meant for the user.
 async fn refusal(mut response: reqwest::Response) -> Error {
     let status = response.status().as_u16();
+    let explains = response.headers().contains_key("x-data-policy");
     let mut body = Vec::new();
-    if response.headers().contains_key("x-data-policy") {
+    if explains || status == 503 {
         while let Ok(Some(chunk)) = response.chunk().await {
             body.extend_from_slice(&chunk);
             if body.len() > 16 * 1024 {
@@ -183,7 +188,13 @@ async fn refusal(mut response: reqwest::Response) -> Error {
     } else {
         "io"
     };
-    match error["message"].as_str() {
+    if error["code"] == "insufficient_memory" {
+        return Error::new(
+            "io",
+            "Faltou memória no servidor do modelo para este pedido. Se você anexou uma imagem, tire-a ou escolha outro modelo.",
+        );
+    }
+    match error["message"].as_str().filter(|_| explains) {
         Some(message) => Error::new(code, message.chars().take(1000).collect::<String>()),
         None => Error::new(code, format!("Modelo retornou HTTP {status}")),
     }
@@ -191,7 +202,7 @@ async fn refusal(mut response: reqwest::Response) -> Error {
 
 impl HttpClient {
     /// Plain HTTP is only accepted on this computer, so everything else is somewhere outside.
-    fn remote(&self) -> bool {
+    pub fn remote(&self) -> bool {
         self.endpoint.host_str() != Some("127.0.0.1")
     }
 
@@ -237,6 +248,82 @@ impl HttpClient {
         Ok(response)
     }
 
+    pub fn local_external(base_url: &str) -> Result<Self> {
+        let client = Self::new(base_url, None)?;
+        if client.endpoint.host_str() != Some("127.0.0.1") {
+            return Err(Error::new(
+                "invalid_arguments",
+                "Use 127.0.0.1 para o serviço de modelos externos",
+            ));
+        }
+        Ok(client)
+    }
+
+    pub async fn custom_models(
+        &self,
+        discovery: bool,
+        body: Option<Value>,
+        id: Option<&str>,
+    ) -> Result<Value> {
+        let transport = || Error::new("io", "Serviço de modelos externos indisponível");
+        if self.endpoint.host_str() != Some("127.0.0.1") {
+            return Err(transport());
+        }
+        let mut url = self.endpoint.clone();
+        let mut path = url.path().trim_end_matches("chat/completions").to_owned();
+        path.push_str("custom-models");
+        if discovery {
+            path.push_str("/discover");
+        }
+        if let Some(id) = id {
+            let id = id
+                .strip_prefix("custom/")
+                .filter(|value| {
+                    value.len() == 36
+                        && value
+                            .bytes()
+                            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+                })
+                .ok_or_else(|| Error::new("invalid_arguments", "Modelo inválido"))?;
+            path.push_str("/custom/");
+            path.push_str(id);
+        }
+        url.set_path(&path);
+        let request = match body {
+            Some(body) => self.client.post(url).json(&body),
+            None => self.client.delete(url),
+        };
+        let response = request
+            .timeout(std::time::Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|_| transport())?;
+        match response.status().as_u16() {
+            200 | 201 => response.json().await.map_err(|_| transport()),
+            204 => Ok(Value::Null),
+            400 => Err(Error::new(
+                "invalid_arguments",
+                "Confira o provedor, o endereço HTTPS, a chave e o modelo",
+            )),
+            404 => Err(Error::new("not_found", "Modelo não encontrado")),
+            409 => Err(Error::new(
+                "conflict",
+                "A lista de modelos mudou. Tente de novo",
+            )),
+            413 => Err(Error::new("vault_full", "O cofre de modelos está cheio")),
+            401 => Err(Error::new("invalid_key", "O provedor recusou a chave")),
+            502 => Err(Error::new(
+                "upstream",
+                "Não foi possível buscar modelos. Digite o nome do modelo",
+            )),
+            503 => Err(Error::new(
+                "vault_unavailable",
+                "O cofre de modelos está indisponível",
+            )),
+            _ => Err(transport()),
+        }
+    }
+
     /// Models the configured server reports as available.
     pub async fn models(&self) -> Result<Vec<ModelInfo>> {
         #[derive(Default, Deserialize)]
@@ -246,7 +333,19 @@ impl HttpClient {
             default_effort: Option<String>,
         }
         #[derive(Deserialize)]
+        struct Architecture {
+            input_modalities: Option<Vec<String>>,
+        }
+        #[derive(Deserialize)]
         struct Item {
+            #[serde(default)]
+            images: bool,
+            input_modalities: Option<Vec<String>>,
+            architecture: Option<Architecture>,
+            name: Option<String>,
+            #[serde(default)]
+            custom: bool,
+            policy: Option<String>,
             id: String,
             #[serde(default)]
             reasoning: Option<Reasoning>,
@@ -279,6 +378,19 @@ impl HttpClient {
             .map(|item| {
                 let reasoning = item.reasoning.unwrap_or_default();
                 ModelInfo {
+                    images: item.images
+                        || item
+                            .input_modalities
+                            .into_iter()
+                            .chain(
+                                item.architecture
+                                    .and_then(|architecture| architecture.input_modalities),
+                            )
+                            .flatten()
+                            .any(|modality| modality == "image"),
+                    name: item.name,
+                    custom: item.custom,
+                    policy: item.policy,
                     id: item.id,
                     efforts: reasoning.supported_efforts,
                     default_effort: reasoning.default_effort,

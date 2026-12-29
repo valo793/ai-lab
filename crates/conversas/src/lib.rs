@@ -148,6 +148,21 @@ fn dispatch(db: &mut Connection, request: &mut Request<'_, '_>) -> Result<Reply,
         ));
     }
 
+    if path == "/cofre" {
+        if !matches!(request.header("Origin"), Ok(None))
+            || request.header("X-AI-Lab").ok().flatten() != Some(b"1".as_slice())
+        {
+            return Err(Reply::error(
+                403,
+                "origem_invalida",
+                "Use o serviço sem Origin e com X-AI-Lab: 1.",
+            ));
+        }
+        if !query.is_empty() {
+            return Err(Reply::invalid());
+        }
+        return vault(db, request);
+    }
     if path == "/health" {
         return if request.method != "GET" {
             Err(method_not_allowed())
@@ -283,7 +298,41 @@ fn decode_cursor(cursor: &str) -> Option<(String, String)> {
     Some((time.to_owned(), id.to_owned()))
 }
 
-fn put(db: &mut Connection, id: &str, request: &mut Request<'_, '_>) -> Result<Reply, Reply> {
+fn vault(db: &Connection, request: &mut Request<'_, '_>) -> Result<Reply, Reply> {
+    match request.method {
+        "GET" => Ok(Reply::json(200, db::vault(db).map_err(database_error)?)),
+        "PUT" => {
+            require_json(request)?;
+            let bytes = request.body()?;
+            let snapshot: db::Vault =
+                serde_json::from_slice(&bytes).map_err(|_| Reply::invalid())?;
+            if snapshot.version < 0 {
+                return Err(Reply::invalid());
+            }
+            if snapshot.block.len() > 256 * 1024 {
+                return Err(Reply::error(
+                    413,
+                    "corpo_excedido",
+                    "O bloco excede 256 KiB.",
+                ));
+            }
+            if !db::save_vault(db, &snapshot).map_err(database_error)? {
+                return Err(Reply::error(
+                    409,
+                    "revisao_divergente",
+                    "A versão informada não é a atual.",
+                ));
+            }
+            Ok(Reply::json(
+                200,
+                serde_json::json!({ "version": snapshot.version + 1 }),
+            ))
+        }
+        _ => Err(method_not_allowed()),
+    }
+}
+
+fn require_json(request: &Request<'_, '_>) -> Result<(), Reply> {
     let content_type = request
         .header("Content-Type")?
         .and_then(|value| std::str::from_utf8(value).ok())
@@ -296,6 +345,11 @@ fn put(db: &mut Connection, id: &str, request: &mut Request<'_, '_>) -> Result<R
         ));
     }
 
+    Ok(())
+}
+
+fn put(db: &mut Connection, id: &str, request: &mut Request<'_, '_>) -> Result<Reply, Reply> {
+    require_json(request)?;
     let bytes = request.body()?;
     let body: db::Put<'_> = serde_json::from_slice(&bytes).map_err(|_| Reply::invalid())?;
     if body.revisao < 0

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AgentEvent, ConversationStore, ConversationSummary, Turn } from './contract'
 
 const restoredPrefix = 'salvo-'
@@ -67,8 +67,25 @@ export interface Open {
   project: string
   root: string
   events: AgentEvent[]
+  closed?: boolean
 }
-interface Entry { id: string; revision: number; saved: number; busy: boolean }
+interface Entry {
+  id: string
+  revision: number
+  saved: number
+  busy: boolean
+  latest?: Open
+  snapshot?: { count: number; draft: Parameters<ConversationStore['save']>[1] }
+  retry?: ReturnType<typeof setTimeout>
+}
+
+function needsSave(entry: Entry) {
+  const item = entry.latest
+  return Boolean(entry.snapshot || (item && item.events.length > entry.saved &&
+    (item.closed || item.events.slice(entry.saved).some(event => worthSaving.has(event.type)))))
+}
+
+export type WaitForSaves = () => Promise<void> | undefined
 
 /** Keeps open conversations on the server, one write at a time each, and lists the ones already there. */
 export function useSaved(store: ConversationStore | undefined, open: Open[]) {
@@ -78,6 +95,12 @@ export function useSaved(store: ConversationStore | undefined, open: Open[]) {
   const [problem, setProblem] = useState('')
   const [attempt, setAttempt] = useState(0)
   const entries = useRef(new Map<string, Entry>())
+  const idle = useRef(new Set<() => void>())
+  const mounted = useRef(false)
+  const waitForSaves = useCallback<WaitForSaves>(() => {
+    if (![...entries.current.values()].some(needsSave)) return
+    return new Promise<void>(resolve => idle.current.add(resolve))
+  }, [])
 
   const refresh = useCallback(async () => {
     if (!store) return
@@ -89,40 +112,85 @@ export function useSaved(store: ConversationStore | undefined, open: Open[]) {
     } catch { setOffline(true) }
   }, [store])
   useEffect(() => { void refresh() }, [refresh])
+  useLayoutEffect(() => {
+    mounted.current = true
+    const active = entries.current
+    const waiters = idle.current
+    return () => {
+      mounted.current = false
+      for (const entry of active.values()) {
+        clearTimeout(entry.retry)
+        entry.retry = undefined
+      }
+      waiters.forEach(resolve => resolve())
+      waiters.clear()
+    }
+  }, [])
   useEffect(() => {
     if (!offline) return
-    const timer = setInterval(() => { setAttempt(value => value + 1); void refresh() }, retryDelay)
+    const timer = setInterval(() => void refresh(), retryDelay)
     return () => clearInterval(timer)
   }, [offline, refresh])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!store) return
+    const visible = new Set(open.filter(item => !item.closed).map(item => item.session_id))
     for (const item of open) {
-      const last = item.events.at(-1)
-      if (!last) continue
       let entry = entries.current.get(item.session_id)
+      if (!entry && !item.events.length) continue
       if (!entry) entries.current.set(item.session_id, entry = { id: crypto.randomUUID(), revision: 0, saved: 0, busy: false })
-      if (entry.busy || entry.saved === item.events.length || !item.events.slice(entry.saved).some(event => worthSaving.has(event.type))) continue
-      const current = entry
-      const count = item.events.length
+      entry.latest = item
+    }
+    for (const [id, current] of entries.current) {
+      if (!visible.has(id) && current.latest && !current.latest.closed) {
+        current.latest = { ...current.latest, closed: true }
+      }
+      if (!needsSave(current)) {
+        if (!visible.has(id)) entries.current.delete(id)
+        continue
+      }
+      if (current.busy || current.retry !== undefined) continue
+      const item = current.latest!
+      const { count, draft } = current.snapshot ??= {
+        count: item.events.length,
+        draft: { titulo: item.title, projeto: item.project, revisao: current.revision, conteudo: pack(item.root, item.events) },
+      }
       current.busy = true
-      void store.save(current.id, { titulo: item.title, projeto: item.project, revisao: current.revision, conteudo: pack(item.root, item.events) })
-        .then(async revision => {
+      void store.save(current.id, draft)
+        .then(revision => {
           Object.assign(current, { revision, saved: count })
+          current.snapshot = undefined
           setProblem('')
-          await refresh()
+          void refresh()
         }, (error: { code?: string }) => {
           // Changed or deleted somewhere else: keep both by going on as a new conversation.
-          if (error.code === 'conflict' || error.code === 'not_found') Object.assign(current, { id: crypto.randomUUID(), revision: 0, saved: 0 })
-          else if (error.code === 'too_large') { current.saved = count; setProblem('Esta conversa ficou grande demais para guardar.') }
-          else setOffline(true)
+          if (error.code === 'conflict' || error.code === 'not_found') {
+            Object.assign(current, { id: crypto.randomUUID(), revision: 0, saved: 0, snapshot: undefined })
+          } else if (error.code === 'too_large') {
+            current.saved = count
+            current.snapshot = undefined
+            setProblem('Esta conversa ficou grande demais para guardar.')
+          } else if (mounted.current) {
+            setOffline(true)
+            current.retry = setTimeout(() => {
+              current.retry = undefined
+              setAttempt(value => value + 1)
+            }, retryDelay)
+          }
         })
-        .finally(() => { current.busy = false; setAttempt(value => value + 1) })
+        .finally(() => {
+          current.busy = false
+          if (mounted.current) setAttempt(value => value + 1)
+        })
+    }
+    if (![...entries.current.values()].some(needsSave)) {
+      idle.current.forEach(resolve => resolve())
+      idle.current.clear()
     }
   }, [store, open, attempt, refresh])
 
   return {
-    items, offline, problem, more: next !== null,
+    items, offline, problem, waitForSaves, more: next !== null,
     entry: (session_id: string) => entries.current.get(session_id)?.id,
     async showMore() {
       if (!store || !next) return

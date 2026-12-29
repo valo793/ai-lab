@@ -43,7 +43,8 @@ Duas recusas seguidas do usuário encerram a tarefa com `status: cancelled`, par
 ## Eventos (executor → interface)
 Todos com `session_id`, `task_id`, `seq` crescente e `type`:
 
-- `task_started` `{prompt, model, simulated, leaves_network}`
+- `task_started` `{prompt, model, simulated, leaves_network, attachments?}`. Cada anexo contém `{name, mime, size}`.
+- `attachment_notice` `{message}` quando o texto dos anexos é cortado pelo limite de contexto.
 - `assistant_text` `{text}`
 - `tool_requested` `{call_id, tool, summary}`
 - `tool_finished` `{call_id, ok, error_code?, duration_ms}`
@@ -62,7 +63,112 @@ Todos com `session_id`, `task_id`, `seq` crescente e `type`:
 
 Em JSON e TypeScript, os nomes são exatamente estes, em `snake_case`.
 
+## Prévia da entrega
+
+- `read_code {session_id, path}` lê texto UTF-8 até 512 KiB. `open_preview {session_id, path}`
+  retorna `{token, url}` para HTML, SVG, PNG, JPEG, GIF e WebP.
+- O protocolo `previa` no WebView2 serve somente `GET` em
+  `http://previa.localhost/<token>/<caminho>`. O código aleatório tem 192 bits.
+  `close_preview {token}` e `close_session {session_id}` revogam o acesso.
+  Caminhos do documento e dos recursos relativos passam por `Root::resolve` e
+  pela política de segredos. Cada resposta de arquivo tem limite de 16 MiB.
+  Recursos locais aceitos incluem CSS, JavaScript, imagens e fontes. Referências
+  a partir de `/` ficam fora do caminho do código de acesso.
+- O iframe usa `sandbox="allow-scripts"`, com origem opaca e sem acesso ao DOM
+  do app. A CSP da prévia permite scripts externos da própria origem e estilos
+  locais, inclusive embutidos. Conexões, formulários, frames, objetos, bases e
+  workers são bloqueados. As respostas enviam `nosniff`, `no-referrer` e
+  `no-store`. A CSP do app só permite frames da origem da prévia.
+- No Tauri 2.12.7, `manager/webview.rs` registra os scripts de inicialização do
+  IPC como `for_main_frame_only: true`. Em `webview/mod.rs`, `on_message`
+  descarta toda chamada cujo `invoke_key` difere do código secreto da instância.
+  Protocolos registrados podem ser classificados como locais por `is_local_url`.
+  A proteção da prévia depende da chave ficar no frame principal e da separação
+  de origens do iframe.
+
+### Conferir no WebView2
+
+1. Em um projeto descartável, faça uma tarefa criar ou alterar um HTML com CSS,
+   JavaScript e uma imagem de teste referenciados por caminhos relativos.
+2. Confira que o HTML só carrega ao escolher **Prévia**. Use um script local que
+   exiba `typeof window.__TAURI_INTERNALS__?.invoke` na página. O valor
+   esperado é `undefined`, enquanto os botões do app continuam funcionando.
+3. Nas ferramentas do WebView2, confira que o iframe tem origem opaca e as
+   diretivas acima. Use apenas arquivos fictícios para conferir a recusa de
+   pastas e caminhos protegidos. Feche o painel e confirme que o endereço
+   anterior passa a responder 404.
+
+### Controles da interface
+
+O compositor mostra apenas os ícones quando a sua própria largura não comporta
+os rótulos. Os tamanhos fixos da prévia HTML mantêm a página centralizada e
+reduzem sua escala quando necessário. O painel oferece recarga, quebra de
+linhas e cópia por botões de ícone. O código realça tags e atributos HTML e
+propriedades CSS. Código, mudanças e anexos usam a barra fina da conversa.
+
+Em **Tarefa encerrada**, a situação e os arquivos precedem **Ver prévia**.
+Caminhos longos perdem o começo para preservar o nome do arquivo.
+O cartão de mudança da conversa exibe cerca de oito linhas. **Ver mudança
+completa** abre a aba **Mudança** no painel.
+
+## Anexos no pedido
+
+`start_task.attachments` é opcional. Cada item leva `name` sem caminho e
+`data` em base64. O executor valida a quantidade, os nomes protegidos, os
+tipos, os tamanhos, o UTF-8 e a assinatura das imagens. Valem os limites de
+10 arquivos, 256 KiB por texto, 1 MiB de texto somado e 5 MiB por PNG, JPG ou WebP.
+
+Na interface, imagens aceitas têm miniaturas de 36 px na composição e os
+tamanhos são exibidos em KB e MB. Uma ficha vermelha explica a recusa e
+informa que o arquivo não será enviado. O título da ficha lista os tipos
+aceitos. Um pedido com texto pode ser enviado com os demais anexos aceitos.
+
+O texto chega ao modelo em bloco delimitado com nome e indicação de que é dado.
+O orçamento de contexto limita o texto enviado e gera um aviso quando corta
+algum anexo. Imagens entram como partes `image_url` com data URL. O catálogo
+expõe `images` a partir de `images: true` ou da modalidade `image` em
+`input_modalities` ou `architecture.input_modalities`. Ausência significa
+modelo sem suporte. No catálogo do serviço, só
+`nvidia/nemotron-3.5-super-vl:free` anuncia suporte.
+
+O aceite para modelos de fora da rede abrange os anexos. Eventos e histórico
+guardam os metadados do anexo. Para usar o conteúdo em uma tarefa retomada,
+o usuário deve reenviar o arquivo.
+
 ## Conversas guardadas
 Só existem com `AI_LAB_CONVERSAS_URL` (sempre `http://127.0.0.1:porta`, por túnel SSH); sem ela, a conversa dura até fechar o app. Quem fala com o serviço (`crates/conversas`) é o Rust, nunca a página. O conteúdo é `{versao: 1, raiz, eventos}`.
 Uma conversa guardada abre só para leitura. Para continuar, o usuário confirma a pasta: o caminho que veio do servidor não abre nada sozinho, e as permissões voltam para leitura. Mudanças antigas não podem mais ser desfeitas.
 Se a conversa mudou em outro lugar, o app guarda uma cópia em vez de sobrescrever.
+
+## Cadastro de modelos externos
+
+O serviço de modelos oferece estas rotas JSON com as mesmas regras de Host e Origin
+de `/v1/models`:
+
+- `POST /v1/custom-models/discover` recebe `provider`, `base_url` opcional e `key`.
+  Retorna `{models: [{id, name}]}` ou `{models: [], manual: true}` quando o provedor
+  não oferece catálogo. Com `remember: true`, também retorna um `discovery_token`
+  válido por até cinco minutos e vinculado ao destino. O app usa esse token para
+  salvar após a busca sem reenviar a chave.
+- `POST /v1/custom-models` recebe `provider`, `base_url` opcional, `model`, `name`
+  opcional e `policy`. A credencial é `key`, `discovery_token` ou `key_from`
+  com o ID de um cadastro do mesmo provedor e endereço. Retorna 201 com os metadados.
+- `DELETE /v1/custom-models/<id>` recebe o ID completo retornado no cadastro,
+  inclusive o prefixo `custom/`. Retorna 204.
+- `GET /v1/models` inclui os cadastrados com `name`, `custom: true`, `provider`,
+  `policy` e `data_policy`. Passe o ID gerado pelo serviço a
+  `POST /v1/chat/completions` e confirme com `X-Data-Exposure: accepted`.
+
+Os valores de `provider` são `openrouter`, `openai`, `anthropic`, `gemini`, `groq`,
+`mistral` e `other`. Para `other`, informe uma `base_url` HTTPS compatível com a API
+da OpenAI. O nível aceita `trains`, `retains`, `no_retention` e `unknown` (padrão).
+`unknown` indica que se deve presumir retenção e treino. Modelos OpenRouter
+terminados em `:free` são classificados como `trains`. Todos anunciam
+`leaves_network: true`.
+
+No serviço de conversas, `GET /cofre` retorna `{version, block}`. O estado inicial é
+`{version: 0, block: ""}`. `PUT /cofre` recebe os mesmos campos, com um bloco opaco
+de até 256 KiB. Confirma a gravação com a nova versão, ou retorna 409 se a versão
+informada divergir. As operações exigem Host local aceito, `X-AI-Lab: 1` e ausência
+de Origin. O cadastro também retorna 409 em caso de disputa e 503 quando o cofre
+está indisponível.

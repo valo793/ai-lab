@@ -4,6 +4,8 @@ const icons = {
   sidebar: 'M3 4h18v16H3z M9 4v16',
   changes: 'M5 3h10l4 4v14H5z M14 3v5h5 M8 12h8 M8 16h5',
   close: 'm6 6 12 12 M18 6 6 18',
+  expand: 'M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5',
+  shrink: 'M9 4v5H4 M20 9h-5V4 M15 20v-5h5 M4 15h5v5',
   folder: 'M3 19V5h7l2 3h9v11z',
   send: 'M12 20V4 M5 11l7-7 7 7',
   stop: 'M7 7h10v10H7z',

@@ -175,3 +175,16 @@ it('ao abrir, espera o servidor, prepara o modelo uma vez e deixa tentar de novo
   expect(prepare).toHaveBeenCalledTimes(2)
   vi.useRealTimers()
 })
+
+it('oferece tela cheia só onde ela existe e mostra como sair', async () => {
+  const toggle = vi.fn()
+  const port = { subscribe: () => () => {} } as unknown as AgentPort
+  const screenWith = (fullscreen?: { on: boolean; toggle: () => void }) => <AgentWorkspace port={port} models={[]} selectRoot={async () => null} fullscreen={fullscreen} />
+  const { rerender } = render(screenWith())
+  expect(screen.queryByRole('button', { name: 'Tela cheia' })).not.toBeInTheDocument()
+  rerender(screenWith({ on: false, toggle }))
+  await userEvent.click(screen.getByRole('button', { name: 'Tela cheia' }))
+  expect(toggle).toHaveBeenCalledOnce()
+  rerender(screenWith({ on: true, toggle }))
+  expect(screen.getByRole('button', { name: 'Sair da tela cheia' })).toBeInTheDocument()
+})

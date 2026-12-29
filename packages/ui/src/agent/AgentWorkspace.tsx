@@ -61,7 +61,7 @@ const projectName = (root: string) => root.split(/[/\\]/).filter(Boolean).at(-1)
 const conversationTitle = (events: AgentEvent[]) =>
   Array.from(events.find(event => event.type === 'task_started')?.prompt.trim().replace(/\s+/g, ' ') ?? '').slice(0, 200).join('') || 'Nova sessão'
 
-export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPermissions, initialPrompt }: {
+export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPermissions, initialPrompt, fullscreen }: {
   port: AgentPort
   store?: ConversationStore
   models: ModelInfo[]
@@ -70,6 +70,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   initialRoot?: string
   initialPermissions?: Permissions
   initialPrompt?: string
+  fullscreen?: { on: boolean; toggle: () => void }
 }) {
   const [states, dispatch] = useReducer(collect, {})
   const [sessions, setSessions] = useState<Entry[]>([])
@@ -303,22 +304,24 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       <Mark />
       <h1>{session ? events.length ? title(session) : projectName(session.root) : 'AI Lab'}</h1>
       {(simulated || events.some(event => event.type === 'task_started' && event.simulated)) && <span className="simulation-tag">Simulado</span>}
-      {session && <div className="top-actions">
-        <Popover label="Mudanças" side="bottom" align="end" className="icon-button" open={menu === 'changes'}
+      <div className="top-actions">
+        {session && <Popover label="Mudanças" side="bottom" align="end" className="icon-button" open={menu === 'changes'}
           onOpenChange={open => setMenu(open ? 'changes' : null)} panelClass="changes-panel"
           trigger={<><Icon name="changes" />{changes.length > 0 && <span className="count">{changes.length}</span>}</>}>
           <p className="menu-title">Arquivos alterados</p>
           {changes.length ? changes.map(item => changeLine(item.change_id, item.path)) : <p className="menu-empty">Nada mudou nesta sessão.</p>}
-        </Popover>
-        <button className="icon-button" aria-label="Fechar sessão" title="Fechar sessão" disabled={busy} onClick={() => void act(async () => {
+        </Popover>}
+        {fullscreen && <button className="icon-button" aria-label={fullscreen.on ? 'Sair da tela cheia' : 'Tela cheia'}
+          title={fullscreen.on ? 'Sair da tela cheia (F11)' : 'Tela cheia (F11)'} onClick={fullscreen.toggle}><Icon name={fullscreen.on ? 'shrink' : 'expand'} /></button>}
+        {session && <button className="icon-button" aria-label="Fechar sessão" title="Fechar sessão" disabled={busy} onClick={() => void act(async () => {
           if (!session.saved) await port.close_session({ session_id: session.session_id })
           dispatch({ type: 'close', id: session.session_id })
           setSessions(items => items.filter(item => item !== session))
           setSelected(null)
           setMenu(null)
           setDraft('')
-        }, 'Não foi possível fechar a sessão.')}><Icon name="close" /></button>
-      </div>}
+        }, 'Não foi possível fechar a sessão.')}><Icon name="close" /></button>}
+      </div>
     </header>
     <div className="conversation-layout">
       <Sidebar id="agent-sessions" label="Sessões" open={sidebar} onClose={() => setSidebar(false)} newLabel="Nova sessão"

@@ -38,7 +38,8 @@ export type Approval = {
 export type TaskStatus = 'completed' | 'cancelled' | 'failed' | 'limit_reached'
 
 export interface EventPayloads {
-  task_started: { prompt: string; model: string; simulated: boolean; leaves_network?: boolean }
+  task_started: { prompt: string; model: string; simulated: boolean; leaves_network?: boolean; attachments?: AttachmentMetadata[] }
+  attachment_notice: { message: string }
   assistant_text: { text: string }
   tool_requested: { call_id: string; tool: string; summary: string }
   tool_finished: { call_id: string; ok: boolean; error_code?: string; duration_ms: number }
@@ -67,7 +68,45 @@ export interface DataPolicy {
 }
 
 /** A model and the reasoning levels it accepts, if any. */
+
+export type ModelProvider = 'openrouter' | 'openai' | 'anthropic' | 'gemini' | 'groq' | 'mistral' | 'other'
+export type ModelPolicy = 'trains' | 'retains' | 'no_retention' | 'unknown'
+type ModelDestination = { provider: ModelProvider; base_url?: string }
+
+export interface CustomModels {
+  enabled: boolean
+  discover(input: ModelDestination & { key: string }): Promise<{
+    models: { id: string; name: string }[]
+    manual?: boolean
+    discovery_token?: string
+  }>
+  add(input: ModelDestination & {
+    key?: string
+    key_from?: string
+    discovery_token?: string
+    model: string
+    name?: string
+    policy: ModelPolicy
+  }): Promise<void>
+  remove(id: string): Promise<void>
+}
+
+export interface AttachmentMetadata {
+  name: string
+  mime: string
+  size: number
+}
+
+export interface AttachmentInput {
+  name: string
+  data: string
+}
+
 export interface ModelInfo {
+  images?: boolean
+  name?: string | null
+  custom?: boolean
+  policy?: ModelPolicy | null
   id: string
   efforts: string[]
   default_effort: string | null
@@ -100,7 +139,10 @@ export interface ConversationStore {
 export interface AgentPort {
   open_session(input: { root: string; history?: Turn[] }): Promise<Session>
   set_permissions(input: Permissions & { session_id: string }): Promise<void>
-  start_task(input: { session_id: string; prompt: string; model: string; effort?: string; data_exposure_accepted?: true }): Promise<{ task_id: string }>
+  read_code?(input: { session_id: string; path: string }): Promise<string>
+  open_preview?(input: { session_id: string; path: string }): Promise<{ token: string; url: string }>
+  close_preview?(input: { token: string }): Promise<void>
+  start_task(input: { session_id: string; prompt: string; model: string; effort?: string; data_exposure_accepted?: true; attachments?: AttachmentInput[] }): Promise<{ task_id: string }>
   resolve_approval(input: { approval_id: string; decision: 'approve' | 'deny' }): Promise<void>
   cancel_task(input: { task_id: string }): Promise<void>
   revert_change(input: { change_id: string }): Promise<void>

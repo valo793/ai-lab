@@ -163,7 +163,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .drawer-backdrop { display: none; }
 .conversation-pane { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .feed { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; mask-image: linear-gradient(transparent, #000 20px, #000 calc(100% - 24px), transparent); }
-.feed, .popover, .pending-list, .sidebar-lists { scrollbar-width: thin; scrollbar-color: #ffffff26 transparent; }
+.feed, .popover, .pending-list, .sidebar-lists, .settings-body, .settings-catalog { scrollbar-width: thin; scrollbar-color: #ffffff26 transparent; }
 .reading-column, .composer-dock, .inline-panel { width: min(760px, calc(100% - 32px)); margin-inline: auto; }
 .reading-column { min-height: 100%; padding-block: 32px 28px; display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
 .reading-column > *, .exchange { animation: rise 260ms var(--ease); }
@@ -226,14 +226,14 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
   .conversation-sidebar[data-open] { transform: none; visibility: visible; box-shadow: var(--shadow); }
   .drawer-backdrop { display: block; position: absolute; z-index: 8; inset: 0; border-radius: 0; animation: fade 200ms; }
   .drawer-backdrop, .drawer-backdrop:hover:not(:disabled), .drawer-backdrop:active:not(:disabled) { background: #0009; transform: none; }
-  .composer-footer .pill { padding: 0 7px; }
-  .composer-footer .pill > svg:nth-child(3) { display: none; }
+  .composer:not(.agent-composer) .composer-footer .pill { padding: 0 7px; }
+  .composer:not(.agent-composer) .composer-footer .pill > svg:nth-child(3) { display: none; }
   .suggestions span { display: none; }
   .suggestions button { grid-template-columns: auto 1fr; align-items: center; gap: 12px; }
   .suggestions svg { margin: 0; }
 }
 @media (max-width: 520px) {
-  .composer-footer .pill:not(.pill-effort) > span:not([class]) { display: none; }
+  .composer:not(.agent-composer) .composer-footer .pill:not(.pill-effort) > span:not([class]) { display: none; }
 }
 @keyframes fade { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {

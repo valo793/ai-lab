@@ -2,7 +2,7 @@ export const NOTICE = 'Os dados saem da sua rede. A NVIDIA e o OpenRouter recebe
 
 export const MODELS = new Map([
   ['nvidia/nemotron-3-ultra-550b-a55b:free', { efforts: ['none', 'medium', 'high'], defaultEffort: 'high' }],
-  ['nvidia/nemotron-3.5-super-vl:free', { efforts: [], defaultEffort: null }]
+  ['nvidia/nemotron-3.5-super-vl:free', { efforts: [], defaultEffort: null, images: true }]
 ])
 
 for (const id of MODELS.keys()) {

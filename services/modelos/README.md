@@ -45,3 +45,24 @@ console.log(await accepted.json())
 O OpenRouter limita o uso gratuito a 20 pedidos por minuto e 50 por dia, ou 1.000 por dia para contas que já compraram US$ 10 em créditos. Tentativas que falham também contam. Cada pedido tem uma tentativa, com prazo de quase 5 minutos. O pedido e a resposta podem ter até 8 MiB cada. O serviço aceita chamadas locais sem cabeçalho `Origin`, respostas completas e ferramentas do tipo `function`. O modelo Ultra usa raciocínio `high` por padrão.
 
 Rode `npm test -w @ai-lab/modelos` com Node.js 24 ou mais novo. Os testes usam um OpenRouter falso local e dispensam uma chave real.
+
+## Modelos cadastrados
+
+Defina `COFRE_KEY_FILE` com o caminho para um arquivo de segredo aleatório, montado
+somente para leitura no serviço de modelos. Guarde uma cópia da chave-mestra em local
+seguro. Defina `COFRE_URL` com a URL HTTP interna do serviço de conversas, por exemplo
+`http://app:8080/cofre`. Mantenha essa rota na rede privada da implantação.
+
+O serviço de modelos cifra a lista com AES-256-GCM e gera um nonce aleatório a cada
+gravação. O serviço de conversas guarda somente o bloco cifrado e sua versão no SQLite.
+Se faltar configuração ou o cofre estiver ilegível, o catálogo fixo continua disponível
+e as alterações no cadastro recebem 503.
+
+O cadastro aceita OpenRouter, OpenAI, Anthropic, Google Gemini, Groq, Mistral e
+provedores compatíveis com a API da OpenAI. A API verifica o endereço IP no momento
+em que abre cada conexão HTTPS e recusa redirecionamentos. Cada chave fica vinculada
+ao provedor e ao endereço HTTPS registrados.
+
+Os modelos cadastrados podem cobrar pelo uso. Qualquer chamada de conversa a esses
+modelos exige `X-Data-Exposure: accepted`, mesmo quando o provedor declara não
+guardar dados. O nível dos dados é informado por quem faz o cadastro.

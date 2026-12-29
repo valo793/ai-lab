@@ -24,9 +24,10 @@ function CodeBlock({ children, node, ...props }: ComponentPropsWithoutRef<'pre'>
   </div>
 }
 
-export function Markdown({ children }: { children: string }) {
+export function Markdown({ children, preview = false }: { children: string; preview?: boolean }) {
   return <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]} components={{
     pre: CodeBlock,
+    ...(preview && { a: ({ children }) => <span>{children}</span> }),
     img: ({ alt }) => alt ? <span>{alt}</span> : null,
   }}>{children}</ReactMarkdown>
 }

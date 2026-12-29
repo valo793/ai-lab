@@ -2,14 +2,42 @@ use crate::{paths::Root, Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 const MAX_BYTES: usize = 1024 * 1024;
 const CONTEXT: usize = 3;
 const BOM: &[u8] = b"\xef\xbb\xbf";
+
+type FileLocks = HashMap<PathBuf, Weak<Mutex<()>>>;
+static FILE_LOCKS: OnceLock<Mutex<FileLocks>> = OnceLock::new();
+
+fn file_lock(path: &Path) -> Result<Arc<Mutex<()>>> {
+    let canonical = match fs::canonicalize(path) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::canonicalize(path.parent().unwrap())?.join(path.file_name().unwrap())
+        }
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(windows)]
+    let canonical = PathBuf::from(canonical.to_string_lossy().to_lowercase());
+    let mut locks = FILE_LOCKS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    locks.retain(|_, lock| lock.strong_count() != 0);
+    if let Some(lock) = locks.get(&canonical).and_then(Weak::upgrade) {
+        return Ok(lock);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(canonical, Arc::downgrade(&lock));
+    Ok(lock)
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,12 +111,25 @@ pub fn read_bytes(path: &Path) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn read_project_file(root: &Root, relative: &str) -> Result<Vec<u8>> {
+    read_project_file_up_to(root, relative, MAX_BYTES)
+}
+
+pub fn read_project_file_up_to(root: &Root, relative: &str, limit: usize) -> Result<Vec<u8>> {
     let path = root.resolve(Some(relative), false)?;
     let parent = path
         .parent()
         .ok_or_else(|| Error::new("outside_root", "Arquivo sem pasta pai"))?;
     let _directory = root.hold_directory(parent)?;
-    read_bytes(&root.resolve(Some(relative), false)?)
+    let file = open_read(&root.resolve(Some(relative), false)?)?;
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(Error::new(
+            "too_large",
+            format!("Arquivo acima de {} KiB", limit / 1024),
+        ));
+    }
+    Ok(bytes)
 }
 
 pub fn as_text(bytes: &[u8]) -> Result<&str> {
@@ -283,7 +324,9 @@ impl Change {
             .parent()
             .ok_or_else(|| Error::new("outside_root", "Arquivo sem pasta pai"))?;
         let _directory = root.hold_directory(parent)?;
-        root.resolve(Some(&self.preview.path), true)?;
+        let path = root.resolve(Some(&self.preview.path), true)?;
+        let lock = file_lock(&path)?;
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let staged = replacement
             .as_ref()
             .map(|bytes| -> Result<_> {
@@ -332,5 +375,106 @@ impl Change {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn concurrent_delete_and_edit_share_the_file_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root::open(dir.path()).unwrap();
+        let path = root.path().join("sample.txt");
+        fs::write(&path, "original").unwrap();
+        let base = sha256(b"original");
+        let delete = Change::prepare(
+            &root,
+            "sample.txt".into(),
+            Action::Delete,
+            Some(&base),
+            &[],
+            None,
+        )
+        .unwrap();
+        let edit = Change::prepare(
+            &root,
+            "sample.txt".into(),
+            Action::Edit,
+            Some(&base),
+            &[Edit {
+                old_text: "original".into(),
+                new_text: "editado".into(),
+            }],
+            None,
+        )
+        .unwrap();
+
+        let lock = file_lock(&path).unwrap();
+        let guard = lock.lock().unwrap();
+        let (done, results) = mpsc::channel();
+        let blocked = thread::scope(|scope| {
+            for change in [&delete, &edit] {
+                let done = done.clone();
+                let root = &root;
+                scope.spawn(move || done.send(change.apply(root)).unwrap());
+            }
+            let blocked = matches!(
+                results.recv_timeout(Duration::from_millis(150)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            drop(guard);
+            blocked
+        });
+        assert!(blocked, "As alterações devem aguardar pelo mesmo arquivo");
+        let outcomes: Vec<_> = results.try_iter().collect();
+        assert_eq!(outcomes.iter().filter(|result| result.is_ok()).count(), 1);
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|result| result
+                    .as_ref()
+                    .is_err_and(|error| error.code == "stale_file"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn project_preview_rejects_invalid_paths_and_enforces_its_read_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("page.html"), b"html").unwrap();
+        fs::write(dir.path().join(".env"), b"secret").unwrap();
+        fs::create_dir(dir.path().join("folder.html")).unwrap();
+        let root = Root::open(dir.path()).unwrap();
+        assert_eq!(
+            read_project_file_up_to(&root, "page.html", 4).unwrap(),
+            b"html"
+        );
+        assert_eq!(
+            read_project_file_up_to(&root, "page.html", 3)
+                .unwrap_err()
+                .code,
+            "too_large"
+        );
+        assert_eq!(
+            read_project_file_up_to(&root, ".env", 20).unwrap_err().code,
+            "secret_blocked"
+        );
+        for path in [
+            "../page.html",
+            "C:/page.html",
+            "page.html:secret",
+            "folder.html",
+        ] {
+            assert!(read_project_file_up_to(&root, path, 20).is_err(), "{path}");
+        }
     }
 }

@@ -46,7 +46,7 @@ export function Startup({ stage, model, message, onEnter, onRetry }: {
   }[stage]
   const at = stage === 'connecting' ? 0 : stage === 'ready' ? 2 : 1
 
-  return <section className="startup" data-stage={stage} aria-label="Abrindo o AI Lab">
+  return <section className="startup" data-tauri-drag-region data-stage={stage} aria-label="Abrindo o AI Lab">
     <LetterStar rows={32} detail={detail} />
     <div role="status"><h2 key={title}>{title}</h2><p key={hint}>{hint}</p></div>
     <ol className="startup-steps">{['Servidor', 'Modelo'].map((step, index) => {

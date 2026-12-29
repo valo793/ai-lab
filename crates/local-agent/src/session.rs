@@ -1,4 +1,5 @@
 use crate::{
+    attachments::{Attachment, Attachments},
     audit::Audit,
     changes::Change,
     context::Turn,
@@ -56,7 +57,7 @@ pub(crate) struct Active {
 }
 
 pub(crate) struct State {
-    closed: bool,
+    pub(crate) closed: bool,
     pub permissions: Permissions,
     pub active: Option<Active>,
     pub approvals: HashMap<String, oneshot::Sender<Decision>>,
@@ -209,6 +210,18 @@ impl Session {
         model: String,
         client: Arc<dyn ModelClient>,
     ) -> Result<String> {
+        self.start_task_with_attachments(prompt, model, client, Vec::new(), false)
+    }
+
+    pub fn start_task_with_attachments(
+        &self,
+        prompt: String,
+        model: String,
+        client: Arc<dyn ModelClient>,
+        attachments: Vec<Attachment>,
+        images: bool,
+    ) -> Result<String> {
+        let attachments = Attachments::validate(attachments, images)?;
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| Error::new("io", "Runtime Tokio indisponível"))?;
         let mut state = self.open_state()?;
@@ -236,7 +249,16 @@ impl Session {
             watch_cancel.cancel();
         });
         runtime.spawn(async move {
-            crate::agent::run(session, running_id, prompt, model, client, cancel).await;
+            crate::agent::run(
+                session,
+                running_id,
+                prompt,
+                model,
+                client,
+                cancel,
+                attachments,
+            )
+            .await;
             watcher.abort();
         });
         Ok(task_id)
@@ -330,11 +352,12 @@ impl Session {
         let mut state = self.state();
         state.closed = true;
         state.permissions = Permissions::default();
-        if let Some(active) = &state.active {
+        if let Some(active) = state.active.take() {
             active.cancel.cancel();
         }
         state.approvals.clear();
         state.changes.clear();
+        state.history.clear();
         Ok(())
     }
 }

@@ -12,6 +12,13 @@ export function useStartup(listModels: () => Promise<ModelInfo[]>, prepareModel:
   const [message, setMessage] = useState('')
   const [entered, setEntered] = useState(false)
   const asked = useRef(false)
+  const revision = useRef({ request: 0 })
+  const refreshModels = useCallback(async () => {
+    const request = ++revision.current.request
+    const found = await listModels().catch(() => [])
+    if (request === revision.current.request) setModels(found)
+    return found
+  }, [listModels])
 
   const prepare = useCallback((model: string) => {
     asked.current = true
@@ -25,19 +32,19 @@ export function useStartup(listModels: () => Promise<ModelInfo[]>, prepareModel:
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
     let active = true
+    const requests = revision.current
     async function refresh() {
-      const found = document.hidden && asked.current ? undefined : await listModels().catch(() => [])
+      const found = document.hidden && asked.current ? undefined : await refreshModels()
       if (!active) return
-      if (found) setModels(found)
       if (firstLocal(found ?? []) && !asked.current) prepare(firstLocal(found!)!)
       timer = setTimeout(refresh, asked.current ? 10_000 : 1000)
     }
     void refresh()
-    return () => { active = false; clearTimeout(timer) }
-  }, [listModels, prepare])
+    return () => { active = false; requests.request++; clearTimeout(timer) }
+  }, [refreshModels, prepare])
 
   return {
-    models, entered, stage, message, model: firstLocal(models),
+    models, entered, refreshModels, stage, message, model: firstLocal(models),
     onEnter: useCallback(() => setEntered(true), []),
     onRetry: () => {
       const model = firstLocal(models)

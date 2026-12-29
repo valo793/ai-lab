@@ -44,7 +44,7 @@ function numberedLines(diff: string) {
       return []
     }
     if (/^(--- |\+\+\+ )/.test(text) && Number.isNaN(after)) return []
-    if (text.startsWith('\\')) return [{ text }]
+    if (text.startsWith('\\')) return [{ text: 'Sem quebra de linha no fim do arquivo' }]
     if (text.startsWith('-')) return [{ text, number: before++, kind: 'diff-remove' }]
     if (text.startsWith('+')) return [{ text, number: after++, kind: 'diff-add' }]
     before += 1
@@ -58,14 +58,16 @@ function StateIcon({ state }: { state: State }) {
   return null
 }
 
-export function Diff({ change, badge, state }: { change: Change; badge: string; state: State }) {
+export function Diff({ change, badge, state, full, onOpen }: { change: Change; badge: string; state: State; full?: boolean; onOpen?: () => void }) {
   const lines = numberedLines(change.diff)
-  return <details className="block" open={lines.length <= 24}>
-    <summary><Icon name="edit" /><code>{change.path}</code>
+  const visibleLines = onOpen ? lines.slice(0, 8) : lines
+  return <details className="block" open={full || !!onOpen || lines.length <= 24}>
+    <summary><Icon name="edit" /><code className="change-path" title={change.path}><bdi>{change.path}</bdi></code>
       <span className="counts"><span className="added">+{change.added}</span> <span className="removed">−{change.removed}</span></span>
       <span className="badge" data-state={state}>{badge}</span><Icon name="chevron" /></summary>
-    <pre className="diff" aria-label={`Diff de ${change.path}`}>{lines.map((line, index) => <span key={index}
+    <pre className="diff" data-compact={onOpen ? true : undefined} aria-label={`Diff de ${change.path}`}>{visibleLines.map((line, index) => <span key={index}
       className={line.kind} data-line={line.number || undefined}>{line.text}{'\n'}</span>)}</pre>
+    {onOpen && <button type="button" className="button-quiet diff-open" onClick={onOpen}>Ver mudança completa</button>}
   </details>
 }
 

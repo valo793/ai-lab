@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod preview;
 mod simulated;
 
 use local_agent::{
@@ -25,6 +26,7 @@ struct App {
     /// Folders the user picked in the native dialog. The page cannot add to it.
     picked: Mutex<HashSet<String>>,
     sessions: Mutex<HashMap<String, Session>>,
+    previews: Mutex<preview::Previews>,
 }
 
 #[derive(Serialize)]
@@ -68,7 +70,7 @@ const EXTERNAL: &str = "externo:";
 
 fn external_client() -> Option<Result<HttpClient, Error>> {
     let url = std::env::var("AI_LAB_EXTERNAL_URL").ok()?;
-    Some(HttpClient::new(&url, None))
+    Some(HttpClient::local_external(&url))
 }
 
 async fn external_models() -> Result<Vec<ModelInfo>, Error> {
@@ -102,6 +104,7 @@ impl App {
 
     fn close_all(&self) {
         for (_, session) in lock(&self.sessions).drain() {
+            lock(&self.previews).close_session(session.session_id());
             let _ = session.close_session();
         }
     }
@@ -212,6 +215,7 @@ async fn start_task(
     model: String,
     effort: Option<String>,
     data_exposure_accepted: Option<bool>,
+    attachments: Option<Vec<local_agent::attachments::Attachment>>,
 ) -> Reply<Started> {
     let accepted = data_exposure_accepted == Some(true);
     let outside = model.strip_prefix(EXTERNAL).map(str::to_owned);
@@ -222,20 +226,43 @@ async fn start_task(
         )
         .into());
     }
+    let attachments = attachments.unwrap_or_default();
+    let model_id = outside.as_deref().unwrap_or(&model);
+    let mut images = false;
     let client: Arc<dyn ModelClient> = if simulated() {
         Arc::new(simulated::Script)
     } else {
-        let client = match outside {
+        let client = match &outside {
             Some(_) => external_client().ok_or_else(missing)??,
             None => http_client()?,
         };
+        if client.remote() && !accepted {
+            return Err(Error::new(
+                "data_exposure_not_accepted",
+                "Confirme o envio dos dados e anexos para fora da rede",
+            )
+            .into());
+        }
+        if attachments
+            .iter()
+            .any(local_agent::attachments::Attachment::is_image)
+        {
+            images = client
+                .models()
+                .await?
+                .iter()
+                .any(|item| item.id == model_id && item.images);
+        }
         Arc::new(client.with_effort(effort).with_exposure_accepted(accepted))
     };
-    let model = outside.unwrap_or(model);
     Ok(Started {
-        task_id: state
-            .session(&session_id)?
-            .start_task(prompt, model, client)?,
+        task_id: state.session(&session_id)?.start_task_with_attachments(
+            prompt,
+            model_id.to_owned(),
+            client,
+            attachments,
+            images,
+        )?,
     })
 }
 
@@ -259,13 +286,54 @@ fn close_session(state: State<'_, App>, session_id: String) -> Reply<()> {
     let session = lock(&state.sessions)
         .remove(&session_id)
         .ok_or_else(missing)?;
+    lock(&state.previews).close_session(&session_id);
     Ok(session.close_session()?)
+}
+
+#[tauri::command]
+fn custom_models_enabled() -> bool {
+    !simulated() && external_client().is_some_and(|client| client.is_ok())
+}
+
+fn custom_models_client() -> Result<HttpClient, Error> {
+    external_client().unwrap_or_else(|| {
+        Err(Error::new(
+            "io",
+            "Configure o serviço local de modelos externos para cadastrar modelos",
+        ))
+    })
+}
+
+#[tauri::command]
+async fn discover_custom_models(input: serde_json::Value) -> Reply<serde_json::Value> {
+    Ok(custom_models_client()?
+        .custom_models(true, Some(input), None)
+        .await?)
+}
+
+#[tauri::command]
+async fn add_custom_model(input: serde_json::Value) -> Reply<serde_json::Value> {
+    Ok(custom_models_client()?
+        .custom_models(false, Some(input), None)
+        .await?)
+}
+
+#[tauri::command]
+async fn remove_custom_model(id: String) -> Reply<()> {
+    custom_models_client()?
+        .custom_models(false, None, Some(&id))
+        .await?;
+    Ok(())
 }
 
 #[tauri::command]
 async fn list_models() -> Reply<Vec<ModelInfo>> {
     if simulated() {
         return Ok(vec![ModelInfo {
+            images: false,
+            name: None,
+            custom: false,
+            policy: None,
             id: SIMULATED_MODEL.into(),
             efforts: vec!["low".into(), "medium".into()],
             default_effort: Some("medium".into()),
@@ -374,7 +442,9 @@ fn style_title_bar(window: &tauri::WebviewWindow) {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(preview::lockdown())
         .manage(App::default())
+        .register_uri_scheme_protocol("previa", preview::serve)
         .setup(|_app| {
             #[cfg(windows)]
             if let Some(window) = _app.get_webview_window("main") {
@@ -387,11 +457,18 @@ fn main() {
             open_session,
             set_permissions,
             start_task,
+            preview::read_code,
+            preview::open_preview,
+            preview::close_preview,
             resolve_approval,
             cancel_task,
             revert_change,
             close_session,
             list_models,
+            custom_models_enabled,
+            discover_custom_models,
+            add_custom_model,
+            remove_custom_model,
             prepare_model,
             conversations_enabled,
             list_conversations,

@@ -81,6 +81,15 @@ pub fn migrate(db: &mut Connection) -> rusqlite::Result<()> {
              PRAGMA user_version=1;",
         )?;
     }
+    // Only adds a table, so user_version stays: an older release must still open this file after a rollback.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS cofre (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            version INTEGER NOT NULL CHECK (version >= 0),
+            block TEXT NOT NULL CHECK (length(CAST(block AS BLOB)) <= 262144)
+         );
+         INSERT OR IGNORE INTO cofre VALUES (1, 0, '');",
+    )?;
     tx.commit()
 }
 
@@ -227,4 +236,27 @@ pub fn put(db: &mut Connection, id: &str, body: Put<'_>) -> rusqlite::Result<Put
 pub fn delete(db: &Connection, id: &str) -> rusqlite::Result<()> {
     db.execute("DELETE FROM conversas WHERE id = ?1", [id])?;
     Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Vault {
+    pub version: i64,
+    pub block: String,
+}
+
+pub fn vault(db: &Connection) -> rusqlite::Result<Vault> {
+    db.query_row("SELECT version, block FROM cofre WHERE id=1", [], |row| {
+        Ok(Vault {
+            version: row.get(0)?,
+            block: row.get(1)?,
+        })
+    })
+}
+
+pub fn save_vault(db: &Connection, snapshot: &Vault) -> rusqlite::Result<bool> {
+    db.execute(
+        "UPDATE cofre SET version=version+1, block=?1 WHERE id=1 AND version=?2",
+        params![snapshot.block, snapshot.version],
+    )
+    .map(|changed| changed == 1)
 }

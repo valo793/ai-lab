@@ -1,8 +1,21 @@
 import { useState } from 'react'
-import { AgentWorkspace, type AgentEvent, type AgentPort, type ConversationStore, type EventPayloads, type Permissions } from '@ai-lab/ui/agent'
+import { AgentWorkspace, type AgentEvent, type AgentPort, type ConversationStore, type CustomModels, type ModelInfo, type ModelProvider, type ModelSettingsPreview, type EventPayloads, type Permissions } from '@ai-lab/ui/agent'
 
 import discountSource from '../../../fixtures/projeto-demo/src/desconto.js?raw'
 
+const demoPage = 'entrega/index.html'
+const demoHtml = '<!doctype html>\n<html lang="pt-BR">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>Resumo do pedido</title>\n<style>body{margin:0;background:#eef4f3;color:#173b35;font:16px system-ui}main{max-width:36rem;margin:10vh auto;padding:2rem}article{border-radius:16px;background:white;padding:1.5rem}strong{font-size:2rem}</style>\n</head>\n<body><main><h1>Resumo do pedido</h1><article><p>Com o desconto aplicado</p><strong>R$ 90,00</strong></article></main></body>\n</html>'
+const deliveryScenarios = {
+  previa: { path: demoPage, mode: 'preview' },
+  'previa-codigo': { path: demoPage, mode: 'code' },
+  'previa-celular': { path: demoPage, mode: 'preview', viewport: '360' },
+} as const
+const attachmentFiles = [
+  { id: 'text', name: 'requisitos.txt', mime: 'text/plain', size: 18, data: 'UmVzdW1vIGRvIHBlZGlkby4=' },
+  { id: 'image', name: 'referencia.png', mime: 'image/png', size: 188, data: 'iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAIAAABuYg/PAAAAg0lEQVR4nO3UwQmAMAyF4beI0wme3cTRPDiCg+hBKBJTm4Q2UA28Y3++SyiWbXcbAgvMBTvW6b6GGJFyXgWMlVgvsF9irtfIeuybPn+QfrBhHq81x5JU12MwImm9l4RirCT0ihWEUtGTVJBLOU8eQhU8PVUIbZA8QwVDY15ggQX2MewEn/bZ3JIT3t0AAAAASUVORK5CYII=' },
+  { id: 'rejected', name: 'manual.pdf', mime: 'text/plain', size: 4420, error: 'PDF ainda não é aceito' },
+]
+const noImageFiles = attachmentFiles.slice(0, 2)
 const demoRoot = 'fixtures/projeto-demo'
 const file = 'src/desconto.js'
 const discountLines = discountSource.trimEnd().split(/\r?\n/)
@@ -18,6 +31,7 @@ const diff = [
 const models = [{ id: 'Modelo de demonstração', efforts: ['none', 'low', 'medium', 'high', 'xhigh'], default_effort: 'medium' }, { id: 'exemplo/Outro-Modelo-7B-Q4_K_M.gguf', efforts: ['none', 'high'], default_effort: 'high' },
   { id: 'externo:exemplo/nemotron-3-ultra-550b-a55b:free', efforts: ['none', 'medium', 'high'], default_effort: 'high', data_policy: { provider: 'NVIDIA', trains_on_data: true,
     notice: 'Os dados saem da sua rede. A NVIDIA e o OpenRouter recebem tudo o que for enviado: pedidos, trechos de arquivos e saídas de comandos. A NVIDIA guarda e usa para treinar modelos. Não envie senhas, dados pessoais nem código confidencial.' } }]
+const visionModels = models.map((model, index) => index === 0 ? { ...model, images: true } : model)
 const prompt = 'Corrija o desconto no limite mínimo e rode os testes.'
 const permissions: Permissions = { edit: true, execute: true, trusted_project: true }
 
@@ -29,7 +43,14 @@ function createMockPort(scenario: string | null): AgentPort {
   const listeners = new Set<(event: AgentEvent) => void>()
   type DemoSession = { id: string; seq: number; task: string; permissions: Permissions; pending?: string; change?: string; timer?: ReturnType<typeof setTimeout> }
   const sessions = new Map<string, DemoSession>()
-  let seed = hasScenario(scenario)
+  const showDelivery = scenario !== null && Object.hasOwn(deliveryScenarios, scenario)
+  let seed = hasScenario(scenario) || showDelivery
+  const previews = new Map<string, { id: string; url: string }>()
+  function revoke(token: string) {
+    const preview = previews.get(token)
+    if (preview) URL.revokeObjectURL(preview.url)
+    previews.delete(token)
+  }
   function emit<Type extends keyof EventPayloads>(session: DemoSession, type: Type, data: EventPayloads[Type]) {
     const event = { session_id: session.id, task_id: session.task, seq: ++session.seq, type, ...data } as AgentEvent
     listeners.forEach(listener => listener(event))
@@ -105,6 +126,17 @@ function createMockPort(scenario: string | null): AgentPort {
   }
 
   return {
+    async read_code({ path }) {
+      return path === demoPage ? demoHtml : discountSource
+    },
+    async open_preview({ path, session_id }) {
+      if (path !== demoPage || !sessions.has(session_id)) throw new Error('Prévia indisponível')
+      const token = crypto.randomUUID()
+      const url = URL.createObjectURL(new Blob([demoHtml], { type: 'text/html' }))
+      previews.set(token, { id: session_id, url })
+      return { token, url }
+    },
+    async close_preview({ token }) { revoke(token) },
     subscribe(listener) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
@@ -118,13 +150,22 @@ function createMockPort(scenario: string | null): AgentPort {
     async set_permissions({ session_id, ...next }) {
       sessions.get(session_id)!.permissions = next
     },
-    async start_task({ session_id, prompt: taskPrompt, model, data_exposure_accepted }) {
+    async start_task({ session_id, prompt: taskPrompt, model, data_exposure_accepted, attachments }) {
       const session = sessions.get(session_id)!
       session.task = crypto.randomUUID()
-      emit(session, 'task_started', { prompt: taskPrompt, model, simulated: true, leaves_network: data_exposure_accepted === true })
+      emit(session, 'task_started', { prompt: taskPrompt, model, simulated: true, leaves_network: data_exposure_accepted === true,
+        attachments: attachments?.map(({ name, data }) => ({ name, size: atob(data).length, mime: name.endsWith('.png') ? 'image/png' : name.endsWith('.jpg') || name.endsWith('.jpeg') ? 'image/jpeg' : name.endsWith('.webp') ? 'image/webp' : 'text/plain' })) })
+
       const direct = seed
       seed = false
-      if (direct && scenario === 'erro') finish(session, 'failed', 'O modelo simulado ficou indisponível.')
+      if (direct && showDelivery) {
+        emit(session, 'approval_requested', { approval_id: 'demo-html', call_id: 'html', kind: 'change',
+          change: { path: demoPage, action: 'create', added: demoHtml.split('\n').length, removed: 0,
+            diff: '@@ -0,0 +1,9 @@\n' + demoHtml.split('\n').map(line => '+' + line).join('\n') } })
+        emit(session, 'change_applied', { change_id: 'demo-html', path: demoPage, action: 'create' })
+        emit(session, 'tool_finished', { call_id: 'html', ok: true, duration_ms: 1 })
+        finish(session, 'completed')
+      } else if (direct && scenario === 'erro') finish(session, 'failed', 'O modelo simulado ficou indisponível.')
       else {
         if (!requestCommand(session, 'before')) proposeChange(session)
         if (direct && session.pending === 'before') {
@@ -151,6 +192,7 @@ function createMockPort(scenario: string | null): AgentPort {
       emit(session, 'change_reverted', { change_id, path: file })
     },
     async close_session({ session_id }) {
+      for (const [token, preview] of previews) if (preview.id === session_id) revoke(token)
       clearTimeout(sessions.get(session_id)?.timer)
       sessions.delete(session_id)
     },
@@ -188,11 +230,90 @@ function createMockStore(scenario: string | null): ConversationStore {
   }
 }
 
+const demoPolicy = {
+  provider: 'OpenAI', trains_on_data: true,
+  notice: 'Os dados saem da rede. O nível dos dados foi informado no cadastro.'
+}
+
+const demoProviders: Record<ModelProvider, string> = {
+  openai: 'OpenAI', openrouter: 'OpenRouter', anthropic: 'Anthropic', gemini: 'Google Gemini',
+  groq: 'Groq', mistral: 'Mistral', other: 'Outro'
+}
+const demoCatalog = {
+  models: [
+    { id: 'modelo-rapido', name: 'Modelo rápido' },
+    ...Array.from({ length: 59 }, (_, i) => ({ id: `modelo-${i + 2}-instruct`, name: `Modelo ${i + 2} Instruct` }))
+  ],
+  discovery_token: 'demo'
+}
+const configurations: Record<string, ModelSettingsPreview | null> = {
+  configuracoes: null,
+  'configuracoes-vazia': null,
+  'configuracoes-adicionar': { step: 'key' },
+  'configuracoes-modelos': { step: 'model', provider: 'openai', catalog: demoCatalog },
+  'configuracoes-dados': { step: 'data', provider: 'openai', catalog: demoCatalog, model: 'modelo-rapido' },
+  'configuracoes-erro': { step: 'key', provider: 'openai', error: true },
+  'configuracoes-buscando': { step: 'key', provider: 'openai', searching: true },
+  'configuracoes-semservico': null
+}
+
+function useDemoModels(scenario: string | null) {
+  const [custom, setCustom] = useState<ModelInfo[]>(() => ['configuracoes-vazia', 'configuracoes-semservico'].includes(scenario ?? '') ? [] : [
+    { ...models[2], name: 'Nemotron Ultra', policy: 'trains' },
+    { id: 'externo:custom/openai', name: 'Modelo de exemplo', custom: true,
+      policy: 'retains', efforts: [], default_effort: null, data_policy: { ...demoPolicy, trains_on_data: false } },
+    { id: 'externo:custom/gemini', name: 'Gemini de exemplo', custom: true, policy: 'no_retention',
+      efforts: [], default_effort: null, data_policy: { ...demoPolicy, provider: 'Google Gemini', trains_on_data: false } }
+  ])
+  const settings: CustomModels = {
+    enabled: scenario !== 'configuracoes-semservico',
+    async discover({ provider, key }) {
+      if (key === 'sk-recusada') {
+        throw { code: 'invalid_key', message: 'O provedor recusou a chave.' }
+      }
+      if (key === 'sk-sem-lista') throw { code: 'upstream', message: 'Não foi possível buscar modelos.' }
+      if (provider === 'other') return { models: [], manual: true, discovery_token: 'demo' }
+      if (provider === 'openrouter') return {
+        models: [{ id: 'demo/modelo:free', name: 'Modelo grátis' }], discovery_token: 'demo'
+      }
+      return demoCatalog
+    },
+    async add({ model, name, policy, provider, key, key_from, discovery_token }) {
+      if (key === 'sk-recusada') throw { code: 'invalid_key', message: 'O provedor recusou a chave.' }
+      const validSource = key_from && custom.some(item => item.id === key_from && item.custom &&
+        item.data_policy?.provider === demoProviders[provider])
+      if (!key && discovery_token !== demoCatalog.discovery_token && !validSource) {
+        throw { code: 'invalid_key_source', message: 'Escolha uma chave do mesmo provedor e endereço.' }
+      }
+      setCustom(items => [...items, {
+        id: 'externo:custom/' + crypto.randomUUID(), name: name ?? model, custom: true,
+        policy, efforts: [], default_effort: null, data_policy: {
+        ...demoPolicy, provider: demoProviders[provider], trains_on_data: policy === 'unknown' || policy === 'trains'
+        }
+      }])
+    },
+    async remove(id) {
+      setCustom(items => items.filter(item => item.id !== id))
+    }
+  }
+  return { custom, settings }
+}
+
 export function AgentPreview({ scenario }: { scenario: string | null }) {
   const [port] = useState(() => createMockPort(scenario))
   const [store] = useState(() => createMockStore(scenario))
-  const deepLink = hasScenario(scenario)
-  return <AgentWorkspace port={port} store={store} selectRoot={async () => demoRoot} simulated models={models}
-    initialRoot={deepLink ? demoRoot : undefined} initialPermissions={deepLink ? permissions : undefined}
-    initialPrompt={deepLink ? prompt : undefined} />
+  const { custom, settings } = useDemoModels(scenario)
+  const configuration = scenario !== null && Object.hasOwn(configurations, scenario)
+  const [settingsOpen, setSettingsOpen] = useState(configuration)
+  const [settingsPreview, setSettingsPreview] = useState(() => scenario ? configurations[scenario] ?? undefined : undefined)
+  const delivery = deliveryScenarios[scenario as keyof typeof deliveryScenarios]
+  const stagedFiles = scenario === 'anexos' ? attachmentFiles : scenario === 'anexos-sem-imagem' ? noImageFiles : undefined
+  const deepLink = hasScenario(scenario) || Boolean(delivery)
+  const [catalog] = useState(() => scenario === 'anexos' ? visionModels : models)
+  return <AgentWorkspace port={port} store={store} selectRoot={async () => demoRoot} simulated models={configuration ? [...models.slice(0, 2), ...custom] : catalog}
+    customModels={configuration ? settings : undefined} settingsOpen={settingsOpen} settingsPreview={settingsPreview}
+    onSettingsOpenChange={open => { if (!open) setSettingsPreview(undefined); setSettingsOpen(open) }}
+    initialRoot={deepLink || stagedFiles ? demoRoot : undefined} initialPermissions={deepLink ? permissions : undefined}
+    initialPrompt={deepLink ? delivery ? 'Crie uma página com o resumo do pedido.' : prompt : undefined}
+    initialDelivery={delivery} initialAttachments={stagedFiles} />
 }

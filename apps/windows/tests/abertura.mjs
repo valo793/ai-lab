@@ -49,6 +49,12 @@ try {
   await stage('preparing')
   console.log('quadros por segundo no carregamento:', await frames())
   await until('atalho para entrar', () => page(`document.body.textContent.includes('Entrar enquanto carrega')`))
+  if (!await page(`(() => {
+    const shell = document.querySelector('.conversation-shell')
+    const button = shell.querySelector('button')
+    button.focus()
+    return shell.inert && document.activeElement !== button
+  })()`)) throw new Error('A área encoberta recebeu foco durante a abertura')
   await sleep(400)
   await picture('2-preparando')
   await stage('failed')
@@ -58,6 +64,12 @@ try {
   await stage('preparing')
   if (process.env.PAUSA) await sleep(+process.env.PAUSA)
   await until('app aberto', () => page(`!document.querySelector('.startup')`))
+  if (!await page(`(() => {
+    const shell = document.querySelector('.conversation-shell')
+    const button = shell.querySelector('button')
+    button.focus()
+    return !shell.inert && document.activeElement === button
+  })()`)) throw new Error('A área principal não voltou a receber foco')
   console.log('modelo:', await page(`document.querySelector('[aria-label="Modelo"]').textContent`), '| pedidos de preparo:', prepared)
   console.log('quadros por segundo no app:', await frames())
   await picture('4-aberto')

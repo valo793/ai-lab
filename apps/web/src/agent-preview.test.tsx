@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, render, screen } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AgentPreview } from './agent-preview-scenarios'
+
+beforeEach(() => vi.stubGlobal('matchMedia', () => ({ matches: false })))
 
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 it.each([
@@ -15,8 +18,15 @@ it.each([
   ['comando', 'Rodar este comando no seu PC?'],
   ['final', 'node --test passou'],
   ['erro', 'O modelo simulado ficou indisponível.'],
+  ['previa-codigo', 'Código'],
+  ['anexos', 'manual.pdf'],
+  ['anexos-sem-imagem', 'Tirar imagens'],
 ])('abre diretamente a prévia em %s', async (scenario, label) => {
   vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  vi.stubGlobal('URL', class extends URL {
+    static override createObjectURL = vi.fn(() => 'blob:http://localhost/referencia')
+    static override revokeObjectURL = vi.fn()
+  })
   render(<AgentPreview scenario={scenario} />)
   expect(await screen.findByText((_, element) => element?.textContent === label, { selector: 'button, strong, p' })).toBeInTheDocument()
   expect(screen.getByText('Simulado')).toBeInTheDocument()
@@ -24,4 +34,244 @@ it.each([
     expect(screen.getByRole('button', { name: 'Desfazer' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Permitir' })).not.toBeInTheDocument()
   }
+})
+
+it.each([['previa', '100%'], ['previa-celular', '360px']])('abre %s no iframe com a largura escolhida', async (scenario, width) => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  vi.stubGlobal('URL', class extends URL {
+    static override createObjectURL = vi.fn(() => 'blob:http://localhost/previa')
+    static override revokeObjectURL = vi.fn()
+  })
+  render(<AgentPreview scenario={scenario} />)
+  const frame = await screen.findByTitle('Prévia de entrega/index.html')
+  expect(frame).toHaveAttribute('sandbox', 'allow-scripts')
+  expect(frame).toHaveStyle({ width })
+})
+
+function open(scenario: string) {
+  render(<AgentPreview scenario={scenario} />)
+  return within(screen.getByRole('dialog', { name: 'Configurações' }))
+}
+
+function key(dialog: ReturnType<typeof open>, value: string) {
+  const input = dialog.getByLabelText('Chave de API')
+  fireEvent.change(input, { target: { value } })
+  return input
+}
+
+function continueWith(dialog: ReturnType<typeof open>) {
+  fireEvent.click(dialog.getByRole('button', { name: 'Continuar' }))
+}
+
+it('só habilita Continuar com provedor e chave preenchidos', () => {
+  const dialog = open('configuracoes-adicionar')
+  const next = dialog.getByRole('button', { name: 'Continuar' })
+  expect(next).toBeDisabled()
+  key(dialog, 'chave-de-demonstracao')
+  expect(next).toBeDisabled()
+  fireEvent.click(dialog.getByRole('radio', { name: 'OpenAI' }))
+  expect(next).toBeEnabled()
+  key(dialog, '   ')
+  expect(next).toBeDisabled()
+})
+
+it('cadastra pela lista com o teclado e limpa a chave ao enviar', async () => {
+  const dialog = open('configuracoes-vazia')
+  fireEvent.click(dialog.getByRole('button', { name: 'Adicionar modelo' }))
+  const secret = 'sk-chave-de-demonstracao'
+  const input = key(dialog, secret)
+  expect(input).toHaveFocus()
+  expect(input).toHaveAttribute('type', 'password')
+  fireEvent.click(dialog.getByRole('button', { name: 'Mostrar chave' }))
+  expect(input).toHaveAttribute('type', 'text')
+  expect(input).toHaveValue(secret)
+  expect(input).not.toHaveAttribute('value')
+  expect(dialog.getByRole('radio', { name: 'OpenAI' })).toBeChecked()
+  continueWith(dialog)
+  expect(input).toHaveValue('')
+  expect(input).toHaveAttribute('type', 'password')
+  const field = await dialog.findByRole('combobox', { name: 'Buscar modelo' })
+  expect(field).toHaveFocus()
+  expect(dialog.getAllByRole('option')).toHaveLength(60)
+  fireEvent.keyDown(field, { key: 'ArrowDown' })
+  const first = dialog.getAllByRole('option')[0]
+  expect(field).toHaveAttribute('aria-activedescendant', first.id)
+  expect(first).toHaveAttribute('aria-selected', 'false')
+  fireEvent.keyDown(field, { key: 'Enter' })
+  fireEvent.click(dialog.getByRole('button', { name: 'Voltar' }))
+  expect(dialog.getByRole('option', { selected: true })).toHaveTextContent('Modelo rápido')
+  expect(dialog.getByRole('combobox')).not.toHaveAttribute('aria-activedescendant')
+  continueWith(dialog)
+  expect(dialog.getByRole('radio', { name: /Não sei/ })).toBeChecked()
+  expect(dialog.queryByLabelText('Chave de API')).toBeNull()
+  expect(document.body.innerHTML).not.toContain(secret)
+  fireEvent.click(dialog.getByRole('radio', { name: /Não guarda/ }))
+  fireEvent.click(dialog.getByRole('button', { name: 'Adicionar modelo' }))
+  const row = (await dialog.findByText('Modelo rápido')).closest('li')
+  expect(row).toHaveAttribute('data-fresh', 'true')
+  expect(row).toHaveTextContent('Não guarda')
+})
+
+it('usa o texto digitado como primeira opção quando ele não aparece na lista', async () => {
+  const dialog = open('configuracoes-modelos')
+  const field = dialog.getByRole('combobox', { name: 'Buscar modelo' })
+  fireEvent.change(field, { target: { value: 'modelo-privado' } })
+  expect(dialog.getAllByRole('option')[0]).toHaveTextContent('Usar “modelo-privado”')
+  fireEvent.keyDown(field, { key: 'Enter' })
+  fireEvent.click(dialog.getByRole('button', { name: 'Adicionar modelo' }))
+  expect(await dialog.findByText('modelo-privado')).toBeInTheDocument()
+})
+
+it('pede um endereço para Outro e mostra só o nome quando o provedor não tem lista', async () => {
+  const dialog = open('configuracoes-adicionar')
+  key(dialog, 'chave-de-demonstracao')
+  fireEvent.click(dialog.getByRole('radio', { name: 'Outro' }))
+  fireEvent.change(dialog.getByLabelText('Endereço do provedor'), { target: { value: 'https://example.com/v1' } })
+  continueWith(dialog)
+  fireEvent.change(await dialog.findByLabelText('Nome do modelo'), { target: { value: 'modelo-manual' } })
+  continueWith(dialog)
+  fireEvent.click(dialog.getByRole('button', { name: 'Adicionar modelo' }))
+  expect(await dialog.findByText('modelo-manual')).toBeInTheDocument()
+})
+
+it('permite cadastrar com uma chave guardada, sem digitar a chave', async () => {
+  const dialog = open('configuracoes-adicionar')
+  fireEvent.click(dialog.getByRole('radio', { name: 'OpenAI' }))
+  fireEvent.click(dialog.getByRole('checkbox', { name: 'Usar a chave já guardada' }))
+  expect(dialog.queryByLabelText('Chave de API')).toBeNull()
+  continueWith(dialog)
+  fireEvent.change(dialog.getByLabelText('Nome do modelo'), { target: { value: 'modelo-com-chave-guardada' } })
+  continueWith(dialog)
+  expect(dialog.queryByLabelText('Chave de API')).toBeNull()
+  fireEvent.click(dialog.getByRole('button', { name: 'Adicionar modelo' }))
+  expect(await dialog.findByText('modelo-com-chave-guardada')).toBeInTheDocument()
+})
+
+it('mantém o foco na chave recusada e fornece uma ação concreta', async () => {
+  const dialog = open('configuracoes-adicionar')
+  const input = key(dialog, 'sk-recusada')
+  continueWith(dialog)
+  expect(await dialog.findByRole('alert')).toHaveTextContent('O provedor recusou a chave')
+  expect(input).toHaveValue('')
+  expect(input).toHaveFocus()
+  expect(input).toHaveAccessibleDescription(/O provedor recusou a chave/)
+})
+
+it('permite seguir sem a lista e volta para a chave se o cadastro a recusar', async () => {
+  const dialog = open('configuracoes-adicionar')
+  const input = key(dialog, 'sk-sem-lista')
+  continueWith(dialog)
+  expect(await dialog.findByRole('alert')).toHaveTextContent('Digite o nome do modelo')
+  expect(input).toHaveValue('')
+  fireEvent.change(dialog.getByLabelText('Nome do modelo'), { target: { value: 'modelo-sem-lista' } })
+  continueWith(dialog)
+  const retry = key(dialog, 'sk-recusada')
+  fireEvent.click(dialog.getByRole('button', { name: 'Adicionar modelo' }))
+  expect(await dialog.findByRole('alert')).toHaveTextContent('O provedor recusou a chave')
+  expect(dialog.getByLabelText('Chave de API')).toHaveFocus()
+  expect(retry).toHaveValue('')
+})
+
+it('trava o nível dos modelos grátis do OpenRouter', async () => {
+  const dialog = open('configuracoes-adicionar')
+  key(dialog, 'sk-or-exemplo')
+  continueWith(dialog)
+  fireEvent.click(await dialog.findByRole('option', { name: /Modelo grátis/ }))
+  expect(dialog.getByRole('radio', { name: /Guarda e treina/ })).toBeChecked()
+  expect(dialog.getByRole('radio', { name: /Não guarda/ })).toBeDisabled()
+  expect(dialog.getByText(/sempre guardam e treinam/)).toBeInTheDocument()
+  fireEvent.click(dialog.getByRole('button', { name: 'Adicionar modelo' }))
+  expect((await dialog.findByText('Modelo grátis')).closest('li')).toHaveTextContent('Guarda e treina')
+})
+
+it('avisa antes de apagar o modelo em uso e preserva a seleção indisponível', async () => {
+  const initial = open('configuracoes')
+  expect(initial.getByText('Incluído')).toBeInTheDocument()
+  expect(initial.queryByRole('button', { name: 'Apagar Nemotron Ultra' })).toBeNull()
+  fireEvent.click(initial.getByRole('button', { name: 'Fechar configurações' }))
+  const menu = screen.getByRole('button', { name: 'Modelo' })
+  fireEvent.click(menu)
+  fireEvent.click(screen.getByRole('menuitemradio', { name: /Modelo de exemplo/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Configurações' }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Configurações' }))
+  fireEvent.click(dialog.getByRole('button', { name: 'Apagar Modelo de exemplo' }))
+  const confirm = dialog.getByRole('button', { name: 'Apagar?' })
+  expect(confirm).toHaveFocus()
+  expect(confirm).toHaveAccessibleDescription(/Você está usando este modelo/)
+  fireEvent.click(confirm)
+  await waitFor(() => expect(dialog.queryByText('Modelo de exemplo')).toBeNull())
+  fireEvent.click(dialog.getByRole('button', { name: 'Fechar configurações' }))
+  expect(screen.getByText(/não está disponível agora/)).toBeInTheDocument()
+  expect(menu).toHaveAttribute('data-value', 'externo:custom/openai')
+})
+
+it('abre direto pelo menu, volta com Esc e devolve o foco ao botão de origem', () => {
+  const dialog = open('configuracoes')
+  fireEvent.click(dialog.getByRole('button', { name: 'Fechar configurações' }))
+  const menu = screen.getByRole('button', { name: 'Modelo' })
+  fireEvent.click(menu)
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Adicionar modelo…' }))
+  const added = within(screen.getByRole('dialog', { name: 'Configurações' }))
+  const field = key(added, 'chave-a-limpar')
+  fireEvent.keyDown(field, { key: 'Escape' })
+  expect(field).toHaveValue('')
+  const heading = added.getByRole('heading', { name: 'Modelos de fora' })
+  expect(heading).toHaveFocus()
+  fireEvent.keyDown(heading, { key: 'Tab', shiftKey: true })
+  expect(added.getByRole('button', { name: 'Adicionar modelo' })).toHaveFocus()
+  fireEvent.keyDown(document.activeElement!, { key: 'Tab' })
+  expect(added.getByRole('button', { name: 'Fechar configurações' })).toHaveFocus()
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(menu).toHaveFocus()
+})
+
+it.each([
+  ['configuracoes-dados', 'O que o provedor faz com o que você envia?'],
+  ['configuracoes-buscando', 'Buscando…'],
+  ['configuracoes-erro', 'O provedor recusou a chave. Confira e tente de novo.'],
+  ['configuracoes-semservico', 'O serviço de modelos ainda não está disponível.']
+])('mostra o cenário %s', (scenario, text) => {
+  const dialog = open(scenario)
+  expect(dialog.getByText(text)).toBeInTheDocument()
+  if (scenario === 'configuracoes-buscando' || scenario === 'configuracoes-erro') {
+    expect(dialog.getByRole('radio', { name: 'OpenAI' })).toBeChecked()
+  }
+})
+
+it('mostra a miniatura sem endereço blob, que a política do aplicativo bloqueia', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  render(<AgentPreview scenario="anexos" />)
+  await waitFor(() => {
+    const image = screen.getByText('referencia.png').closest('li')?.querySelector('img')
+    expect(image?.getAttribute('src')).toMatch(/^data:image\/png;base64,/)
+  })
+  expect(screen.getByText(/PDF ainda não é aceito/)).toHaveTextContent('KB')
+})
+
+it('realça HTML e CSS e alterna a quebra de linhas no painel', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  render(<AgentPreview scenario="previa-codigo" />)
+  await waitFor(() => expect(document.querySelector('.delivery-code .syntax-tag')).toHaveTextContent('<!doctype'))
+  expect(screen.getByText('lang', { selector: '.syntax-attribute' })).toBeInTheDocument()
+  expect(screen.getAllByText('background', { selector: '.syntax-property' }).length).toBeGreaterThan(0)
+  const wrap = screen.getByRole('button', { name: 'Quebrar linhas' })
+  expect(wrap).toHaveAttribute('aria-pressed', 'false')
+  fireEvent.click(wrap)
+  expect(wrap).toHaveAttribute('aria-pressed', 'true')
+  expect(document.querySelector('.delivery-code')).toHaveAttribute('data-wrap')
+})
+
+it('mantém o viewport do tablet e reduz a escala no espaço disponível', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  vi.stubGlobal('URL', class extends URL {
+    static override createObjectURL = vi.fn(() => 'blob:http://localhost/previa')
+    static override revokeObjectURL = vi.fn()
+  })
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(384)
+  render(<AgentPreview scenario="previa" />)
+  const frame = await screen.findByTitle('Prévia de entrega/index.html')
+  const tablet = screen.getByRole('button', { name: 'Tablet' })
+  fireEvent.click(tablet)
+  expect(tablet).toHaveAttribute('aria-pressed', 'true')
+  expect(frame).toHaveStyle({ width: '768px', height: '200%', transform: 'translateX(-50%) scale(0.5)' })
 })

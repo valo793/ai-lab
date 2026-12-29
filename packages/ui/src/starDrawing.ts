@@ -105,10 +105,12 @@ function hash(x: number, y: number, level: number) {
 }
 
 export type Pose = { yaw: number; time: number }
+/** Rows of letters, always a multiple of 8 so the huge ones split evenly. */
+export type Rows = 16 | 24 | 32
 
-/** `cell` is the width of the smallest letter in canvas pixels and `rows` how many fit in the height (a multiple of 8).
+/** `cell` is the width of the smallest letter in canvas pixels.
  *  With detail 0 the star is a few huge letters; each one splits into four smaller ones, in its own time, up to FULL_DETAIL. */
-export function drawLetters(canvas: HTMLCanvasElement, { yaw, time, cell, rows, detail = FULL_DETAIL, bold = 0 }: Pose & { cell: number; rows: number; detail?: number; bold?: number }) {
+export function drawLetters(canvas: HTMLCanvasElement, { yaw, time, cell, rows, detail = FULL_DETAIL, bold = 0 }: Pose & { cell: number; rows: Rows; detail?: number; bold?: number }) {
   const context = canvas.getContext('2d')
   if (!context) return
   const columns = rows * 2, width = Math.round(columns * cell), height = Math.round(rows * cell * 2)

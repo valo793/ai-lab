@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { drawLetters, drawSolid, FULL_DETAIL, type Pose } from './starDrawing'
+import { drawLetters, drawSolid, FULL_DETAIL, type Pose, type Rows } from './starDrawing'
 
 const TURN_SECONDS = 24
 /** Where the star rests when the system asks for no motion. The window icon uses the same pose. */
@@ -34,7 +34,7 @@ export function Mark() {
 }
 
 /** The star in letters. `detail` runs from 0 (a few huge letters) to FULL_DETAIL and is read on every frame. */
-export function LetterStar({ rows = 24, detail }: { rows?: number; detail?: () => number }) {
+export function LetterStar({ rows = 24, detail }: { rows?: Rows; detail?: () => number }) {
   const canvas = useTurning((target, pose, still) => {
     const cell = (target.clientWidth || rows * 10) * devicePixelRatio / rows / 2
     drawLetters(target, { ...pose, rows, cell, detail: still || !detail ? FULL_DETAIL : detail() })

@@ -173,7 +173,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 
 /* Início */
 .welcome { margin: auto; padding: 24px 0; text-align: center; width: 100%; }
-.welcome .letter-star { width: min(240px, 34vh); margin: 0 auto 8px; }
+.welcome .letter-star { width: clamp(96px, 100vh - 400px, 240px); margin: 0 auto 8px; }
 .welcome h2 { margin: 0 0 8px; font: 600 27px/1.25 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif; letter-spacing: -.02em; }
 .welcome > p { text-wrap: balance; max-width: 46ch; margin: 0 auto 24px; color: var(--muted); }
 .welcome > p strong { color: var(--text); font-weight: 600; }

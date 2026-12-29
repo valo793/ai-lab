@@ -68,7 +68,7 @@ gravação. O serviço de conversas guarda somente o bloco cifrado e sua versão
 Se faltar configuração ou o cofre estiver ilegível, o catálogo fixo continua disponível
 e as alterações no cadastro recebem 503.
 
-O cadastro aceita OpenRouter, OpenAI, Anthropic, Google Gemini, Groq, Mistral e
+O cadastro aceita OpenRouter, OpenAI, Anthropic, Google Gemini, Groq, Mistral, NVIDIA e
 provedores compatíveis com a API da OpenAI. A API verifica o endereço IP no momento
 em que abre cada conexão HTTPS e recusa redirecionamentos. Cada chave fica vinculada
 ao provedor e ao endereço HTTPS registrados.

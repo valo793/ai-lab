@@ -339,3 +339,17 @@ it('mantém o viewport do tablet e reduz a escala no espaço disponível', async
   expect(tablet).toHaveAttribute('aria-pressed', 'true')
   expect(frame).toHaveStyle({ width: '768px', height: '200%', transform: 'translateX(-50%) scale(0.5)' })
 })
+
+it('reconhece a chave da NVIDIA, mostra nomes legíveis e avisa que ela treina', async () => {
+  const dialog = open('configuracoes')
+  fireEvent.click(dialog.getByRole('button', { name: 'Adicionar modelo' }))
+  key(dialog, 'nvapi-chave-de-demonstracao')
+  expect(dialog.getByRole('radio', { name: 'NVIDIA' })).toBeChecked()
+  continueWith(dialog)
+  fireEvent.change(await dialog.findByRole('combobox', { name: 'Buscar modelo' }), { target: { value: 'nemotron 3 ultra' } })
+  fireEvent.click(dialog.getByRole('option', { name: /^Nemotron 3 Ultra/ }))
+  expect(dialog.getByRole('radio', { name: /Guarda e treina/ })).toBeChecked()
+  expect(dialog.getByText(/a NVIDIA coleta o que você envia/)).toBeInTheDocument()
+  fireEvent.click(dialog.getByRole('button', { name: 'Adicionar modelo' }))
+  expect(await dialog.findByText('Nemotron 3 Ultra')).toBeInTheDocument()
+})

@@ -196,6 +196,12 @@ test('explica a recusa do provedor e adapta o limite de resposta da OpenAI', asy
   }
   assert.equal(sent.max_completion_tokens, 16)
   assert.equal(Object.hasOwn(sent, 'max_tokens'), false)
+  assert.equal(Object.hasOwn(sent, 'stream'), false)
+
+  Object.assign(entry, { provider: 'nvidia', url: 'https://integrate.api.nvidia.com/v1' })
+  await post('chat/completions', chat)
+  assert.equal(sent.stream, false)
+  assert.equal(sent.max_tokens, 16)
 })
 
 test('chaves guardadas respeitam o padrão, o endereço e a exclusão', async t => {

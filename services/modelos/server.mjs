@@ -163,7 +163,7 @@ const CUSTOM_ERRORS = new Map([
   [400, [502, 'upstream_refused', 'O provedor recusou o pedido. O modelo pode não aceitar imagens, ferramentas ou conversas deste tamanho.']],
   [401, [502, 'invalid_key', 'O provedor recusou a chave deste modelo. Cadastre-o de novo com uma chave válida.']],
   [402, [502, 'no_credit', 'A conta neste provedor está sem créditos.']],
-  [403, [502, 'upstream_refused', 'O provedor não liberou este modelo para a sua chave.']],
+  [403, [502, 'upstream_refused', 'O provedor recusou a chave ou não liberou este modelo para ela. Confira se a chave foi copiada inteira.']],
   [404, [502, 'no_endpoint', 'O provedor não encontrou este modelo.']],
   [429, [429, 'rate_limited', 'O limite de uso neste provedor acabou por agora.']]
 ])
@@ -462,6 +462,8 @@ export function createApp({
           payload.max_completion_tokens = payload.max_tokens
           delete payload.max_tokens
         }
+        // A API da NVIDIA responde em fluxo quando o pedido não diz o contrário.
+        if (entry.provider === 'nvidia') payload.stream = false
         return await forwardCustom(res, entry, payload, timeoutMs, disconnected.signal, requestProvider,
           [...entries.map(item => item.key), key])
       }

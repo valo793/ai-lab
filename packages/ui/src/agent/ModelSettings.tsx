@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon } from '../conversation'
-import { modelOption } from './models'
+import { modelOption, readableName } from './models'
 import type { CustomModels, ModelInfo, ModelPolicy, ModelProvider, SavedModelKey } from './contract'
 
 const PROVIDERS: [ModelProvider, string][] = [
   ['openrouter', 'OpenRouter'], ['openai', 'OpenAI'], ['anthropic', 'Anthropic'],
-  ['gemini', 'Google Gemini'], ['groq', 'Groq'], ['mistral', 'Mistral'], ['other', 'Outro']
+  ['gemini', 'Google Gemini'], ['groq', 'Groq'], ['mistral', 'Mistral'],
+  ['nvidia', 'NVIDIA'], ['other', 'Outro']
 ]
 const LEVELS = {
   trains: { label: 'Guarda e treina', hint: 'Usa o que você envia para treinar modelos.', icon: 'alert' },
@@ -47,6 +48,7 @@ function suggest(key: string): ModelProvider | '' {
   if (key.startsWith('sk-')) return 'openai'
   if (key.startsWith('AIza')) return 'gemini'
   if (key.startsWith('gsk_')) return 'groq'
+  if (key.startsWith('nvapi-')) return 'nvidia'
   return ''
 }
 
@@ -142,7 +144,10 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
   const openRouter = provider === 'openrouter' ||
     (provider === 'other' && URL.canParse(base) && new URL(base).hostname === 'openrouter.ai')
   const catalogPolicy = (value: string) => catalog?.models.find(item => item.id === value)?.policy
-  const showPolicyHint = openRouter && model.endsWith(':free') && !catalogPolicy(model)
+  const policyHint = provider === 'nvidia'
+    ? 'No acesso de teste, a NVIDIA coleta o que você envia para melhorar os modelos dela e proíbe dados pessoais ou confidenciais.'
+    : openRouter && model.endsWith(':free') && !catalogPolicy(model)
+      ? 'Muitos modelos grátis treinam com o que você envia. Confira na página do modelo no OpenRouter antes de mudar.' : ''
   const term = query.trim()
   const matches = useMemo(() => {
     const search = term.toLowerCase()
@@ -254,7 +259,7 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
   }
 
   function openModels(found?: Catalog) {
-    setCatalog(found)
+    setCatalog(found && { ...found, models: found.models.map(item => ({ ...item, name: readableName(item.name) })) })
     setQuery('')
     setActive(-1)
     setModel('')
@@ -310,7 +315,7 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
   function pick(value: string) {
     if (!value) return
     setModel(value)
-    setPolicy(catalogPolicy(value) ?? (openRouter && value.endsWith(':free') ? 'trains' : 'unknown'))
+    setPolicy(catalogPolicy(value) ?? (provider === 'nvidia' || (openRouter && value.endsWith(':free')) ? 'trains' : 'unknown'))
     setQuery(value)
     setActive(-1)
     setFeedback(null)
@@ -617,7 +622,7 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
                   <span><strong>{LEVELS[value].label}</strong><small>{LEVELS[value].hint}</small></span>
                 </label>)}
               </div>
-              {showPolicyHint && <p className="settings-hint">Muitos modelos grátis treinam com o que você envia. Confira na página do modelo no OpenRouter antes de mudar.</p>}
+              {policyHint && <p className="settings-hint">{policyHint}</p>}
               {errorAt('policy')}
             </div>
             {needsKey && keyField()}

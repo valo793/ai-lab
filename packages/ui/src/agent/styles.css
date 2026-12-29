@@ -227,7 +227,7 @@ body:has(.window-controls) .settings-overlay { padding-top: 51px; }
 .settings-card:has(input:disabled) { cursor: default; }
 .settings-card input, .settings-source input { flex: none; margin: 0; accent-color: var(--rose); }
 .settings-providers .settings-card { font-size: 13px; }
-.settings-providers [data-provider="other"] { grid-column: 1 / -1; }
+.settings-providers [data-provider="other"] { grid-column: span 2; }
 .settings-providers small { color: var(--muted); font-size: 12.5px; }
 .settings-policies .settings-card { padding-block: 4px; }
 .settings-policies .settings-card > span:last-child { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; line-height: 1.4; }
@@ -238,6 +238,7 @@ body:has(.window-controls) .settings-overlay { padding-top: 51px; }
 .settings-sources { display: grid; justify-items: start; gap: 6px; }
 .settings-sources p { margin: 0; }
 .settings-sources .settings-hint { padding-left: 21px; }
+.settings-key input::-ms-reveal { display: none; }
 .settings-in-use, .settings-key-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .settings-in-use { min-height: 46px; padding: 0 6px 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .settings-in-use button, .settings-key-head button { flex: none; }
@@ -282,6 +283,7 @@ body:has(.window-controls) .settings-overlay { padding-top: 51px; }
   .model-settings { width: 100%; height: 100%; border-radius: 0; border-inline: 0; }
   .model-settings header, .model-settings footer, .settings-body { padding-inline: 14px; }
   .settings-providers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settings-providers [data-provider="other"] { grid-column: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
   .model-settings, .settings-models > li[data-fresh], .settings-spinner { animation: none; }

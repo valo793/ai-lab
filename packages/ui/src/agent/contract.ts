@@ -69,7 +69,7 @@ export interface DataPolicy {
 
 /** A model and the reasoning levels it accepts, if any. */
 
-export type ModelProvider = 'openrouter' | 'openai' | 'anthropic' | 'gemini' | 'groq' | 'mistral' | 'other'
+export type ModelProvider = 'openrouter' | 'openai' | 'anthropic' | 'gemini' | 'groq' | 'mistral' | 'nvidia' | 'other'
 export type ModelPolicy = 'trains' | 'retains' | 'no_retention' | 'unknown'
 type ModelDestination = { provider: ModelProvider; base_url?: string }
 

@@ -175,7 +175,7 @@ de `/v1/models`:
   `POST /v1/chat/completions` e confirme com `X-Data-Exposure: accepted`.
 
 Os valores de `provider` são `openrouter`, `openai`, `anthropic`, `gemini`, `groq`,
-`mistral` e `other`. Para `other`, informe uma `base_url` HTTPS compatível com a API
+`mistral`, `nvidia` e `other`. Para `other`, informe uma `base_url` HTTPS compatível com a API
 da OpenAI. O nível aceita `trains`, `retains`, `no_retention` e `unknown` (padrão).
 O cadastro respeita o nível informado. `unknown` indica que se deve presumir
 retenção e treino. Na busca do OpenRouter, os modelos do catálogo fixo também

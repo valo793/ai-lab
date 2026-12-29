@@ -246,7 +246,7 @@ const demoPolicy = {
 
 const demoProviders: Record<ModelProvider, string> = {
   openai: 'OpenAI', openrouter: 'OpenRouter', anthropic: 'Anthropic', gemini: 'Google Gemini',
-  groq: 'Groq', mistral: 'Mistral', other: 'Outro'
+  groq: 'Groq', mistral: 'Mistral', nvidia: 'NVIDIA', other: 'Outro'
 }
 const demoCatalog = {
   models: [
@@ -294,6 +294,12 @@ function useDemoModels(scenario: string | null) {
         models: [
           { id: 'z-ai/glm-5.3:free', name: 'GLM 5.3', policy: 'no_retention' },
           { id: 'demo/modelo:free', name: 'Modelo grátis' }
+        ], discovery_token: 'demo'
+      }
+      if (provider === 'nvidia') return {
+        models: [
+          { id: 'nvidia/nemotron-3-ultra-550b-a55b', name: 'nvidia/nemotron-3-ultra-550b-a55b' },
+          { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', name: 'nvidia/nemotron-3.5-super-vl-120b-a12b' }
         ], discovery_token: 'demo'
       }
       return demoCatalog

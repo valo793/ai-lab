@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { LevelBars, LevelSlider, Notice, OptionList, Popover, Select, Sidebar, type Option } from '../controls'
 import { Icon, narrowLayout, submitOnEnter, useConversationScroll, type IconName } from '../conversation'
 import { Markdown } from '../Markdown'
@@ -221,8 +222,9 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   }, onText(text, id) {
     const field = composer.current, here = id === draftId && field
     const { value, caret } = joinSpoken(drafts[id] ?? '', text, ...here ? [field.selectionStart, field.selectionEnd] as const : [])
-    setDraft(value, id)
-    if (here) requestAnimationFrame(() => { field.focus(); field.setSelectionRange(caret, caret) })
+    // The field needs the new text before the cursor can be placed in it.
+    flushSync(() => setDraft(value, id))
+    if (here) { field.focus(); field.setSelectionRange(caret, caret) }
   } })
   const unsent = dictation.active || ['', ...sessions.map(item => item.session_id)].some(id => drafts[id]?.trim() || draftFiles[id]?.length)
   const unsaved = (!store || saved.offline) && open.some(item => item.events.length)

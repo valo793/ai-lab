@@ -151,7 +151,7 @@ async fn select_root(
 #[derive(Serialize)]
 struct Opened {
     session_id: String,
-    root: String,
+    root: Option<String>,
     permissions: Permissions,
 }
 
@@ -159,10 +159,13 @@ struct Opened {
 async fn open_session(
     app: AppHandle,
     state: State<'_, App>,
-    root: String,
+    root: Option<String>,
     history: Option<Vec<Turn>>,
 ) -> Reply<Opened> {
-    if !lock(&state.picked).contains(&root) {
+    if root
+        .as_ref()
+        .is_some_and(|path| !lock(&state.picked).contains(path))
+    {
         return Err(Error::new("outside_root", "Escolha a pasta pelo seletor do Windows").into());
     }
     let audit = app
@@ -171,7 +174,7 @@ async fn open_session(
         .map_err(|_| Error::new("io", "Pasta de registros indisponível"))?
         .join("auditoria");
     std::fs::create_dir_all(&audit).map_err(Error::from)?;
-    let (session, mut events) = Session::open_session(PathBuf::from(&root).as_path(), &audit)?;
+    let (session, mut events) = Session::open(root.as_deref().map(std::path::Path::new), &audit)?;
     session.remember(history.unwrap_or_default())?;
     let opened = Opened {
         session_id: session.session_id().to_owned(),
@@ -185,6 +188,21 @@ async fn open_session(
         }
     });
     Ok(opened)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn attach_root(state: State<'_, App>, session_id: String, root: String) -> Reply<Opened> {
+    if !lock(&state.picked).contains(&root) {
+        return Err(Error::new("outside_root", "Escolha a pasta pelo seletor do Windows").into());
+    }
+    let permissions = state
+        .session(&session_id)?
+        .attach_root(std::path::Path::new(&root))?;
+    Ok(Opened {
+        session_id,
+        root: Some(root),
+        permissions,
+    })
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -302,6 +320,11 @@ fn custom_models_client() -> Result<HttpClient, Error> {
             "Configure o serviço local de modelos externos para cadastrar modelos",
         ))
     })
+}
+
+#[tauri::command]
+async fn list_custom_model_keys() -> Reply<serde_json::Value> {
+    Ok(custom_models_client()?.custom_model_keys().await?)
 }
 
 #[tauri::command]
@@ -455,6 +478,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             select_root,
             open_session,
+            attach_root,
             set_permissions,
             start_task,
             preview::read_code,
@@ -466,6 +490,7 @@ fn main() {
             close_session,
             list_models,
             custom_models_enabled,
+            list_custom_model_keys,
             discover_custom_models,
             add_custom_model,
             remove_custom_model,

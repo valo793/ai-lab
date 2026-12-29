@@ -145,6 +145,24 @@ fn body(revision: i64, title: &str) -> String {
 }
 
 #[test]
+fn guarda_conversa_sem_pasta() {
+    let dir = tempdir().unwrap();
+    let server = Server::start(&dir.path().join("test.sqlite"));
+    let path = path(A);
+    let body = json!({
+        "titulo": "Uma pergunta",
+        "projeto": "Conversa",
+        "revisao": 0,
+        "conteudo": {"versao": 1, "raiz": "", "eventos": []}
+    })
+    .to_string();
+    assert_eq!(server.request("PUT", &path, Some(&body)).status, 200);
+    let saved = server.request("GET", &path, None).json();
+    assert_eq!(saved["projeto"], "Conversa");
+    assert_eq!(saved["conteudo"]["raiz"], "");
+}
+
+#[test]
 fn crud_revisao_repeticao_e_exclusao() {
     let dir = tempdir().unwrap();
     let server = Server::start(&dir.path().join("test.sqlite"));

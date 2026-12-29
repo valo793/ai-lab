@@ -65,6 +65,7 @@ pub trait ModelClient: Send + Sync {
         &'a self,
         model: &'a str,
         messages: &'a [Value],
+        project_tools: bool,
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>>;
 }
 
@@ -265,6 +266,20 @@ impl HttpClient {
         body: Option<Value>,
         id: Option<&str>,
     ) -> Result<Value> {
+        self.custom_models_request(discovery, body, id, false).await
+    }
+
+    pub async fn custom_model_keys(&self) -> Result<Value> {
+        self.custom_models_request(false, None, None, true).await
+    }
+
+    async fn custom_models_request(
+        &self,
+        discovery: bool,
+        body: Option<Value>,
+        id: Option<&str>,
+        keys: bool,
+    ) -> Result<Value> {
         let transport = || Error::new("io", "Serviço de modelos externos indisponível");
         if self.endpoint.host_str() != Some("127.0.0.1") {
             return Err(transport());
@@ -272,7 +287,9 @@ impl HttpClient {
         let mut url = self.endpoint.clone();
         let mut path = url.path().trim_end_matches("chat/completions").to_owned();
         path.push_str("custom-models");
-        if discovery {
+        if keys {
+            path.push_str("/keys");
+        } else if discovery {
             path.push_str("/discover");
         }
         if let Some(id) = id {
@@ -291,6 +308,7 @@ impl HttpClient {
         url.set_path(&path);
         let request = match body {
             Some(body) => self.client.post(url).json(&body),
+            None if keys => self.client.get(url),
             None => self.client.delete(url),
         };
         let response = request
@@ -301,10 +319,19 @@ impl HttpClient {
         match response.status().as_u16() {
             200 | 201 => response.json().await.map_err(|_| transport()),
             204 => Ok(Value::Null),
-            400 => Err(Error::new(
-                "invalid_arguments",
-                "Confira o provedor, o endereço HTTPS, a chave e o modelo",
-            )),
+            400 => {
+                let detail = response.json::<Value>().await.unwrap_or(Value::Null);
+                let code = match detail["error"]["code"].as_str() {
+                    Some("discovery_expired") => "discovery_expired",
+                    Some("invalid_key_source") => "invalid_key_source",
+                    _ => "invalid_arguments",
+                };
+                Err(Error::new(
+                    code,
+                    "Confira o provedor, o endereço HTTPS, a chave e o modelo",
+                ))
+            }
+            404 if keys => Ok(serde_json::json!({ "keys": [] })),
             404 => Err(Error::new("not_found", "Modelo não encontrado")),
             409 => Err(Error::new(
                 "conflict",
@@ -412,6 +439,7 @@ impl ModelClient for HttpClient {
         &'a self,
         model: &'a str,
         messages: &'a [Value],
+        project_tools: bool,
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(async move {
             #[derive(Deserialize)]
@@ -425,8 +453,11 @@ impl ModelClient for HttpClient {
             }
 
             let mut body = json!({
-                "model": model, "messages": messages, "tools": tools::schemas(),
+                "model": model, "messages": messages,
             });
+            if project_tools {
+                body["tools"] = json!(tools::schemas());
+            }
             if let Some(effort) = &self.effort {
                 body["reasoning_effort"] = json!(effort);
             }

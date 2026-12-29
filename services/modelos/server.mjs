@@ -5,22 +5,21 @@ import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { env } from 'node:process'
 import { pathToFileURL } from 'node:url'
-import { MODELS, NOTICE } from './models.mjs'
+import { MODELS, NOTICE, openRouterDataPolicy } from './models.mjs'
 
 const LIMIT = 8 * 1024 * 1024
 // 8 MB de imagens em base64 mais o texto. O contêiner tem 128 MB: não aumente sem rever a memória.
 const REQUEST_LIMIT = 12 * 1024 * 1024
 const HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i
 const CHAT = '/v1/chat/completions'
-const DATA_POLICY = {
-  leaves_network: true,
-  trains_on_data: true,
-  retains_data: true,
-  provider: 'NVIDIA',
-  via: 'OpenRouter',
-  notice: NOTICE,
-  accept_header: 'X-Data-Exposure: accepted'
+
+function setDataPolicyHeader(res, policy = 'unknown') {
+  const values = ['leaves-network']
+  if (policy === 'trains' || policy === 'unknown') values.push('trains-on-data')
+  if (policy !== 'no_retention') values.push('retains-data')
+  res.setHeader('X-Data-Policy', values.join('; '))
 }
+
 const FIELDS = [
   'model', 'messages', 'tools', 'tool_choice', 'parallel_tool_calls',
   'max_tokens', 'temperature', 'top_p', 'seed'
@@ -53,7 +52,7 @@ function send(res, status, body) {
 
 function sendError(res, status, code, message) {
   const error = { code, message }
-  if (code === 'data_exposure_not_accepted') error.data_policy = DATA_POLICY
+  if (code === 'data_exposure_not_accepted') error.data_policy = openRouterDataPolicy()
   send(res, status, { error })
 }
 
@@ -102,7 +101,10 @@ function buildPayload(body, model) {
   }
   const effort = body.reasoning_effort ?? model.defaultEffort
   if (effort !== null) payload.reasoning = { effort }
-  if (!model.custom) payload.provider = { max_price: { prompt: 0, completion: 0 }, allow_fallbacks: false }
+  if (!model.custom) {
+    payload.provider = { max_price: { prompt: 0, completion: 0 }, allow_fallbacks: false }
+    if (model.policy === 'no_retention') payload.provider.data_collection = 'deny'
+  }
   return payload
 }
 
@@ -181,9 +183,35 @@ function forgetDiscovery(discoveries, token) {
   discoveries.delete(token)
 }
 
+function savedEntry(entries, provider, url, fixedKey) {
+  const matches = entries.filter(entry => entry.provider === provider && entry.url === url)
+  return matches.find(entry => entry.default === true) ??
+    matches.findLast(entry => entry.default === undefined) ??
+    (provider === 'openrouter' && url === destination('openrouter') && fixedKey
+      ? { provider, url, key: fixedKey } : undefined)
+}
+
+function savedKeys(entries, fixedKey) {
+  const candidates = [...entries, { provider: 'openrouter', url: destination('openrouter') }]
+  const keys = []
+  const seen = new Set()
+  for (const { provider, url } of candidates) {
+    const group = JSON.stringify([provider, url])
+    if (seen.has(group)) continue
+    seen.add(group)
+    const entry = savedEntry(entries, provider, url, fixedKey)
+    if (entry) keys.push({
+      provider, ...(provider === 'other' ? { base_url: url } : {}),
+      ending: entry.key.length >= 20 ? entry.key.slice(-4) : null
+    })
+  }
+  return { keys }
+}
+
 async function customRoute(req, res, path, vault, timeoutMs, disconnected, requestProvider, fixedKey, discoveries) {
   const snapshot = await loadVault(vault)
   const { entries } = snapshot
+  if (req.method === 'GET') return send(res, 200, savedKeys(entries, fixedKey))
   const secrets = [...entries.map(entry => entry.key), fixedKey]
   const signal = AbortSignal.any([disconnected, AbortSignal.timeout(timeoutMs)])
   let created
@@ -191,26 +219,37 @@ async function customRoute(req, res, path, vault, timeoutMs, disconnected, reque
   if (req.method === 'DELETE') {
     const id = path.slice('/v1/custom-models/'.length)
     snapshot.entries = entries.filter(entry => entry.id !== id)
-    if (snapshot.entries.length === entries.length) fail(404, 'not_found', 'Modelo não encontrado.')
+    const removed = entries.find(entry => entry.id === id)
+    if (!removed) fail(404, 'not_found', 'Modelo não encontrado.')
+    if (savedEntry(entries, removed.provider, removed.url, fixedKey) === removed) {
+      const remaining = snapshot.entries.filter(entry => entry.provider === removed.provider && entry.url === removed.url)
+      const replacement = remaining.findLast(entry => entry.key === removed.key) ?? remaining.at(-1)
+      if (replacement) replacement.default = true
+    }
   } else {
     requireJson(req)
     const body = await readJson(req.iterator({ destroyOnReturn: false }))
     const discover = path.endsWith('/discover')
     let key = typeof body.key === 'string' ? body.key.trim() : ''
-    if (!discover && Object.hasOwn(body, 'key_from')) {
-      const source = entries.find(entry => entry.id === body.key_from)
+    const requestedUrl = destination(body.provider, body.base_url)
+    if (Object.hasOwn(body, 'key_from')) {
+      const source = body.key_from === 'saved'
+        ? savedEntry(entries, body.provider, requestedUrl, fixedKey)
+        : !discover && entries.find(entry => entry.id === body.key_from)
       if (Object.hasOwn(body, 'key') || !source || source.provider !== body.provider ||
           source.url !== destination(body.provider, body.base_url)) {
         fail(400, 'invalid_key_source', 'Escolha uma chave do mesmo provedor e endereço.')
       }
       key = source.key
     }
-    if (!discover && Object.hasOwn(body, 'discovery_token')) {
+    if (Object.hasOwn(body, 'discovery_token')) {
       const source = discoveries.get(body.discovery_token)
-      if (Object.hasOwn(body, 'key') || Object.hasOwn(body, 'key_from') || !source ||
-          source.expires <= Date.now() || source.provider !== body.provider ||
-          source.url !== destination(body.provider, body.base_url)) {
+      if (discover || Object.hasOwn(body, 'key') || Object.hasOwn(body, 'key_from') ||
+          (source && (source.provider !== body.provider || source.url !== requestedUrl))) {
         fail(400, 'invalid_key_source', 'Busque os modelos novamente ou informe a chave.')
+      }
+      if (!source || source.expires <= Date.now()) {
+        fail(400, 'discovery_expired', 'Busque os modelos novamente ou informe a chave.')
       }
       key = source.key
       usedToken = body.discovery_token
@@ -245,9 +284,14 @@ async function customRoute(req, res, path, vault, timeoutMs, disconnected, reque
         }
         const catalog = await readJson(reply)
         if (!Array.isArray(catalog.data)) return discovered([])
+        const openRouter = new URL(url).hostname === 'openrouter.ai'
         const models = catalog.data
           .filter(item => typeof item?.id === 'string' && item.id.length <= 512)
           .map(item => ({ id: item.id, name: [item.name, item.display_name, item.id].find(value => typeof value === 'string' && value.length <= 512) }))
+          .map(item => {
+            const known = openRouter ? MODELS.get(item.id) : undefined
+            return known ? { ...item, policy: known.policy } : item
+          })
           .filter(item => !secrets.some(secret => containsKey(item, secret)))
         return discovered(models)
       } catch (error) {
@@ -261,13 +305,21 @@ async function customRoute(req, res, path, vault, timeoutMs, disconnected, reque
         entries.some(entry => containsKey(modelInfo(entry), key))) {
       fail(400, 'invalid_model', 'Confira o nome do modelo e o nível dos dados.')
     }
-    const openRouter = body.provider === 'openrouter' || new URL(url).hostname === 'openrouter.ai'
     const entry = {
       id: 'custom/' + randomUUID(), provider: body.provider, url, key, model: model.trim(), name: name.trim(),
-      policy: openRouter && model.trim().endsWith(':free') ? 'trains' : policy
+      policy
     }
     created = modelInfo(entry)
     if (secrets.some(secret => containsKey(created, secret))) fail(400, 'invalid_model', 'Confira a chave de API.')
+    const previous = savedEntry(entries, entry.provider, entry.url, fixedKey)
+    entry.default = body.default_key === true || !previous
+    if (entry.default) {
+      for (const item of entries) {
+        if (item.provider === entry.provider && item.url === entry.url) item.default = false
+      }
+    } else if (entries.includes(previous)) {
+      previous.default = true
+    }
     entries.push(entry)
   }
   const result = await vault.save(snapshot).catch(() => null)
@@ -327,6 +379,7 @@ export function createApp({
     const path = req.url.split('?', 1)[0].replace(/^\/v1\/custom-models\/custom%2f/i, '/v1/custom-models/custom/')
     let modelId = null
     const isChat = path === CHAT
+    const keys = path === '/v1/custom-models/keys'
     const custom = path === '/v1/custom-models' || path === '/v1/custom-models/discover'
     const remove = /^\/v1\/custom-models\/custom\/[a-f0-9-]{36}$/.test(path)
     const disconnected = new AbortController()
@@ -334,7 +387,7 @@ export function createApp({
       if (!res.writableFinished) disconnected.abort()
     })
     res.setHeader('Cache-Control', 'no-store')
-    if (isChat) res.setHeader('X-Data-Policy', 'leaves-network; trains-on-data; retains-data')
+    if (isChat) setDataPolicyHeader(res)
 
     try {
       if ((path === '/v1' || path.startsWith('/v1/')) &&
@@ -342,7 +395,7 @@ export function createApp({
         fail(403, 'forbidden_origin', 'Use o endereço local do serviço, sem o cabeçalho Origin.')
       }
 
-      if (path !== '/health' && path !== '/v1/models' && !isChat && !custom && !remove) {
+      if (path !== '/health' && path !== '/v1/models' && !isChat && !custom && !remove && !keys) {
         fail(404, 'not_found', 'Rota não encontrada.')
       }
       const allowed = remove ? 'DELETE' : isChat || custom ? 'POST' : 'GET'
@@ -350,7 +403,7 @@ export function createApp({
         res.setHeader('Allow', allowed)
         fail(405, 'method_not_allowed', 'Método não permitido nesta rota.')
       }
-      if (custom || remove) return await customRoute(req, res, path, vault, timeoutMs, disconnected.signal, requestProvider, key, discoveries)
+      if (custom || remove || keys) return await customRoute(req, res, path, vault, timeoutMs, disconnected.signal, requestProvider, key, discoveries)
       if (path === '/health') return send(res, 200, { status: 'ok' })
       if (path === '/v1/models') {
         const data = Array.from(MODELS, ([id, model]) => ({
@@ -358,7 +411,9 @@ export function createApp({
           object: 'model',
           ...(model.images && { images: true }),
           reasoning: { supported_efforts: model.efforts, default_effort: model.defaultEffort },
-          data_policy: DATA_POLICY
+          name: model.name,
+          policy: model.policy,
+          data_policy: openRouterDataPolicy(model)
         }))
         const { entries } = await loadVault(vault, false)
         data.push(...entries.map(modelInfo))
@@ -384,8 +439,12 @@ export function createApp({
         const entry = entries.find(item => item.id === body.model)
         if (!entry) fail(400, 'model_not_allowed', 'Escolha um modelo listado em /v1/models.')
         modelId = entry.id
+        setDataPolicyHeader(res, entry.policy)
         const payload = buildPayload(body, { custom: true, images: true, efforts: [], defaultEffort: null })
         payload.model = entry.model
+        if (entry.policy === 'no_retention' && new URL(entry.url).hostname === 'openrouter.ai') {
+          payload.provider = { data_collection: 'deny' }
+        }
         if (entry.provider === 'openai' && payload.max_tokens !== undefined) {
           payload.max_completion_tokens = payload.max_tokens
           delete payload.max_tokens
@@ -398,6 +457,7 @@ export function createApp({
       const model = MODELS.get(body.model)
       if (!model) fail(400, 'model_not_allowed', 'Escolha um modelo listado em /v1/models.')
       modelId = body.model
+      setDataPolicyHeader(res, model.policy)
       const payload = buildPayload(body, model)
       await forward(res, upstream, key, payload, timeoutMs, disconnected.signal)
     } catch (error) {

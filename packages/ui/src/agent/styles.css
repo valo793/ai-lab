@@ -235,7 +235,20 @@ body:has(.window-controls) .settings-overlay { padding-top: 51px; }
 .settings-policies strong { font-weight: 600; }
 .settings-policies small { font-size: 12.5px; }
 .settings-source { display: flex; align-items: center; gap: 8px; width: fit-content; cursor: pointer; }
-.settings-source-options { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0 0 20px; }
+.settings-sources { display: grid; justify-items: start; gap: 6px; }
+.settings-sources p { margin: 0; }
+.settings-sources .settings-hint { padding-left: 21px; }
+.settings-in-use, .settings-key-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.settings-in-use { min-height: 46px; padding: 0 6px 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.settings-in-use button, .settings-key-head button { flex: none; }
+.settings-in-use p { margin: 0; cursor: inherit; }
+.settings-in-use svg, .settings-saved svg { color: var(--green); }
+.settings-saved { position: relative; display: flex; margin: -8px -6px -8px auto; padding: 8px 6px; }
+.settings-saved::after {
+  content: attr(aria-label); position: absolute; z-index: 1; top: calc(100% + 2px); right: 0; padding: 4px 8px;
+  border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); color: var(--text); font-size: 12px; white-space: nowrap; pointer-events: none; opacity: 0;
+}
+.settings-saved:hover::after { opacity: 1; }
 .settings-search { position: relative; }
 .settings-search svg { position: absolute; top: 11px; left: 10px; color: var(--muted); pointer-events: none; }
 .settings-search input { padding-left: 34px; }

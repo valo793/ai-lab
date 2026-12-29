@@ -3,7 +3,7 @@ import { act, cleanup, render, renderHook, screen, waitFor, within } from '@test
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AgentWorkspace } from './AgentWorkspace'
-import type { AgentEvent, AgentPort, ConversationStore } from './contract'
+import type { AgentEvent, AgentPort, ConversationStore, ModelInfo } from './contract'
 import { isRestored, turns, unpack, useSaved, type Open } from './saved'
 
 beforeEach(() => vi.stubGlobal('matchMedia', () => ({ matches: false })))
@@ -27,13 +27,14 @@ function fakeStore(over: Partial<ConversationStore> = {}): ConversationStore {
   }
 }
 
-function open(store: ConversationStore, open_session?: AgentPort['open_session']) {
+function open(store: ConversationStore, open_session?: AgentPort['open_session'], models = [{ id: 'Modelo', efforts: [], default_effort: null }] as ModelInfo[]) {
   let listener: (event: AgentEvent) => void
   let task = 6
   const permissions = { edit: false, execute: false, trusted_project: false }
   const port: AgentPort = {
     subscribe(callback) { listener = callback; return () => {} },
-    open_session: vi.fn(open_session ?? (async ({ root }) => ({ root, session_id: 'nova', permissions }))),
+    open_session: vi.fn(open_session ?? (async ({ root = null }) => ({ root, session_id: 'nova', permissions }))),
+    attach_root: vi.fn(async ({ session_id, root }) => ({ session_id, root, permissions })),
     start_task: vi.fn(async ({ prompt, session_id }) => {
       const identity = { session_id, task_id: String(++task) }
       const seq = (task - 6) * 10
@@ -45,7 +46,7 @@ function open(store: ConversationStore, open_session?: AgentPort['open_session']
     set_permissions: vi.fn(), resolve_approval: vi.fn(), cancel_task: vi.fn(), revert_change: vi.fn(), close_session: vi.fn(),
   }
   const selectRoot = vi.fn(async () => 'C:/loja')
-  render(<AgentWorkspace port={port} store={store} models={[{ id: 'Modelo', efforts: [], default_effort: null }]} selectRoot={selectRoot} />)
+  render(<AgentWorkspace port={port} store={store} models={models} selectRoot={selectRoot} />)
   return { port, selectRoot, emit: (event: AgentEvent) => listener(event) }
 }
 
@@ -109,7 +110,7 @@ it('repete o corpo exato de um PUT com resposta perdida antes de enviar eventos 
 it('preserva o rascunho da sessão selecionada enquanto outra fecha', async () => {
   const close = deferred<void>()
   let opened = 0
-  const { port } = open(fakeStore(), async ({ root }) => ({
+  const { port } = open(fakeStore(), async ({ root = null }) => ({
     session_id: String(++opened), root, permissions: { edit: false, execute: false, trusted_project: false },
   }))
   vi.mocked(port.close_session).mockReturnValue(close.promise)
@@ -172,7 +173,7 @@ it('guarda a conversa nova e atualiza a mesma na mensagem seguinte', async () =>
 it('abre uma conversa guardada só para leitura e continua nela depois de confirmar a pasta', async () => {
   const store = fakeStore()
   let picked = false
-  const { port, selectRoot } = open(store, async ({ root }) => {
+  const { port, selectRoot } = open(store, async ({ root = null }) => {
     if (!picked) { picked = true; throw new Error('fora do seletor') }
     return { root, session_id: 'nova', permissions: { edit: false, execute: false, trusted_project: false } }
   })
@@ -223,4 +224,88 @@ it('só apaga depois de confirmar', async () => {
   expect(store.delete).not.toHaveBeenCalled()
   await userEvent.click(list.getByRole('button', { name: 'Apagar?' }))
   expect(store.delete).toHaveBeenCalledWith(uuid)
+})
+
+
+it('envia com Enter sem escolher pasta e volta ao campo com foco em Nova sessão', async () => {
+  const { port, selectRoot } = open(fakeStore())
+  const field = screen.getByPlaceholderText('Pergunte qualquer coisa')
+  expect(field).toHaveFocus()
+  expect(port.open_session).not.toHaveBeenCalled()
+  expect(screen.queryByRole('button', { name: 'Permissões' })).not.toBeInTheDocument()
+
+  await userEvent.type(field, 'Como funciona a memória?{Enter}')
+
+  expect(port.open_session).toHaveBeenCalledExactlyOnceWith({})
+  expect(port.start_task).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Como funciona a memória?' }))
+  expect(selectRoot).not.toHaveBeenCalled()
+  expect(await screen.findByText('Feito.')).toBeInTheDocument()
+
+  await userEvent.click(screen.getByRole('button', { name: /^Nova sessão$/ }))
+  expect(screen.getByPlaceholderText('Pergunte qualquer coisa')).toHaveFocus()
+  expect(screen.getByPlaceholderText('Pergunte qualquer coisa')).toHaveValue('')
+  expect(port.open_session).toHaveBeenCalledTimes(1)
+})
+
+it('preserva texto e anexo se a primeira abertura falha', async () => {
+  const { port } = open(fakeStore(), async () => { throw new Error('falhou') })
+  const user = userEvent.setup()
+  await user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, new File(['texto'], 'notas.txt', { type: 'text/plain' }))
+  await screen.findByText('notas.txt')
+  await user.type(screen.getByRole('textbox', { name: 'Tarefa' }), 'Revisar{Enter}')
+  await waitFor(() => expect(port.open_session).toHaveBeenCalledTimes(1))
+  expect(port.start_task).not.toHaveBeenCalled()
+  expect(screen.getByRole('textbox', { name: 'Tarefa' })).toHaveValue('Revisar')
+  expect(screen.getByText('notas.txt')).toBeInTheDocument()
+})
+
+it('adiciona pasta à mesma conversa e pede outro aceite para o modelo externo', async () => {
+  const store = fakeStore({ list: vi.fn(async () => ({ itens: [], proximo: null })) })
+  const { port } = open(store, undefined, [
+    { id: 'Modelo', efforts: [], default_effort: null },
+    { id: 'externo:exemplo', name: 'Modelo externo', efforts: [], default_effort: null,
+      data_policy: { provider: 'Exemplo', trains_on_data: true, notice: 'Os dados saem da sua rede.' } },
+  ])
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Modelo' }))
+  await user.click(screen.getByRole('menuitemradio', { name: /Modelo externo/ }))
+  await user.click(screen.getByRole('button', { name: 'Entendi, usar mesmo assim' }))
+  await send('Primeira pergunta')
+  await waitFor(() => expect(store.save).toHaveBeenCalledTimes(1))
+  expect(vi.mocked(store.save).mock.calls[0][1].conteudo).toMatchObject({ raiz: '' })
+
+  await user.click(screen.getByRole('button', { name: 'Sem pasta' }))
+  expect(port.attach_root).toHaveBeenCalledExactlyOnceWith({ session_id: 'nova', root: 'C:/loja' })
+  expect(port.open_session).toHaveBeenCalledTimes(1)
+  expect(screen.getAllByRole('button', { name: 'Primeira pergunta' })).toHaveLength(1)
+  expect(screen.getByText('Feito.')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Permissões' })).toHaveTextContent('Só leitura')
+
+  await user.type(screen.getByRole('textbox', { name: 'Tarefa' }), 'Segunda pergunta{Enter}')
+  expect(port.start_task).toHaveBeenCalledTimes(1)
+  await user.click(screen.getByRole('button', { name: 'Entendi, usar mesmo assim' }))
+  await user.click(screen.getByRole('button', { name: 'Enviar tarefa' }))
+  await waitFor(() => expect(port.start_task).toHaveBeenCalledTimes(2))
+  expect(port.start_task).toHaveBeenLastCalledWith(expect.objectContaining({ session_id: 'nova', data_exposure_accepted: true }))
+  await waitFor(() => expect(vi.mocked(store.save).mock.lastCall?.[1].conteudo).toMatchObject({ raiz: 'C:/loja' }))
+  expect(new Set(vi.mocked(store.save).mock.calls.map(([id]) => id)).size).toBe(1)
+})
+
+it('continua uma conversa guardada sem pasta e grava no mesmo registro', async () => {
+  const item = { ...summary, projeto: 'Conversa' }
+  const store = fakeStore({
+    list: vi.fn(async () => ({ itens: [item], proximo: null })),
+    load: vi.fn(async () => ({ ...item, conteudo: { ...content, raiz: '' } })),
+  })
+  const { port, selectRoot } = open(store)
+  await userEvent.click(await screen.findByRole('button', { name: item.titulo }))
+  expect(screen.queryByText(/confirme a pasta/)).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Continuar' }))
+  await screen.findByPlaceholderText('Pergunte qualquer coisa')
+  expect(port.open_session).toHaveBeenCalledExactlyOnceWith({ history: expect.any(Array) })
+  expect(selectRoot).not.toHaveBeenCalled()
+  await send('Uma nova pergunta')
+  await waitFor(() => expect(store.save).toHaveBeenCalledWith(item.id, expect.objectContaining({
+    projeto: 'Conversa', conteudo: expect.objectContaining({ raiz: '' }),
+  })))
 })

@@ -8,6 +8,7 @@ export const prepareModel = (model: string) => invoke<void>('prepare_model', { m
 
 export const port: AgentPort = {
   open_session: input => invoke('open_session', { ...input }),
+  attach_root: input => invoke('attach_root', { ...input }),
   set_permissions: input => invoke('set_permissions', { ...input }),
   read_code: input => invoke('read_code', { ...input }),
   open_preview: input => invoke('open_preview', { ...input }),
@@ -34,6 +35,7 @@ export const store: ConversationStore = {
 export const customModelsEnabled = () => invoke<boolean>('custom_models_enabled')
 
 export const modelSettings: Omit<CustomModels, 'enabled'> = {
+  keys: () => invoke('list_custom_model_keys'),
   discover: input => invoke('discover_custom_models', { input: { ...input, remember: true } }),
   add: ({ key_from, ...input }) => invoke('add_custom_model', {
     input: key_from ? { ...input, key_from: key_from.replace(/^externo:/, '') } : input

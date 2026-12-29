@@ -6,7 +6,7 @@ export interface Permissions {
 
 export interface Session {
   session_id: string
-  root: string
+  root: string | null
   permissions: Permissions
 }
 
@@ -73,10 +73,13 @@ export type ModelProvider = 'openrouter' | 'openai' | 'anthropic' | 'gemini' | '
 export type ModelPolicy = 'trains' | 'retains' | 'no_retention' | 'unknown'
 type ModelDestination = { provider: ModelProvider; base_url?: string }
 
+export type SavedModelKey = ModelDestination & { ending: string | null }
+
 export interface CustomModels {
   enabled: boolean
-  discover(input: ModelDestination & { key: string }): Promise<{
-    models: { id: string; name: string }[]
+  keys(): Promise<{ keys: SavedModelKey[] }>
+  discover(input: ModelDestination & ({ key: string; key_from?: never } | { key_from: 'saved'; key?: never })): Promise<{
+    models: { id: string; name: string; policy?: ModelPolicy }[]
     manual?: boolean
     discovery_token?: string
   }>
@@ -84,6 +87,7 @@ export interface CustomModels {
     key?: string
     key_from?: string
     discovery_token?: string
+    default_key?: boolean
     model: string
     name?: string
     policy: ModelPolicy
@@ -137,7 +141,8 @@ export interface ConversationStore {
 }
 
 export interface AgentPort {
-  open_session(input: { root: string; history?: Turn[] }): Promise<Session>
+  open_session(input: { root?: string | null; history?: Turn[] }): Promise<Session>
+  attach_root(input: { session_id: string; root: string }): Promise<Session>
   set_permissions(input: Permissions & { session_id: string }): Promise<void>
   read_code?(input: { session_id: string; path: string }): Promise<string>
   open_preview?(input: { session_id: string; path: string }): Promise<{ token: string; url: string }>

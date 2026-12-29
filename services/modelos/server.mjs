@@ -33,6 +33,14 @@ const UPSTREAM_ERRORS = new Map([
   [429, [429, 'rate_limited', 'O limite gratuito do OpenRouter acabou por agora: 20 pedidos por minuto e 50 por dia, ou 1.000 por dia para contas que já compraram US$ 10 em créditos.']]
 ])
 
+// O 429 da conta cita "free-models-per-day" ou "free-models-per-min". Sem isso, quem recusou foi o provedor gratuito.
+function upstreamError(status, body) {
+  if (status === 429 && !/free-models-per/.test(body?.error?.message)) {
+    return [429, 'provider_busy', 'O servidor gratuito deste modelo está cheio agora. Tente de novo em alguns instantes ou escolha outro.']
+  }
+  return UPSTREAM_ERRORS.get(status) ?? UNAVAILABLE
+}
+
 class RequestError extends Error {
   constructor(status, code, message) {
     super(message)
@@ -123,13 +131,18 @@ async function forward(res, upstream, key, payload, timeoutMs, disconnected) {
     })
     const retry = reply.headers.get('retry-after')
     if (retry && /^[0-9]+$/.test(retry) && !retry.includes(key)) res.setHeader('Retry-After', retry)
-    if (reply.status !== 200) return sendError(res, ...(UPSTREAM_ERRORS.get(reply.status) ?? UNAVAILABLE))
+    if (reply.status !== 200) {
+      const refusal = reply.status === 429 ? await readJson(reply.body).catch(() => null) : null
+      res.upstreamStatus = reply.status
+      return sendError(res, ...upstreamError(reply.status, refusal))
+    }
 
     const body = await readJson(reply.body)
     if (Object.hasOwn(body, 'error') && !body.choices) {
       const code = body.error?.code
       const status = typeof code === 'string' && /^[0-9]{3}$/.test(code) ? Number(code) : code
-      return sendError(res, ...(UPSTREAM_ERRORS.get(status) ?? UNAVAILABLE))
+      if (Number.isInteger(status)) res.upstreamStatus = status
+      return sendError(res, ...upstreamError(status, body))
     }
     if (containsKey(body, key)) {
       return sendError(res, ...UNAVAILABLE)
@@ -471,6 +484,7 @@ export function createApp({
         log(JSON.stringify({
           model: modelId,
           status: res.headersSent ? res.statusCode : 499,
+          upstreamStatus: res.upstreamStatus,
           durationMs: Math.round(performance.now() - start)
         }))
       }

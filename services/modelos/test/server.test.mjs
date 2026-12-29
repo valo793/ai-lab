@@ -227,14 +227,16 @@ test('repassa somente os campos permitidos, com preço zero e sem fallback', asy
 test('traduz erros do OpenRouter, preserva só Retry-After numérico e protege a chave', async t => {
   const checks = [
     [401, 502, 'invalid_key'], [402, 502, 'no_credit'], [403, 502, 'upstream_refused'],
-    [404, 502, 'no_endpoint'], [429, 429, 'rate_limited'], [503, 502, 'model_unavailable'],
-    [200, 429, 'rate_limited', '429'], [200, 502, 'model_unavailable', KEY]
+    [404, 502, 'no_endpoint'], [429, 429, 'provider_busy'], [503, 502, 'model_unavailable'],
+    [200, 429, 'provider_busy', '429'], [200, 502, 'model_unavailable', KEY],
+    [429, 429, 'rate_limited', 429, 'Rate limit exceeded: free-models-per-day. '],
+    [200, 429, 'rate_limited', 429, 'Rate limit exceeded: free-models-per-min. ']
   ]
   let index = 0
   const { chat, calls, logs } = await setup(t, { respond(_req, res) {
-    const [status, , , code] = checks[index]
+    const [status, , , code, reason = ''] = checks[index]
     res.writeHead(status, { 'Retry-After': index === 4 ? '20' : KEY })
-    res.end(JSON.stringify({ error: { code, message: KEY + BASE.messages[0].content } }))
+    res.end(JSON.stringify({ error: { code, message: reason + KEY + BASE.messages[0].content } }))
   } })
   for (; index < checks.length; index++) {
     const [, status, code] = checks[index]
@@ -245,6 +247,7 @@ test('traduz erros do OpenRouter, preserva só Retry-After numérico e protege a
     assert.ok(!failure.message.includes(BASE.messages[0].content))
     assert.equal(calls.length, index + 1)
   }
+  assert.deepEqual(logs.map(line => line.upstreamStatus), [401, 402, 403, 404, 429, 503, 429, undefined, 429, 429])
   assert.ok(!JSON.stringify(logs).includes(KEY))
   assert.ok(!JSON.stringify(logs).includes(BASE.messages[0].content))
 })

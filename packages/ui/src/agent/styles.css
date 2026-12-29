@@ -422,3 +422,17 @@ body:has(.app-update):has(.window-controls) .conversation-top { padding-right: 2
   body:has(.app-update) .conversation-top { padding-right: 52px; }
   body:has(.app-update):has(.window-controls) .conversation-top { padding-right: 186px; }
 }
+
+/* Ditado */
+.dictate-panel { width: 300px; }
+.dictate-ring { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.dictate-ring circle { fill: none; stroke: var(--rose); stroke-width: 2; stroke-linecap: round; transition: stroke-dasharray 300ms; }
+.dictation-bar { display: flex; align-items: center; gap: 8px; margin-top: 4px; min-height: 34px; animation: dictation-in 180ms var(--ease); }
+.dictation-status { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.dictation-status[data-listening] { color: var(--text); }
+.dictation-status[data-listening]::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--rose); animation: dictation-on 1.6s ease-in-out infinite; }
+.dictation-wave { flex: 1; min-width: 0; height: 24px; display: flex; align-items: center; justify-content: flex-end; gap: 3px; overflow: hidden; mask-image: linear-gradient(90deg, transparent, #000 35%); }
+.dictation-wave i { flex: none; width: 3px; height: 100%; border-radius: 2px; background: var(--rose); transform: scaleY(max(.12, var(--level, 0))); transition: transform 80ms linear; }
+@keyframes dictation-in { from { opacity: 0; transform: translateY(3px); } }
+@keyframes dictation-on { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .dictation-bar, .dictation-status::before { animation: none; } }

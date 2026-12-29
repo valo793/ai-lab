@@ -4,12 +4,14 @@ import { Icon, narrowLayout, submitOnEnter, useConversationScroll, type IconName
 import { Markdown } from '../Markdown'
 import { LetterStar, Mark } from '../Star'
 import { commandLine, CommandBlock, Diff, Elapsed, fullCommand, toolLabel, ToolRow, type Request } from './Activity'
-import type { AgentEvent, AgentPort, Command, CustomModels, ConversationStore, ConversationSummary, ModelInfo, Permissions, Session, TaskStatus, RestartRisk } from './contract'
+import type { AgentEvent, AgentPort, Command, CustomModels, ConversationStore, Dictation, ConversationSummary, ModelInfo, Permissions, Session, TaskStatus, RestartRisk } from './contract'
 import { ModelSettings, type ModelSettingsPreview } from './ModelSettings'
 import { modelOption } from './models'
 import { reduceAgentEvent, verifiedCommand, type AgentState } from './reducer'
 import { AttachmentList, isImage, loadAttachment, type DraftAttachment } from './Attachments'
 import { canPreview, Delivery, type DeliveredFile, type DeliveryMode } from './Delivery'
+import { DictateButton, DictationBar, useDictation } from './Dictate'
+import { joinSpoken, type Recorder } from './record'
 import { isRestored, turns, unpack, useSaved, type WaitForSaves } from './saved'
 
 type Update = AgentEvent | { type: 'open'; id: string; events?: AgentEvent[] }
@@ -82,12 +84,15 @@ function without<T>(items: Record<string, T>, id: string) {
   return next
 }
 
-export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPermissions, initialPrompt, initialDelivery, initialAttachments, customModels, settingsOpen, onSettingsOpenChange, settingsPreview, inert, onSaveQueue, onRestartRisk }: {
+export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPermissions, initialPrompt, initialDelivery, initialAttachments, customModels, settingsOpen, onSettingsOpenChange, settingsPreview, inert, onSaveQueue, onRestartRisk, dictation: speech, recorder }: {
   port: AgentPort
   store?: ConversationStore
   inert?: boolean
   onSaveQueue?: (wait: WaitForSaves) => void
   onRestartRisk?: (risk: RestartRisk) => void
+  dictation?: Dictation
+  /** Replaces the microphone in tests and previews. */
+  recorder?: Recorder
   models: ModelInfo[]
   customModels?: CustomModels
   settingsOpen?: boolean
@@ -210,7 +215,16 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   }, [open])
   const taskRunning = sessions.some(item => tasks[item.session_id] && !states[item.session_id]?.events.some(event =>
     event.type === 'task_finished' && event.task_id === tasks[item.session_id]))
-  const unsent = ['', ...sessions.map(item => item.session_id)].some(id => drafts[id]?.trim() || draftFiles[id]?.length)
+  const dictation = useDictation({ service: speech, place: draftId, record: recorder, onProblem(message) {
+    setFailure(message)
+    if (message) composer.current?.focus()
+  }, onText(text, id) {
+    const field = composer.current, here = id === draftId && field
+    const { value, caret } = joinSpoken(drafts[id] ?? '', text, ...here ? [field.selectionStart, field.selectionEnd] as const : [])
+    setDraft(value, id)
+    if (here) requestAnimationFrame(() => { field.focus(); field.setSelectionRange(caret, caret) })
+  } })
+  const unsent = dictation.active || ['', ...sessions.map(item => item.session_id)].some(id => drafts[id]?.trim() || draftFiles[id]?.length)
   const unsaved = (!store || saved.offline) && open.some(item => item.events.length)
   const restartRisk: RestartRisk = taskRunning ? 'task' : unsent ? 'draft' : unsaved ? 'unsaved' : null
   useEffect(() => { onRestartRisk?.(restartRisk) }, [onRestartRisk, restartRisk])
@@ -629,7 +643,12 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
             <p>{session.root ? <>Conversa guardada. Para continuar, confirme a pasta <strong>{projectName(session.root)}</strong>.</> : 'Conversa guardada.'}</p>
             <p>Para usar os anexos de novo, envie os arquivos novamente.</p>
             <button type="button" className="primary" disabled={busy} onClick={() => goOn(session)}>{session.root && <Icon name="folder" />}Continuar</button>
-          </div> : <form className="composer agent-composer" data-full={fullEffort || undefined} onSubmit={event => { event.preventDefault(); submit() }}>
+          </div> : <form className="composer agent-composer" data-full={fullEffort || undefined} onSubmit={event => { event.preventDefault()
+            if (dictation.active) void dictation.finish()
+            else submit()
+          }} onKeyDown={event => {
+            if (event.key === 'Escape' && dictation.active) { event.stopPropagation(); dictation.cancel(); composer.current?.focus() }
+          }}>
             {policy && !needsConsent && <p className="away-line"><Icon name="alert" /><span>O que você enviar <strong>sai da sua rede</strong>{policy.trains_on_data && <> e <strong>treina modelos</strong> de terceiros</>}.</span></p>}
             <AttachmentList files={files} onRemove={id => updateFiles(items => items.filter(item => item.id !== id))} />
             {readingFiles > 0 && <p className="muted" role="status">Lendo anexos…</p>}
@@ -643,12 +662,13 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
               const pasted = Array.from(event.clipboardData.files)
               if (pasted.length) { event.preventDefault(); addFiles(pasted) }
             }} ref={composer} value={draft} rows={1} onChange={event => setDraft(event.target.value)}
-              onKeyDown={submitOnEnter} placeholder={session?.root ? 'O que você quer fazer?' : 'Pergunte qualquer coisa'} />
-            <div className="composer-footer">
+              onKeyDown={submitOnEnter} placeholder={dictation.active ? 'O que você disser aparece aqui para revisar' : session?.root ? 'O que você quer fazer?' : 'Pergunte qualquer coisa'} />
+            {dictation.active ? <DictationBar dictation={dictation} /> : <div className="composer-footer">
               <button className="pill pill-folder" aria-label={session?.root ? 'Trocar de pasta' : 'Sem pasta'} title={session?.root ?? 'Abrir pasta'} type="button" disabled={busy || running || readingFiles > 0} onClick={chooseFolder}>
                 <Icon name="folder" /><span>{session?.root ? projectName(session.root) : 'Sem pasta'}</span></button>
               <button className="icon-button attachment-picker" aria-label="Anexar arquivos" title="Anexar arquivos" type="button"
                 disabled={busy || running} onClick={() => filePicker.current?.click()}><Icon name="clip" /></button>
+              {speech && <DictateButton dictation={dictation} disabled={busy || running} />}
               {session?.root && <Popover label="Permissões" role={menu === 'trust' ? 'dialog' : 'menu'} title={`Permissões: ${permissionLevels[level].short}`} className={`pill pill-permissions ${level === 2 ? 'pill-alert' : ''}`}
                 open={menu === 'permissions' || menu === 'trust'} onOpenChange={open => setMenu(open ? 'permissions' : null)} disabled={!session || busy || running}
                 trigger={<><Icon name={permissionLevels[level].icon} /><span>{permissionLevels[level].short}</span><Icon name="chevron" /></>}>
@@ -674,7 +694,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
                 onClick={() => void act(() => port.cancel_task({ task_id: taskId }), 'Não foi possível parar a tarefa.')}><Icon name="stop" /></button> :
                 <button type="submit" className="primary send-button" aria-label="Enviar tarefa" title="Enviar"
                   disabled={busy || !draft.trim() || !modelInfo || needsConsent || badImages || readingFiles > 0}><Icon name="send" /></button>}
-            </div>
+            </div>}
           </form>}
         </div>
       </section>

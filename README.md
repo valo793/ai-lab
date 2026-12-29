@@ -54,6 +54,14 @@ cargo build --release --features tauri/custom-protocol
 
 O aplicativo fica em `target/release/ai-lab-desktop.exe`.
 
+## Ditar
+
+O botão de microfone transforma sua fala em texto no campo da mensagem. Você revisa e envia: nada sai sozinho.
+
+A transcrição roda no seu computador, só no processador, e entende português. O áudio passa pela memória e não é gravado em disco. No primeiro uso, o aplicativo pede para baixar 199 MB: o programa [whisper.cpp](https://github.com/ggml-org/whisper.cpp) e o modelo Whisper Small, ambos com licença MIT. Os arquivos só são usados se o SHA-256 for o esperado. Eles ficam na pasta `ditado`, em `%LOCALAPPDATA%\local.ailab.desktop`, e apagar essa pasta remove o ditado.
+
+Cada gravação vai até cinco minutos.
+
 ## Atualizar
 
 Ao abrir, e a cada quatro horas, o aplicativo consulta as versões publicadas neste repositório no GitHub. Se houver uma nova, o botão **Atualizar** aparece no topo. Nada é baixado antes do seu clique. O arquivo só é instalado se a assinatura for válida para aquela versão. Se a troca falhar, a versão atual continua no lugar.

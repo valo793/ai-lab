@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dictation;
 mod preview;
 mod simulated;
 mod update;
@@ -29,6 +30,7 @@ struct App {
     sessions: Mutex<HashMap<String, Session>>,
     previews: Mutex<preview::Previews>,
     updates: Mutex<update::Updates>,
+    dictation: dictation::Dictation,
 }
 
 #[derive(Serialize)]
@@ -469,6 +471,11 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(preview::lockdown())
+        // The microphone opens only from the app's own button. The preview of a project's page cannot ask for it.
+        .on_permission_request(|_, kind| match kind {
+            tauri::webview::PermissionKind::Microphone => tauri::webview::PermissionResponse::Allow,
+            _ => tauri::webview::PermissionResponse::Default,
+        })
         .manage(App::default())
         .register_uri_scheme_protocol("previa", preview::serve)
         .setup(|_app| {
@@ -503,6 +510,9 @@ fn main() {
             load_conversation,
             save_conversation,
             delete_conversation,
+            dictation::dictation_status,
+            dictation::prepare_dictation,
+            dictation::transcribe,
             update::check_update,
             update::download_update,
             update::apply_update

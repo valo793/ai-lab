@@ -188,3 +188,91 @@ it('oferece tela cheia só onde ela existe e mostra como sair', async () => {
   rerender(screenWith({ on: true, toggle }))
   expect(screen.getByRole('button', { name: 'Sair da tela cheia' })).toBeInTheDocument()
 })
+
+const outside = { id: 'externo:nvidia/nemotron-3-ultra-550b-a55b:free', efforts: [], default_effort: null,
+  data_policy: { provider: 'NVIDIA', trains_on_data: true, notice: 'Os dados saem da sua rede.' } }
+const mine = { id: 'Modelo', efforts: [], default_effort: null }
+function outsideWorkspace() {
+  let opened = 0
+  const port = { subscribe: () => () => {}, close_session: vi.fn(), start_task: vi.fn(async () => ({ task_id: 'task' })),
+    open_session: async ({ root }: { root: string }) => ({ root, session_id: `s${++opened}`, permissions: { edit: false, execute: false, trusted_project: false } }) } as unknown as AgentPort
+  const view = (models: typeof mine[]) => <AgentWorkspace port={port} models={models} selectRoot={async () => 'C:/exemplo'} />
+  const { rerender } = render(view([outside, mine]))
+  return { port, show: (models: typeof mine[]) => rerender(view(models)) }
+}
+
+it('modelo de fora da rede nunca é o padrão e só envia depois da confirmação, em cada sessão', async () => {
+  const { port } = outsideWorkspace()
+  const user = userEvent.setup()
+  const send = () => screen.getByRole('button', { name: 'Enviar tarefa' })
+  await user.click(screen.getByRole('button', { name: 'Escolher pasta' }))
+  expect(screen.getByRole('button', { name: 'Modelo' })).toHaveTextContent('Modelo')
+  await user.type(screen.getByLabelText('Tarefa'), 'Revisar')
+  await user.click(screen.getByRole('button', { name: 'Modelo' }))
+  expect(screen.getByText('Sai da sua rede e treina com seus dados')).toBeInTheDocument()
+  await user.click(screen.getByRole('menuitemradio', { name: 'Nemotron 3 Ultra' }))
+  expect(screen.getByText('Este modelo treina com o que você envia')).toBeInTheDocument()
+  expect(send()).toBeDisabled()
+  await user.type(screen.getByLabelText('Tarefa'), '{Enter}')
+  expect(port.start_task).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Entendi, usar mesmo assim' }))
+  expect(screen.getByText('sai da sua rede')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Trocar de pasta' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Modelo' })).not.toHaveTextContent('Nemotron'))
+  await user.click(screen.getByRole('button', { name: 'Modelo' }))
+  await user.click(screen.getByRole('menuitemradio', { name: 'Nemotron 3 Ultra' }))
+  expect(screen.getByText('Este modelo treina com o que você envia')).toBeInTheDocument()
+  expect(send()).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Entendi, usar mesmo assim' }))
+  await user.click(send())
+  expect(port.start_task).toHaveBeenCalledExactlyOnceWith({ session_id: 's2', prompt: 'Revisar', model: outside.id, effort: undefined, data_exposure_accepted: true })
+})
+
+it('voltar ao modelo da rede cancela o de fora e envia sem confirmação de dados', async () => {
+  const { port } = outsideWorkspace()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Escolher pasta' }))
+  await user.click(screen.getByRole('button', { name: 'Modelo' }))
+  await user.click(screen.getByRole('menuitemradio', { name: 'Nemotron 3 Ultra' }))
+  await user.click(screen.getByRole('button', { name: 'Voltar ao meu modelo' }))
+  await user.type(screen.getByLabelText('Tarefa'), 'Revisar')
+  await user.click(screen.getByRole('button', { name: 'Enviar tarefa' }))
+  expect(port.start_task).toHaveBeenCalledExactlyOnceWith({ session_id: 's1', prompt: 'Revisar', model: 'Modelo', effort: undefined })
+})
+
+it('não troca de modelo sozinho quando o escolhido some, nem escolhe um de fora no lugar do seu', async () => {
+  const { show } = outsideWorkspace()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Escolher pasta' }))
+  await user.type(screen.getByLabelText('Tarefa'), 'Revisar')
+  show([outside])
+  expect(screen.getByRole('button', { name: 'Modelo' })).toHaveTextContent('Escolher modelo')
+  expect(screen.getByRole('button', { name: 'Enviar tarefa' })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Modelo' }))
+  await user.click(screen.getByRole('menuitemradio', { name: 'Nemotron 3 Ultra' }))
+  await user.click(screen.getByRole('button', { name: 'Entendi, usar mesmo assim' }))
+  show([mine])
+  expect(screen.getByRole('button', { name: 'Modelo' })).toHaveTextContent('Nemotron 3 Ultra')
+  expect(screen.getByRole('alert')).toHaveTextContent('não está disponível agora')
+  expect(screen.getByRole('button', { name: 'Enviar tarefa' })).toBeDisabled()
+})
+
+it('a abertura prepara só o modelo da rede', async () => {
+  const prepare = vi.fn().mockResolvedValue(undefined)
+  const list = vi.fn().mockResolvedValue([outside, mine])
+  function Opening() {
+    const { models, entered, ...startup } = useStartup(list, prepare)
+    return entered ? <p>dentro com {models.length}</p> : <Startup {...startup} />
+  }
+  render(<Opening />)
+  await waitFor(() => expect(prepare).toHaveBeenCalledExactlyOnceWith('Modelo'))
+})
+
+it('a conversa mostra o que foi enviado para fora da rede', async () => {
+  workspace({ ...identity, seq: 1, type: 'task_started', prompt: 'Oi', model: 'nvidia/nemotron-3-ultra-550b-a55b:free', simulated: false, leaves_network: true })
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Escolher pasta' }))
+  await user.type(screen.getByLabelText('Tarefa'), 'Oi')
+  await user.click(screen.getByRole('button', { name: 'Enviar tarefa' }))
+  expect(screen.getByText('Enviado para fora da sua rede: Nemotron 3 Ultra')).toBeInTheDocument()
+})

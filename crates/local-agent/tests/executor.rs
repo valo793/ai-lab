@@ -773,6 +773,61 @@ async fn prepare_model_posts_a_short_prompt_and_accepts_any_success_body() {
 }
 
 #[tokio::test]
+async fn data_exposure_header_is_sent_only_when_accepted() {
+    for accepted in [false, true] {
+        let (url, worker) = model_server("200 OK", r#"{"choices":[{"message":{"content":"ok"}}]}"#);
+        let client = HttpClient::new(&url, None)
+            .unwrap()
+            .with_exposure_accepted(accepted);
+        assert_eq!(client.leaves_network(), accepted);
+        client.complete("teste", &[]).await.unwrap();
+        let request = String::from_utf8(worker.join().unwrap())
+            .unwrap()
+            .to_ascii_lowercase();
+        assert_eq!(request.contains("x-data-exposure: accepted"), accepted);
+    }
+}
+
+#[tokio::test]
+async fn server_on_the_internet_needs_acceptance_even_if_it_says_nothing() {
+    let client = HttpClient::new("https://exemplo.invalid/v1", None).unwrap();
+    assert_eq!(
+        client.prepare("teste").await.unwrap_err().code,
+        "data_exposure_not_accepted"
+    );
+    assert_eq!(
+        client.complete("teste", &[]).await.err().unwrap().code,
+        "data_exposure_not_accepted"
+    );
+}
+
+#[tokio::test]
+async fn outside_service_explains_its_refusal_and_other_servers_do_not() {
+    let body = r#"{"error":{"code":"data_exposure_not_accepted","message":"Pergunte antes"}}"#;
+    let (url, worker) = model_server("403 Forbidden\r\nX-Data-Policy: leaves-network", body);
+    let error = HttpClient::new(&url, None)
+        .unwrap()
+        .complete("teste", &[])
+        .await
+        .err()
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(
+        (error.code, error.message.as_str()),
+        ("data_exposure_not_accepted", "Pergunte antes")
+    );
+    let (url, worker) = model_server("403 Forbidden", body);
+    let error = HttpClient::new(&url, None)
+        .unwrap()
+        .complete("teste", &[])
+        .await
+        .err()
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(error.message, "Modelo retornou HTTP 403");
+}
+
+#[tokio::test]
 async fn cut_or_empty_model_reply_is_an_error() {
     for (body, ok) in [
         (

@@ -57,11 +57,34 @@ pub trait ModelClient: Send + Sync {
     fn simulated(&self) -> bool {
         false
     }
+    /// True when what the model receives goes to someone outside the user's network.
+    fn leaves_network(&self) -> bool {
+        false
+    }
     fn complete<'a>(
         &'a self,
         model: &'a str,
         messages: &'a [Value],
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>>;
+}
+
+/// What happens to the data sent to a model that runs outside the user's network.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DataPolicy {
+    pub provider: String,
+    pub trains_on_data: bool,
+    pub notice: String,
+}
+
+impl DataPolicy {
+    /// Assumes the worst about a service that says nothing.
+    pub fn unknown() -> Self {
+        Self {
+            provider: "Serviço externo".into(),
+            trains_on_data: true,
+            notice: "Os dados saem da sua rede e podem ser guardados e usados para treinar modelos. Não envie senhas, dados pessoais nem código confidencial.".into(),
+        }
+    }
 }
 
 /// A model and the reasoning levels it accepts, if any.
@@ -70,6 +93,7 @@ pub struct ModelInfo {
     pub id: String,
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
+    pub data_policy: Option<DataPolicy>,
 }
 
 pub struct HttpClient {
@@ -77,9 +101,16 @@ pub struct HttpClient {
     endpoint: reqwest::Url,
     api_key: Option<String>,
     effort: Option<String>,
+    exposure_accepted: bool,
 }
 
 impl HttpClient {
+    /// Tells the server that the person accepted that the data leaves the network. Servers of such models refuse without it.
+    pub fn with_exposure_accepted(mut self, accepted: bool) -> Self {
+        self.exposure_accepted = accepted;
+        self
+    }
+
     /// Sets `reasoning_effort`; without it the server uses the model's default.
     pub fn with_effort(mut self, effort: Option<String>) -> Self {
         self.effort = effort;
@@ -125,6 +156,7 @@ impl HttpClient {
             endpoint: url,
             api_key,
             effort: None,
+            exposure_accepted: false,
         })
     }
 }
@@ -133,7 +165,36 @@ fn completion_transport_error() -> Error {
     Error::new("io", "Falha na chamada ao modelo configurado")
 }
 
+/// Only the service of outside models explains its errors in words meant for the user.
+async fn refusal(mut response: reqwest::Response) -> Error {
+    let status = response.status().as_u16();
+    let mut body = Vec::new();
+    if response.headers().contains_key("x-data-policy") {
+        while let Ok(Some(chunk)) = response.chunk().await {
+            body.extend_from_slice(&chunk);
+            if body.len() > 16 * 1024 {
+                break;
+            }
+        }
+    }
+    let error = serde_json::from_slice::<Value>(&body).unwrap_or_default()["error"].take();
+    let code = if error["code"] == "data_exposure_not_accepted" {
+        "data_exposure_not_accepted"
+    } else {
+        "io"
+    };
+    match error["message"].as_str() {
+        Some(message) => Error::new(code, message.chars().take(1000).collect::<String>()),
+        None => Error::new(code, format!("Modelo retornou HTTP {status}")),
+    }
+}
+
 impl HttpClient {
+    /// Plain HTTP is only accepted on this computer, so everything else is somewhere outside.
+    fn remote(&self) -> bool {
+        self.endpoint.host_str() != Some("127.0.0.1")
+    }
+
     pub async fn prepare(&self, model: &str) -> Result<()> {
         let body = json!({
             "model": model,
@@ -150,9 +211,18 @@ impl HttpClient {
         body: &Value,
         timeout: Option<std::time::Duration>,
     ) -> Result<reqwest::Response> {
+        if self.remote() && !self.exposure_accepted {
+            return Err(Error::new(
+                "data_exposure_not_accepted",
+                format!("{} Confirme antes de enviar.", DataPolicy::unknown().notice),
+            ));
+        }
         let mut request = self.client.post(self.endpoint.clone()).json(body);
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key);
+        }
+        if self.exposure_accepted {
+            request = request.header("X-Data-Exposure", "accepted");
         }
         if let Some(timeout) = timeout {
             request = request.timeout(timeout);
@@ -162,10 +232,7 @@ impl HttpClient {
             .await
             .map_err(|_| completion_transport_error())?;
         if !response.status().is_success() {
-            return Err(Error::new(
-                "io",
-                format!("Modelo retornou HTTP {}", response.status().as_u16()),
-            ));
+            return Err(refusal(response).await);
         }
         Ok(response)
     }
@@ -183,6 +250,8 @@ impl HttpClient {
             id: String,
             #[serde(default)]
             reasoning: Option<Reasoning>,
+            #[serde(default)]
+            data_policy: Option<DataPolicy>,
         }
         #[derive(Deserialize)]
         struct List {
@@ -213,6 +282,9 @@ impl HttpClient {
                     id: item.id,
                     efforts: reasoning.supported_efforts,
                     default_effort: reasoning.default_effort,
+                    data_policy: item
+                        .data_policy
+                        .or_else(|| self.remote().then(DataPolicy::unknown)),
                 }
             })
             .collect())
@@ -220,6 +292,10 @@ impl HttpClient {
 }
 
 impl ModelClient for HttpClient {
+    fn leaves_network(&self) -> bool {
+        self.exposure_accepted
+    }
+
     fn complete<'a>(
         &'a self,
         model: &'a str,

@@ -15,7 +15,9 @@ const diff = [
   '+' + condition.replace('subtotal > MINIMO', 'subtotal >= MINIMO'),
   ' ' + discountLines[conditionIndex + 1],
 ].join('\n')
-const models = [{ id: 'Modelo de demonstração', efforts: ['none', 'low', 'medium', 'high', 'xhigh'], default_effort: 'medium' }, { id: 'exemplo/Outro-Modelo-7B-Q4_K_M.gguf', efforts: ['none', 'high'], default_effort: 'high' }]
+const models = [{ id: 'Modelo de demonstração', efforts: ['none', 'low', 'medium', 'high', 'xhigh'], default_effort: 'medium' }, { id: 'exemplo/Outro-Modelo-7B-Q4_K_M.gguf', efforts: ['none', 'high'], default_effort: 'high' },
+  { id: 'externo:exemplo/nemotron-3-ultra-550b-a55b:free', efforts: ['none', 'medium', 'high'], default_effort: 'high', data_policy: { provider: 'NVIDIA', trains_on_data: true,
+    notice: 'Os dados saem da sua rede. A NVIDIA e o OpenRouter recebem tudo o que for enviado: pedidos, trechos de arquivos e saídas de comandos. A NVIDIA guarda e usa para treinar modelos. Não envie senhas, dados pessoais nem código confidencial.' } }]
 const prompt = 'Corrija o desconto no limite mínimo e rode os testes.'
 const permissions: Permissions = { edit: true, execute: true, trusted_project: true }
 
@@ -116,10 +118,10 @@ function createMockPort(scenario: string | null): AgentPort {
     async set_permissions({ session_id, ...next }) {
       sessions.get(session_id)!.permissions = next
     },
-    async start_task({ session_id, prompt: taskPrompt, model }) {
+    async start_task({ session_id, prompt: taskPrompt, model, data_exposure_accepted }) {
       const session = sessions.get(session_id)!
       session.task = crypto.randomUUID()
-      emit(session, 'task_started', { prompt: taskPrompt, model, simulated: true })
+      emit(session, 'task_started', { prompt: taskPrompt, model, simulated: true, leaves_network: data_exposure_accepted === true })
       const direct = seed
       seed = false
       if (direct && scenario === 'erro') finish(session, 'failed', 'O modelo simulado ficou indisponível.')

@@ -20,6 +20,7 @@ struct Args {
     model: Option<String>,
     simulated: bool,
     yes: bool,
+    accept_data_exposure: bool,
 }
 
 impl Args {
@@ -35,6 +36,7 @@ impl Args {
                 "--model" => args.model = Some(input.next().ok_or_else(required)?),
                 "--simulated" => args.simulated = true,
                 "--yes" => args.yes = true,
+                "--accept-data-exposure" => args.accept_data_exposure = true,
                 _ => {
                     return Err(Error::new(
                         "invalid_arguments",
@@ -165,7 +167,8 @@ async fn demo() -> Result<()> {
                     .ok_or_else(|| Error::new("invalid_arguments", "Informe --base-url"))?,
                 std::env::var("AI_LAB_API_KEY").ok(),
             )?
-            .with_effort(std::env::var("AI_LAB_EFFORT").ok()),
+            .with_effort(std::env::var("AI_LAB_EFFORT").ok())
+            .with_exposure_accepted(args.accept_data_exposure),
         )
     };
     let (session, mut events) = Session::open_session(&root, &std::env::temp_dir())?;

@@ -83,6 +83,7 @@ button.primary:disabled { background: var(--press); color: var(--muted); box-sha
 .option-list > button:focus-visible { outline: none; background: var(--press); }
 .option-list > button:active:not(:disabled) { transform: none; }
 .option-list > button > svg { color: var(--muted); }
+.option-list > button[data-warn] > svg, .option-list > button[data-warn] small { color: var(--amber); }
 .option-text { display: grid; flex: 1; line-height: 1.4; }
 .option-text small { font-size: 12.5px; }
 .option-check { display: grid; width: 18px; color: var(--rose); }

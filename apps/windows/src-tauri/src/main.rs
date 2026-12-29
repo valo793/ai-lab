@@ -4,7 +4,7 @@ mod simulated;
 
 use local_agent::{
     conversations::{Conversations, Draft, Page, Saved},
-    model::{HttpClient, ModelClient, ModelInfo},
+    model::{DataPolicy, HttpClient, ModelClient, ModelInfo},
     session::{Decision, Permissions, Session},
     Error, Turn,
 };
@@ -61,6 +61,26 @@ fn simulated() -> bool {
 fn http_client() -> Result<HttpClient, Error> {
     let url = std::env::var("AI_LAB_BASE_URL").unwrap_or_else(|_| DEFAULT_URL.into());
     HttpClient::new(&url, std::env::var("AI_LAB_API_KEY").ok())
+}
+
+/// Marks the models that come from `AI_LAB_EXTERNAL_URL`, so nothing the servers report can hide where the data goes.
+const EXTERNAL: &str = "externo:";
+
+fn external_client() -> Option<Result<HttpClient, Error>> {
+    let url = std::env::var("AI_LAB_EXTERNAL_URL").ok()?;
+    Some(HttpClient::new(&url, None))
+}
+
+async fn external_models() -> Result<Vec<ModelInfo>, Error> {
+    let Some(client) = external_client() else {
+        return Ok(vec![]);
+    };
+    let mut models = client?.models().await?;
+    for model in &mut models {
+        model.id.insert_str(0, EXTERNAL);
+        model.data_policy.get_or_insert_with(DataPolicy::unknown);
+    }
+    Ok(models)
 }
 
 impl App {
@@ -191,12 +211,27 @@ async fn start_task(
     prompt: String,
     model: String,
     effort: Option<String>,
+    data_exposure_accepted: Option<bool>,
 ) -> Reply<Started> {
+    let accepted = data_exposure_accepted == Some(true);
+    let outside = model.strip_prefix(EXTERNAL).map(str::to_owned);
+    if outside.is_some() && !accepted {
+        return Err(Error::new(
+            "data_exposure_not_accepted",
+            "Confirme que os dados podem sair da sua rede",
+        )
+        .into());
+    }
     let client: Arc<dyn ModelClient> = if simulated() {
         Arc::new(simulated::Script)
     } else {
-        Arc::new(http_client()?.with_effort(effort))
+        let client = match outside {
+            Some(_) => external_client().ok_or_else(missing)??,
+            None => http_client()?,
+        };
+        Arc::new(client.with_effort(effort).with_exposure_accepted(accepted))
     };
+    let model = outside.unwrap_or(model);
     Ok(Started {
         task_id: state
             .session(&session_id)?
@@ -234,9 +269,16 @@ async fn list_models() -> Reply<Vec<ModelInfo>> {
             id: SIMULATED_MODEL.into(),
             efforts: vec!["low".into(), "medium".into()],
             default_effort: Some("medium".into()),
+            data_policy: None,
         }]);
     }
-    let mut models = http_client()?.models().await?;
+    let outside = tauri::async_runtime::spawn(external_models());
+    let local = http_client()?.models().await;
+    let outside = outside.await.ok().and_then(Result::ok).unwrap_or_default();
+    if outside.is_empty() {
+        local.as_ref().map_err(Clone::clone)?;
+    }
+    let mut models = local.unwrap_or_default();
     // The first model is the one selected when the app opens.
     if let Ok(preferred) = std::env::var("AI_LAB_MODEL") {
         models.sort_by_key(|model| model.id != preferred);
@@ -248,12 +290,13 @@ async fn list_models() -> Reply<Vec<ModelInfo>> {
             }
         }
     }
+    models.extend(outside);
     Ok(models)
 }
 
 #[tauri::command]
 async fn prepare_model(model: String) -> Reply<()> {
-    if simulated() {
+    if simulated() || model.starts_with(EXTERNAL) {
         return Ok(());
     }
     Ok(http_client()?.prepare(&model).await?)

@@ -59,7 +59,7 @@ export function Popover({ label, trigger, children, open, onOpenChange, side = '
   </div>
 }
 
-export type Option = { value: string; label: string; hint?: string; icon?: IconName }
+export type Option = { value: string; label: string; hint?: string; icon?: IconName; warn?: boolean }
 
 /** The list used inside every menu: arrows move, Enter chooses, the current one is ticked. */
 export function OptionList({ options, value, onChoose, disabled }: {
@@ -77,7 +77,7 @@ export function OptionList({ options, value, onChoose, disabled }: {
   }
   return <div className="option-list" ref={list} onKeyDown={move}>{options.map(option =>
     <button type="button" role="menuitemradio" key={option.value} aria-label={option.label} aria-checked={option.value === value}
-      disabled={disabled} onClick={() => onChoose(option.value)}>
+      data-warn={option.warn || undefined} disabled={disabled} onClick={() => onChoose(option.value)}>
       {option.icon && <Icon name={option.icon} />}
       <span className="option-text"><span>{option.label}</span>{option.hint && <small>{option.hint}</small>}</span>
       <span className="option-check">{option.value === value && <Icon name="check" />}</span>
@@ -89,7 +89,7 @@ export function Select({ label, options, value, onChange, disabled, icon, empty 
 }) {
   const [open, setOpen] = useState(false)
   const current = options.find(option => option.value === value)
-  return <Popover label={label} role="menu" className="pill" open={open} onOpenChange={setOpen} disabled={disabled || !options.length} value={value}
+  return <Popover label={label} role="menu" className={`pill ${current?.warn ? 'pill-alert' : ''}`} open={open} onOpenChange={setOpen} disabled={disabled || !options.length} value={value}
     trigger={<>{icon && <Icon name={icon} />}<span>{current?.label ?? empty}</span><Icon name="chevron" /></>}>
     <p className="menu-title">{label}</p>
     <OptionList options={options} value={value} onChoose={next => { onChange(next); setOpen(false) }} />

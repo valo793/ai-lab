@@ -20,6 +20,7 @@ O modelo pede ferramentas no formato `tool_calls` da OpenAI. O executor confere 
 - Cada mudança mostra o diff antes e pode ser desfeita enquanto a sessão estiver aberta.
 - **Comandos não rodam isolados.** Um comando autorizado tem o mesmo alcance da sua conta do Windows. Libere comandos só em projetos confiáveis.
 - O servidor do modelo precisa estar em `http://127.0.0.1` ou em `https`. Para um servidor da sua rede, use um túnel SSH.
+- **Modelos de fora da rede podem treinar com o que você envia.** Eles aparecem marcados, nunca são o padrão e só funcionam depois que você confirma, em cada sessão. Qualquer servidor que não esteja em `127.0.0.1` conta como de fora.
 - O serviço de conversas não tem login. Mantenha a porta dele em `127.0.0.1` e chegue até ela por túnel SSH.
 
 ## Compilar
@@ -45,6 +46,7 @@ O aplicativo lê variáveis de ambiente:
 | `AI_LAB_MODEL` | Identificador do modelo |
 | `AI_LAB_API_KEY` | Chave do servidor, se ele exigir |
 | `AI_LAB_EFFORT` | Nível de raciocínio inicial |
+| `AI_LAB_EXTERNAL_URL` | Endereço de um serviço com modelos de fora da rede. Opcional. O aplicativo avisa e pede confirmação em cada sessão |
 | `AI_LAB_CONVERSAS_URL` | Endereço do serviço de conversas, sempre em `http://127.0.0.1:porta`. Sem ela, a conversa dura até fechar o aplicativo |
 | `AI_LAB_SIMULADO=1` | Abre com um modelo simulado, para conhecer a interface |
 

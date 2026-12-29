@@ -38,7 +38,7 @@ export type Approval = {
 export type TaskStatus = 'completed' | 'cancelled' | 'failed' | 'limit_reached'
 
 export interface EventPayloads {
-  task_started: { prompt: string; model: string; simulated: boolean }
+  task_started: { prompt: string; model: string; simulated: boolean; leaves_network?: boolean }
   assistant_text: { text: string }
   tool_requested: { call_id: string; tool: string; summary: string }
   tool_finished: { call_id: string; ok: boolean; error_code?: string; duration_ms: number }
@@ -59,11 +59,19 @@ export type AgentEvent = {
   } & EventPayloads[Type]
 }[keyof EventPayloads]
 
+/** Present when the model runs outside the user's network. */
+export interface DataPolicy {
+  provider: string
+  trains_on_data: boolean
+  notice: string
+}
+
 /** A model and the reasoning levels it accepts, if any. */
 export interface ModelInfo {
   id: string
   efforts: string[]
   default_effort: string | null
+  data_policy?: DataPolicy | null
 }
 
 /** An earlier request and how it ended. */
@@ -92,7 +100,7 @@ export interface ConversationStore {
 export interface AgentPort {
   open_session(input: { root: string; history?: Turn[] }): Promise<Session>
   set_permissions(input: Permissions & { session_id: string }): Promise<void>
-  start_task(input: { session_id: string; prompt: string; model: string; effort?: string }): Promise<{ task_id: string }>
+  start_task(input: { session_id: string; prompt: string; model: string; effort?: string; data_exposure_accepted?: true }): Promise<{ task_id: string }>
   resolve_approval(input: { approval_id: string; decision: 'approve' | 'deny' }): Promise<void>
   cancel_task(input: { task_id: string }): Promise<void>
   revert_change(input: { change_id: string }): Promise<void>

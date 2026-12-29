@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { LevelBars, LevelSlider, Notice, OptionList, Popover, Select, Sidebar, type Option } from '../controls'
 import { Icon, narrowLayout, submitOnEnter, useConversationScroll, type IconName } from '../conversation'
 import { Markdown } from '../Markdown'
@@ -79,6 +79,8 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const [sidebar, setSidebar] = useState(() => !window.matchMedia(narrowLayout).matches)
   const [query, setQuery] = useState('')
   const [model, setModel] = useState('')
+  const [chosenPolicy, setChosenPolicy] = useState(false)
+  const [consents, setConsents] = useState<ReadonlySet<string>>(new Set())
   const [efforts, setEfforts] = useState(savedEfforts)
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -94,8 +96,14 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const running = Boolean(taskId && !finished)
   const level = session?.permissions.execute ? 2 : session?.permissions.edit ? 1 : 0
   const latestTool = events.filter(event => event.type === 'tool_requested').findLast(event => event.task_id === taskId)
-  const modelInfo = models.find(item => item.id === model) ?? models[0]
-  const currentModel = modelInfo?.id ?? ''
+  // Only the user picks a model that sends data outside: neither the default nor a replacement ever is one.
+  const local = models.find(item => !item.data_policy)
+  const awayModel = models.some(item => item.id === model) || !chosenPolicy ? '' : model
+  const modelInfo = models.find(item => item.id === model) ?? (awayModel ? undefined : local)
+  const currentModel = modelInfo?.id ?? awayModel
+  const policy = modelInfo?.data_policy
+  const consentKey = `${selected} ${currentModel}`
+  const needsConsent = Boolean(policy && !consents.has(consentKey))
   const effort = modelInfo && (modelInfo.efforts.includes(efforts[currentModel]) ? efforts[currentModel] : modelInfo.default_effort ?? undefined)
   const effortLevels = (modelInfo?.efforts ?? []).map(value => ({ value, ...effortText[value] ?? { label: value, hint: '' } }))
   const effortAt = effortLevels.findIndex(item => item.value === effort)
@@ -152,6 +160,11 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
     try { await operation() } catch { setFailure(error) } finally { setBusy(false) }
   }
 
+  function chooseModel(id: string) {
+    setModel(id)
+    setChosenPolicy(Boolean(models.find(item => item.id === id)?.data_policy))
+  }
+
   function chooseEffort(value: string) {
     const next = { ...efforts, [currentModel]: value }
     setEfforts(next)
@@ -164,6 +177,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       if (!root) return
       const opened = await port.open_session({ root })
       dispatch({ type: 'open', id: opened.session_id })
+      if (session) chooseModel('')
       setSessions(items => [opened, ...items])
       setSelected(opened.session_id)
       scroll.jump()
@@ -196,6 +210,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       })
       if (!opened) return
       const id = opened.session_id
+      chooseModel('')
       saved.move(entry.session_id, id)
       dispatch({ type: 'open', id, events: events.map(event => ({ ...event, session_id: id })) })
       dispatch({ type: 'close', id: entry.session_id })
@@ -216,10 +231,10 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   }
 
   function submit() {
-    if (!session || session.saved || busy || running || !draft.trim() || !currentModel) return
+    if (!session || session.saved || busy || running || !draft.trim() || !modelInfo || needsConsent) return
     scroll.jump()
     void act(async () => {
-      const { task_id } = await port.start_task({ session_id: session.session_id, prompt: draft.trim(), model: currentModel, effort })
+      const { task_id } = await port.start_task({ session_id: session.session_id, prompt: draft.trim(), model: currentModel, effort, ...policy && { data_exposure_accepted: true } })
       setStarts(items => ({ ...items, [task_id]: Date.now() }))
       setTasks(items => ({ ...items, [session.session_id]: task_id }))
       setDraft('')
@@ -234,7 +249,8 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
     const related = events.filter(item => item.task_id === event.task_id)
     const active = running && event.task_id === taskId
     switch (event.type) {
-      case 'task_started': return <p className="prompt" key={event.seq}>{event.prompt}</p>
+      case 'task_started': return <Fragment key={event.seq}><p className="prompt">{event.prompt}</p>
+        {event.leaves_network && <p className="prompt-away"><Icon name="alert" />Enviado para fora da sua rede: {modelOption(event.model).label}</p>}</Fragment>
       case 'assistant_text': return <div className="answer" key={event.seq}><Markdown>{event.text}</Markdown></div>
       case 'tool_requested': {
         if (related.some(item => item.type === 'approval_requested' && item.call_id === event.call_id)) return null
@@ -325,7 +341,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
     </header>
     <div className="conversation-layout">
       <Sidebar id="agent-sessions" label="Sessões" open={sidebar} onClose={() => setSidebar(false)} newLabel="Nova sessão"
-        onNew={() => { setSelected(null); setDraft(''); setMenu(null); if (narrow()) setSidebar(false) }}
+        onNew={() => { setSelected(null); chooseModel(''); setDraft(''); setMenu(null); if (narrow()) setSidebar(false) }}
         searchLabel="Buscar sessões" query={query} onQuery={setQuery} listLabel="Abertas agora" empty="Suas sessões aparecem aqui."
         more={store && <>
           <p className="sidebar-label">No seu servidor</p>
@@ -340,7 +356,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
           </li>)}</ul>
           {saved.more && !query && <button type="button" className="button-quiet saved-more" onClick={() => void saved.showMore()}>Mostrar mais</button>}
         </>}
-        footer={<><span className="dot" data-state={models.length ? 'ok' : 'idle'} />{models.length ? 'Modelo conectado' : 'Procurando o modelo…'}</>}>
+        footer={<><span className="dot" data-state={local ? 'ok' : 'idle'} />{local ? 'Modelo conectado' : 'Procurando o modelo…'}</>}>
         {shown.map(item => <li key={item.session_id}><button className="session" aria-label={title(item)} aria-current={item === session ? 'true' : undefined} onClick={() => {
           setSelected(item.session_id); setMenu(null); setDraft(''); scroll.jump()
           if (narrow()) setSidebar(false)
@@ -383,11 +399,23 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
               }, 'Não foi possível registrar a decisão.')}>{decision === 'approve' ? 'Permitir' : 'Recusar'}</button>)}</div>
           </section>)}</div>}
           {failure && <Notice onClose={() => setFailure('')}>{failure}</Notice>}
+          {awayModel && <Notice>O {modelOption(awayModel).label} não está disponível agora. Escolha outro modelo ou espere.</Notice>}
+          {session && !session.saved && policy && needsConsent && !running && <section className="approval-card approval-wide" aria-label="Aviso de privacidade">
+            <span className="approval-icon"><Icon name="alert" /></span>
+            <div className="approval-body">
+              <strong>{policy.trains_on_data ? 'Este modelo treina com o que você envia' : 'Este modelo fica fora da sua rede'}</strong>
+              <p>{policy.notice}</p>
+              <p>Vale para esta sessão inteira, inclusive o que já foi conversado nela. Depois de enviado, não dá para desfazer.</p>
+            </div>
+            <div className="actions"><button type="button" className="button-outline" onClick={() => { setConsents(items => new Set(items).add(consentKey)); composer.current?.focus() }}>Entendi, usar mesmo assim</button>
+              <button type="button" className="primary" onClick={() => chooseModel('')}>Voltar ao meu modelo</button></div>
+          </section>}
           {saved.problem && <Notice>{saved.problem}</Notice>}
           {session?.saved ? <div className="resume">
             <p>Conversa guardada. Para continuar, confirme a pasta <strong>{projectName(session.root)}</strong>.</p>
             <button type="button" className="primary" disabled={busy} onClick={() => goOn(session)}><Icon name="folder" />Continuar</button>
           </div> : <form className="composer" data-full={fullEffort || undefined} onSubmit={event => { event.preventDefault(); submit() }}>
+            {policy && !needsConsent && <p className="away-line"><Icon name="alert" /><span>O que você enviar <strong>sai da sua rede</strong>{policy.trains_on_data && <> e <strong>treina modelos</strong> de terceiros</>}.</span></p>}
             <textarea aria-label="Tarefa" ref={composer} value={draft} rows={1} onChange={event => setDraft(event.target.value)}
               onKeyDown={submitOnEnter} placeholder={session ? 'O que você quer fazer?' : 'Escolha uma pasta para começar'} />
             <div className="composer-footer">
@@ -406,8 +434,8 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
                     onChoose={value => value === String(level) ? setMenu(null) : value === '2' ? setMenu('trust') : setLevel(Number(value))} /></>}
               </Popover>
               <span className="composer-space" />
-              <Select label="Modelo" icon="model" options={models.map(item => modelOption(item.id))} value={currentModel} onChange={setModel}
-                disabled={busy || running} empty="Sem modelo" />
+              <Select label="Modelo" icon="model" options={models.map(item => modelOption(item.id, item.data_policy))} value={currentModel} onChange={chooseModel}
+                disabled={busy || running} empty={awayModel ? modelOption(awayModel).label : models.length ? 'Escolher modelo' : 'Sem modelo'} />
               {effortLevels.length > 1 && effortAt >= 0 && <Popover label="Raciocínio" align="end" className="pill pill-effort" panelClass="effort-panel" value={effort}
                 open={menu === 'effort'} onOpenChange={open => setMenu(open ? 'effort' : null)} disabled={busy || running}
                 trigger={<><LevelBars at={effortAt} of={effortLevels.length} /><span data-full={fullEffort || undefined}>{effortLevels[effortAt].label}</span></>}>
@@ -416,7 +444,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
               {running && taskId ? <button type="button" className="send-button" aria-label="Parar tarefa" title="Parar" disabled={busy}
                 onClick={() => void act(() => port.cancel_task({ task_id: taskId }), 'Não foi possível parar a tarefa.')}><Icon name="stop" /></button> :
                 <button type="submit" className="primary send-button" aria-label="Enviar tarefa" title="Enviar"
-                  disabled={!session || busy || !draft.trim() || !currentModel}><Icon name="send" /></button>}
+                  disabled={!session || busy || !draft.trim() || !modelInfo || needsConsent}><Icon name="send" /></button>}
             </div>
           </form>}
         </div>

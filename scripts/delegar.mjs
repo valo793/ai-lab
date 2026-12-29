@@ -13,6 +13,7 @@ const { values: opt } = parseArgs({ options: {
   incluir: { type: 'string', multiple: true, default: [] },
   'base-url': { type: 'string' }, modelo: { type: 'string' }, raciocinio: { type: 'string', default: 'medium' },
   minutos: { type: 'string', default: '20' }, 'so-ler': { type: 'boolean', default: false },
+  'aceito-que-os-dados-saem': { type: 'boolean', default: false },
 } })
 
 function stop(message) {
@@ -26,6 +27,21 @@ if (opt['so-ler'] && (opt.mudar.length || opt.teste.length)) stop('--so-ler não
 if (!opt['so-ler'] && !opt.mudar.length) stop('Informe --mudar com o arquivo ou a pasta que o agente pode alterar (ou --mudar . para todos)')
 const minutes = Number(opt.minutos)
 if (!(minutes > 0 && minutes <= 120)) stop('--minutos deve ficar entre 1 e 120')
+
+// Antes de copiar qualquer coisa: modelo de fora da rede só com autorização explícita. O serviço também recusa.
+const accepted = opt['aceito-que-os-dados-saem']
+const api = opt['base-url'].replace(/\/+$/, '').replace(/(\/v1)?$/, '/v1')
+const catalog = await fetch(`${api}/models`, { signal: AbortSignal.timeout(5000), redirect: 'error' }).then(reply => reply.json()).catch(() => null)
+const listed = Array.isArray(catalog?.data) ? catalog.data.find(item => item?.id === opt.modelo) : undefined
+const policy = listed?.data_policy
+if (!listed && !accepted) {
+  console.error(`PARE: o servidor não confirmou o modelo ${opt.modelo}, então não dá para saber para onde os dados vão.`)
+  process.exit(3)
+}
+if (policy && !accepted) {
+  console.error(`PARE: ${opt.modelo} fica fora da rede do usuário. ${policy.notice}\nPergunte à pessoa se os dados DESTE projeto podem sair. Só com um sim dela, repita com --aceito-que-os-dados-saem.`)
+  process.exit(3)
+}
 
 const project = realpathSync(opt.projeto)
 const output = resolve(opt.saida)
@@ -113,7 +129,7 @@ function allowed({ kind, change, command }) {
 }
 
 const started = Date.now()
-const agent = spawn(resolve(opt.executor), ['--root', copy, '--task', prompt, '--base-url', opt['base-url'], '--model', opt.modelo],
+const agent = spawn(resolve(opt.executor), ['--root', copy, '--task', prompt, '--base-url', opt['base-url'], '--model', opt.modelo, ...accepted ? ['--accept-data-exposure'] : []],
   { env: { ...process.env, AI_LAB_EFFORT: opt.raciocinio }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
 agent.stdin.on('error', () => {})
 const say = yes => agent.stdin.write(yes ? 's\n' : 'n\n')
@@ -170,6 +186,8 @@ const changed = inCopy(['diff', '--cached', '--name-only', '--no-renames', '-z',
 const patchFile = join(output, 'mudancas.patch')
 writeFileSync(patchFile, patch)
 const report = {
+  dados_sairam_da_rede: accepted && Boolean(policy || !listed),
+  ...(policy ? { aviso_de_dados: policy.notice } : {}),
   situacao: timedOut ? 'prazo_excedido' : end.status,
   mensagem: timedOut ? `Passou de ${minutes} min` : end.message,
   resposta: texts.at(-1) ?? '',

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ModelInfo } from './contract'
 
+const firstLocal = (models: ModelInfo[]) => models.find(model => !model.data_policy)?.id
+
 export type Stage = 'connecting' | 'preparing' | 'ready' | 'failed'
 
-/** Looks for the server until it answers, then loads the first model once. Later it only keeps the list of models fresh. */
+/** Looks for the server until it answers, then loads the first model once. Models outside the network are never contacted here. Later it only keeps the list of models fresh. */
 export function useStartup(listModels: () => Promise<ModelInfo[]>, prepareModel: (model: string) => Promise<void>) {
   const [models, setModels] = useState<ModelInfo[]>([])
   const [stage, setStage] = useState<Stage>('connecting')
@@ -27,7 +29,7 @@ export function useStartup(listModels: () => Promise<ModelInfo[]>, prepareModel:
       const found = document.hidden && asked.current ? undefined : await listModels().catch(() => [])
       if (!active) return
       if (found) setModels(found)
-      if (found?.length && !asked.current) prepare(found[0].id)
+      if (firstLocal(found ?? []) && !asked.current) prepare(firstLocal(found!)!)
       timer = setTimeout(refresh, asked.current ? 10_000 : 1000)
     }
     void refresh()
@@ -35,10 +37,11 @@ export function useStartup(listModels: () => Promise<ModelInfo[]>, prepareModel:
   }, [listModels, prepare])
 
   return {
-    models, entered, stage, message, model: models[0]?.id,
+    models, entered, stage, message, model: firstLocal(models),
     onEnter: useCallback(() => setEntered(true), []),
     onRetry: () => {
-      if (models.length) return prepare(models[0].id)
+      const model = firstLocal(models)
+      if (model) return prepare(model)
       asked.current = false
       setStage('connecting')
     },

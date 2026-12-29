@@ -394,3 +394,31 @@ body:has(.window-controls) .conversation-top { padding-right: 146px; }
 .attachment-thumbnail { flex: none; border-radius: 6px; object-fit: cover; }
 .attachment-list li[data-rejected] { border-color: var(--red); }
 .attachment-list li[data-rejected] > svg, .attachment-list li[data-rejected] small { color: var(--red); }
+
+/* Versão nova: fica na barra do topo, ao lado dos botões da janela, até na tela de abertura. */
+.app-update { position: fixed; z-index: 50; top: 10px; right: 12px; }
+body:has(.window-controls) .app-update { right: 146px; }
+.update-trigger { display: flex; align-items: center; gap: 6px; min-height: 31px; height: 31px; padding: 0 11px 0 8px; border: 1px solid #f4579c66; border-radius: 16px; background: var(--rose-soft); color: var(--text); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.update-trigger:hover, .update-trigger[aria-expanded="true"] { background: #f4579c40; }
+.update-trigger svg { width: 14px; height: 14px; color: var(--rose); }
+body:has(.app-update) .conversation-top { padding-right: 140px; }
+body:has(.app-update):has(.window-controls) .conversation-top { padding-right: 274px; }
+.update-panel { width: 320px; padding: 16px; }
+.update-panel h2 { margin: 0; font-size: 14.5px; font-weight: 600; }
+.update-panel p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+.update-panel ul { display: grid; gap: 5px; margin: 12px 0 0; padding: 0 0 0 16px; font-size: 13px; line-height: 1.45; }
+.update-panel li::marker { color: var(--rose); }
+.update-panel progress { display: block; width: 100%; height: 4px; margin-top: 14px; border: 0; border-radius: 2px; overflow: hidden; appearance: none; background: #ffffff14; }
+.update-panel progress::-webkit-progress-bar { background: #ffffff14; }
+.update-panel progress::-webkit-progress-value { background: var(--rose); }
+.update-panel .update-hint { margin-top: 12px; }
+.update-panel .update-risk { display: flex; gap: 7px; margin-top: 8px; color: var(--amber); }
+.update-risk svg { flex: none; width: 15px; height: 15px; margin-top: 2px; }
+.update-panel .update-problem { margin-top: 8px; color: var(--red); }
+.update-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+@media (max-width: 720px) {
+  .update-trigger { width: 32px; padding: 0; justify-content: center; }
+  .update-trigger span { display: none; }
+  body:has(.app-update) .conversation-top { padding-right: 52px; }
+  body:has(.app-update):has(.window-controls) .conversation-top { padding-right: 186px; }
+}

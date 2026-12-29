@@ -2,6 +2,7 @@
 
 mod preview;
 mod simulated;
+mod update;
 
 use local_agent::{
     conversations::{Conversations, Draft, Page, Saved},
@@ -27,6 +28,7 @@ struct App {
     picked: Mutex<HashSet<String>>,
     sessions: Mutex<HashMap<String, Session>>,
     previews: Mutex<preview::Previews>,
+    updates: Mutex<update::Updates>,
 }
 
 #[derive(Serialize)]
@@ -465,6 +467,7 @@ fn style_title_bar(window: &tauri::WebviewWindow) {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(preview::lockdown())
         .manage(App::default())
         .register_uri_scheme_protocol("previa", preview::serve)
@@ -499,7 +502,10 @@ fn main() {
             list_conversations,
             load_conversation,
             save_conversation,
-            delete_conversation
+            delete_conversation,
+            update::check_update,
+            update::download_update,
+            update::apply_update
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {

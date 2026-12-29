@@ -1,3 +1,12 @@
+/** Waits for the conversations being saved, but never more than three seconds. */
+export function afterSaving(waitForSaves: () => Promise<void> | undefined) {
+  const pending = waitForSaves()
+  if (!pending) return
+  let timer: ReturnType<typeof setTimeout>
+  const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, 3000) })
+  return Promise.race([pending.catch(() => {}), deadline]).finally(() => clearTimeout(timer))
+}
+
 export function closeAfterSaving(waitForSaves: () => Promise<void> | undefined) {
   let closing = false
   return (event: { preventDefault(): void }) => {
@@ -6,12 +15,7 @@ export function closeAfterSaving(waitForSaves: () => Promise<void> | undefined) 
       return
     }
     closing = true
-    const pending = waitForSaves()
-    if (!pending) return
-
-    let timer: ReturnType<typeof setTimeout>
-    const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, 3000) })
-    return Promise.race([pending.catch(() => {}), deadline]).finally(() => clearTimeout(timer))
+    return afterSaving(waitForSaves)
   }
 }
 

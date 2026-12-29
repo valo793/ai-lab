@@ -1,12 +1,16 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { AgentWorkspace, Startup, useStartup, type WaitForSaves } from '@ai-lab/ui/agent'
-import { conversationsEnabled, customModelsEnabled, listModels, modelSettings, port, prepareModel, selectRoot, store } from './port'
-import { closeAfterSaving, fullscreenToggle } from './window-actions'
+import { AgentWorkspace, AppUpdate, Startup, useStartup, type AppUpdater, type RestartRisk, type WaitForSaves } from '@ai-lab/ui/agent'
+import { conversationsEnabled, customModelsEnabled, listModels, modelSettings, port, prepareModel, selectRoot, store, updater } from './port'
+import { afterSaving, closeAfterSaving, fullscreenToggle } from './window-actions'
 
 const [saves, customEnabled] = await Promise.all([conversationsEnabled(), customModelsEnabled()])
 let waitForSaves: WaitForSaves = () => undefined
+const appUpdater: AppUpdater = { ...updater, async restart() {
+  await afterSaving(() => waitForSaves())
+  await updater.restart()
+} }
 const setSaveQueue = (wait: WaitForSaves) => { waitForSaves = wait }
 // Tauri destroys the window once this handler returns without preventDefault().
 await getCurrentWindow().onCloseRequested(closeAfterSaving(() => waitForSaves())).catch(error => {
@@ -56,16 +60,18 @@ function WindowControls({ fullscreen }: { fullscreen: ReturnType<typeof useFulls
 function App() {
   const fullscreen = useFullscreen()
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [risk, setRisk] = useState<RestartRisk>(null)
   const { models, entered, refreshModels, ...startup } = useStartup(listModels, prepareModel)
   return <>
     <AgentWorkspace port={port} store={saves ? store : undefined} models={models} selectRoot={selectRoot}
-      inert={!entered} onSaveQueue={setSaveQueue}
+      inert={!entered} onSaveQueue={setSaveQueue} onRestartRisk={setRisk}
       settingsOpen={settingsOpen} onSettingsOpenChange={setSettingsOpen}
       customModels={{ ...modelSettings, enabled: customEnabled,
         async add(input) { await modelSettings.add(input); await refreshModels() },
         async remove(id) { await modelSettings.remove(id); await refreshModels() }
       }} />
     {!entered && <Startup {...startup} />}
+    <AppUpdate updater={appUpdater} risk={risk} />
     <WindowControls fullscreen={fullscreen} />
   </>
 }

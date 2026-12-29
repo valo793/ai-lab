@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AgentWorkspace, type AgentEvent, type AgentPort, type ConversationStore, type CustomModels, type ModelInfo, type ModelProvider, type ModelSettingsPreview, type EventPayloads, type Permissions } from '@ai-lab/ui/agent'
+import { AgentWorkspace, AppUpdate, type AppUpdater, type AgentEvent, type AgentPort, type ConversationStore, type CustomModels, type ModelInfo, type ModelProvider, type ModelSettingsPreview, type EventPayloads, type Permissions } from '@ai-lab/ui/agent'
 
 import discountSource from '../../../fixtures/projeto-demo/src/desconto.js?raw'
 
@@ -320,6 +320,26 @@ function useDemoModels(scenario: string | null) {
     }
   }
   return { custom, settings }
+}
+
+const updateScenarios: Record<string, 'found' | 'slow' | 'failed'> = {
+  atualizacao: 'found', 'atualizacao-baixando': 'slow', 'atualizacao-falhou': 'failed', 'atualizacao-rascunho': 'found'
+}
+
+export function DemoUpdate({ scenario }: { scenario: string | null }) {
+  const kind = scenario ? updateScenarios[scenario] : undefined
+  const [updater] = useState<AppUpdater>(() => ({
+    async check() {
+      return { version: '0.1.12', current: '0.1.11', notes: ['Conversa sem precisar escolher uma pasta', 'Chave guardada usada direto ao adicionar um modelo'] }
+    },
+    async download(onProgress) {
+      onProgress(kind === 'slow' ? 42 : 100)
+      if (kind === 'slow') await new Promise(() => {})
+      if (kind === 'failed') throw { message: 'O download parou. Confira a internet e tente de novo.' }
+    },
+    restart: () => new Promise(() => {})
+  }))
+  return kind ? <AppUpdate updater={updater} risk={scenario === 'atualizacao-rascunho' ? 'draft' : null} /> : null
 }
 
 export function AgentPreview({ scenario }: { scenario: string | null }) {

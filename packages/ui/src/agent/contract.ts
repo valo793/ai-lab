@@ -154,3 +154,15 @@ export interface AgentPort {
   close_session(input: { session_id: string }): Promise<void>
   subscribe(listener: (event: AgentEvent) => void): () => void
 }
+
+export type AvailableUpdate = { version: string; current: string; notes: string[] }
+
+/** What the user would lose if the app closed right now. */
+export type RestartRisk = 'task' | 'draft' | 'unsaved' | null
+
+export type AppUpdater = {
+  check(): Promise<AvailableUpdate | null>
+  download(onProgress: (percent: number) => void): Promise<void>
+  /** Closes this version and opens the downloaded one. */
+  restart(): Promise<void>
+}

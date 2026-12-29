@@ -4,7 +4,7 @@ import { Icon, narrowLayout, submitOnEnter, useConversationScroll, type IconName
 import { Markdown } from '../Markdown'
 import { LetterStar, Mark } from '../Star'
 import { commandLine, CommandBlock, Diff, Elapsed, fullCommand, toolLabel, ToolRow, type Request } from './Activity'
-import type { AgentEvent, AgentPort, Command, CustomModels, ConversationStore, ConversationSummary, ModelInfo, Permissions, Session, TaskStatus } from './contract'
+import type { AgentEvent, AgentPort, Command, CustomModels, ConversationStore, ConversationSummary, ModelInfo, Permissions, Session, TaskStatus, RestartRisk } from './contract'
 import { ModelSettings, type ModelSettingsPreview } from './ModelSettings'
 import { modelOption } from './models'
 import { reduceAgentEvent, verifiedCommand, type AgentState } from './reducer'
@@ -82,11 +82,12 @@ function without<T>(items: Record<string, T>, id: string) {
   return next
 }
 
-export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPermissions, initialPrompt, initialDelivery, initialAttachments, customModels, settingsOpen, onSettingsOpenChange, settingsPreview, inert, onSaveQueue }: {
+export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPermissions, initialPrompt, initialDelivery, initialAttachments, customModels, settingsOpen, onSettingsOpenChange, settingsPreview, inert, onSaveQueue, onRestartRisk }: {
   port: AgentPort
   store?: ConversationStore
   inert?: boolean
   onSaveQueue?: (wait: WaitForSaves) => void
+  onRestartRisk?: (risk: RestartRisk) => void
   models: ModelInfo[]
   customModels?: CustomModels
   settingsOpen?: boolean
@@ -207,6 +208,12 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       if (item.closed) dispatch({ type: 'close', id: item.session_id })
     }
   }, [open])
+  const taskRunning = sessions.some(item => tasks[item.session_id] && !states[item.session_id]?.events.some(event =>
+    event.type === 'task_finished' && event.task_id === tasks[item.session_id]))
+  const unsent = ['', ...sessions.map(item => item.session_id)].some(id => drafts[id]?.trim() || draftFiles[id]?.length)
+  const unsaved = (!store || saved.offline) && open.some(item => item.events.length)
+  const restartRisk: RestartRisk = taskRunning ? 'task' : unsent ? 'draft' : unsaved ? 'unsaved' : null
+  useEffect(() => { onRestartRisk?.(restartRisk) }, [onRestartRisk, restartRisk])
   const [removing, setRemoving] = useState('')
 
   useEffect(() => port.subscribe(dispatch), [port])

@@ -23,7 +23,7 @@ vi.mock('react-dom/client', async importOriginal => {
 })
 vi.mock('../src/port', () => ({
   conversationsEnabled: async () => true, customModelsEnabled: async () => false,
-  listModels: vi.fn(), modelSettings: {}, port: {}, prepareModel: vi.fn(), selectRoot: vi.fn(), store: {},
+  listModels: vi.fn(), modelSettings: {}, port: {}, prepareModel: vi.fn(), selectRoot: vi.fn(), store: {}, updater: {},
 }))
 vi.mock('@ai-lab/ui/agent', async () => {
   const { useLayoutEffect } = await import('react')
@@ -32,6 +32,7 @@ vi.mock('@ai-lab/ui/agent', async () => {
       useLayoutEffect(() => { onSaveQueue?.(native.waitForSaves) }, [onSaveQueue])
       return <main inert={inert}><button>Nova sessão</button></main>
     },
+    AppUpdate: () => null,
     Startup: ({ onEnter }: { onEnter: () => void }) => <button onClick={onEnter}>Entrar</button>,
     useStartup: () => {
       const [entered, setEntered] = useState(false)

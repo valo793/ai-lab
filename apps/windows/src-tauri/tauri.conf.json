@@ -8,5 +8,12 @@
     "windows": [{ "title": "AI Lab", "width": 1180, "height": 780, "minWidth": 390, "minHeight": 560, "backgroundColor": "#0C0D11", "theme": "Dark", "decorations": false, "dragDropEnabled": false }],
     "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; frame-src http://previa.localhost" }
   },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/valo793/ai-lab/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM5QzMxRUY4NzI2OTg3N0IKUldSN2gybHkrQjdET2JyNkd0WnBNbDBUbkd3L1ZLeTV4bWJKeDQ2aDM3S3ZwUldZc0FuRnN4MHIK",
+      "requireSignedVersion": true
+    }
+  },
   "bundle": { "active": true, "targets": ["nsis"], "icon": ["icons/icon.ico"], "windows": { "nsis": { "installMode": "currentUser" } } }
 }

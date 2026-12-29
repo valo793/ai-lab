@@ -54,6 +54,18 @@ cargo build --release --features tauri/custom-protocol
 
 O aplicativo fica em `target/release/ai-lab-desktop.exe`.
 
+## Atualizar
+
+Ao abrir, e a cada quatro horas, o aplicativo consulta as versões publicadas neste repositório no GitHub. Se houver uma nova, o botão **Atualizar** aparece no topo. Nada é baixado antes do seu clique. O arquivo só é instalado se a assinatura for válida para aquela versão. Se a troca falhar, a versão atual continua no lugar.
+
+O fluxo `app-windows.yml` monta e publica o aplicativo a cada mudança na `main`. Para usar no seu próprio repositório:
+
+1. Crie as chaves com `npx tauri signer generate`.
+2. Guarde a parte privada no segredo `TAURI_SIGNING_PRIVATE_KEY` do GitHub.
+3. Ponha a parte pública em `pubkey` e o endereço do seu repositório em `endpoints`, no `tauri.conf.json`.
+
+Sem `pubkey`, o aplicativo não procura atualizações.
+
 ## Configurar
 
 O aplicativo lê variáveis de ambiente:

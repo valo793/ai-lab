@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { AgentEvent, AgentPort, ConversationStore, CustomModels, ModelInfo } from '@ai-lab/ui/agent'
+import type { AgentEvent, AgentPort, AppUpdater, ConversationStore, CustomModels, ModelInfo } from '@ai-lab/ui/agent'
 
 export const selectRoot = (start?: string) => invoke<string | null>('select_root', { start })
 export const listModels = () => invoke<ModelInfo[]>('list_models')
@@ -41,4 +41,13 @@ export const modelSettings: Omit<CustomModels, 'enabled'> = {
     input: key_from ? { ...input, key_from: key_from.replace(/^externo:/, '') } : input
   }),
   remove: id => invoke('remove_custom_model', { id: id.replace(/^externo:/, '') })
+}
+
+export const updater: AppUpdater = {
+  check: () => invoke('check_update'),
+  async download(onProgress) {
+    const stop = await listen<number>('update-progress', event => onProgress(event.payload))
+    try { await invoke('download_update') } finally { stop() }
+  },
+  restart: () => invoke('apply_update'),
 }

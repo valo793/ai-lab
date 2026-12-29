@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { LevelBars, LevelSlider, Mark, Notice, OptionList, Popover, Select, Sidebar, type Option } from '../controls'
+import { LevelBars, LevelSlider, Notice, OptionList, Popover, Select, Sidebar, type Option } from '../controls'
 import { Icon, narrowLayout, submitOnEnter, useConversationScroll, type IconName } from '../conversation'
 import { Markdown } from '../Markdown'
+import { LetterStar, Mark } from '../Star'
 import { commandLine, CommandBlock, Diff, Elapsed, fullCommand, toolLabel, ToolRow, type Request } from './Activity'
 import type { AgentEvent, AgentPort, Command, ConversationStore, ConversationSummary, ModelInfo, Permissions, Session, TaskStatus } from './contract'
 import { modelOption } from './models'
@@ -347,7 +348,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
         <div className="feed" ref={scroll.feed} onScroll={scroll.onScroll}>
           <div className="reading-column" key={selected}>
             {!events.length && <div className="welcome">
-              <Mark />
+              <LetterStar />
               <h2>{session ? 'Em que posso ajudar?' : 'Vamos começar?'}</h2>
               <p>{session ? <>Trabalhando em <strong>{projectName(session.root)}</strong>. Nada muda sem a sua permissão.</> : 'Escolha a pasta do projeto. O agente lê, propõe mudanças e roda testes, sempre pedindo antes.'}</p>
               {session ? <div className="suggestions">{suggestions.map(item => <button type="button" key={item.title}

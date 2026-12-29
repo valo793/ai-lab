@@ -169,7 +169,7 @@ it('ao abrir, espera o servidor, prepara o modelo uma vez e deixa tentar de novo
   expect(await screen.findByText('Modelo retornou HTTP 503')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Tentar de novo' }))
   expect(await screen.findByText('Tudo pronto')).toBeInTheDocument()
-  await vi.advanceTimersByTimeAsync(800)
+  await vi.advanceTimersByTimeAsync(1500)
   expect(screen.getByText('dentro com 1')).toBeInTheDocument()
   await vi.advanceTimersByTimeAsync(25_000)
   expect(prepare).toHaveBeenCalledTimes(2)

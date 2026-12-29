@@ -1,9 +1,24 @@
-import { useEffect, useState } from 'react'
-import { Mark } from '../controls'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { LetterStar } from '../Star'
+import { FULL_DETAIL } from '../starDrawing'
 import { Icon } from '../conversation'
 import { seconds } from './Activity'
 import { modelOption } from './models'
 import type { Stage } from './useStartup'
+
+/** How refined the star gets in each stage. While the model loads it slows down, never reaching the end: the time is unknown. */
+function useDetail(stage: Stage) {
+  const state = useRef({ stage, since: 0, last: 0, detail: .1 })
+  return useCallback(() => {
+    const now = performance.now() / 1000, it = state.current
+    if (!it.last || it.stage !== stage) { it.stage = stage; it.since = now }
+    const waited = now - it.since
+    const goal = stage === 'ready' ? FULL_DETAIL + .2 : stage === 'connecting' ? .9 * (1 - 1 / (1 + waited)) : stage === 'preparing' ? .9 + 1.5 * (1 - 1 / (1 + waited / 6)) : it.detail
+    it.detail += Math.min(Math.max(0, goal - it.detail), 3 * Math.min(.1, now - (it.last || now)))
+    it.last = now
+    return it.detail
+  }, [stage])
+}
 
 /** Covers the window while the server answers and the model loads. The app is already usable behind it. */
 export function Startup({ stage, model, message, onEnter, onRetry }: {
@@ -17,10 +32,11 @@ export function Startup({ stage, model, message, onEnter, onRetry }: {
   }, [])
   useEffect(() => {
     if (stage !== 'ready') return
-    const timer = setTimeout(onEnter, 700)
+    const timer = setTimeout(onEnter, 1400)
     return () => clearTimeout(timer)
   }, [stage, onEnter])
 
+  const detail = useDetail(stage)
   const name = model ? modelOption(model).label : 'o modelo'
   const title = { connecting: 'Conectando', preparing: `Preparando ${name}`, ready: 'Tudo pronto', failed: 'O modelo não carregou' }[stage]
   const hint = {
@@ -31,7 +47,7 @@ export function Startup({ stage, model, message, onEnter, onRetry }: {
   const at = stage === 'connecting' ? 0 : stage === 'ready' ? 2 : 1
 
   return <section className="startup" data-stage={stage} aria-label="Abrindo o AI Lab">
-    <div className="startup-mark"><Mark /></div>
+    <LetterStar rows={32} detail={detail} />
     <div role="status"><h2 key={title}>{title}</h2><p key={hint}>{hint}</p></div>
     <ol className="startup-steps">{['Servidor', 'Modelo'].map((step, index) => {
       const state = index < at ? 'done' : index > at ? 'next' : stage === 'failed' ? 'failed' : 'now'

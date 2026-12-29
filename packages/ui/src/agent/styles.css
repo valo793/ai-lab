@@ -73,13 +73,9 @@ details[open] > :not(summary) { animation: rise 200ms var(--ease); }
 }
 
 /* Abertura */
-.startup { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; background: radial-gradient(circle at 50% 38%, #f4579c14, transparent 46%), var(--panel); transition: opacity 320ms 380ms, visibility 320ms 380ms; }
+.startup { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; background: radial-gradient(circle at 50% 38%, #f4579c14, transparent 46%), var(--panel); transition: opacity 320ms 1080ms, visibility 320ms 1080ms; }
 .startup[data-stage="ready"] { opacity: 0; visibility: hidden; }
-.startup-mark { position: relative; isolation: isolate; width: 84px; height: 84px; margin-bottom: 30px; animation: float 3.6s ease-in-out infinite; }
-.startup-mark .mark { width: 100%; height: 100%; box-shadow: none; }
-.startup-mark .mark :last-child { animation: blink 1.1s step-end infinite; }
-.startup-mark::before, .startup-mark::after { content: ''; position: absolute; z-index: -1; inset: -2px; border-radius: 26%; background: conic-gradient(from var(--turn), #f4579c, #a86bff, #ff9d5c 45%, #f4579c1a 70%, #f4579c); animation: turn 2.4s linear infinite; transition: opacity 400ms; }
-.startup-mark::after { inset: -8px; filter: blur(22px); opacity: .5; }
+.startup .letter-star { width: min(384px, 90vw, 52vh); margin: 0 0 8px; transition: opacity 400ms, filter 400ms; }
 .startup h2 { margin: 0 0 6px; font: 600 22px/1.3 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif; letter-spacing: -.015em; animation: rise 320ms var(--ease); }
 .startup p { margin: 0; color: var(--muted); animation: rise 320ms var(--ease); }
 .startup-steps { display: flex; gap: 10px; width: min(300px, 100%); margin: 30px 0 0; padding: 0; list-style: none; }
@@ -96,9 +92,7 @@ details[open] > :not(summary) { animation: rise 200ms var(--ease); }
 [data-state="failed"] > .startup-step { color: var(--red); }
 .startup-foot { display: flex; align-items: center; gap: 8px; height: 36px; margin-top: 28px; }
 .startup-foot > * { animation: rise 260ms var(--ease); }
-.startup[data-stage="failed"] .startup-mark, .startup[data-stage="failed"] .startup-mark * { animation: none; }
-.startup[data-stage="failed"] .startup-mark::before, .startup[data-stage="failed"] .startup-mark::after { opacity: .2; animation: none; }
-@keyframes float { 50% { transform: translateY(-5px); } }
+.startup[data-stage="failed"] .letter-star { opacity: .45; filter: grayscale(1); }
 @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 
 .saved-item { position: relative; }

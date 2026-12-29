@@ -150,13 +150,6 @@ export function LevelBars({ at, of }: { at: number; of: number }) {
     <i key={index} data-on={index <= at || undefined} style={{ height: `${35 + 65 * (index + 1) / of}%` }} />)}</span>
 }
 
-/** Same drawing as the window icon (apps/windows/icone.svg). */
-export function Mark() {
-  return <svg className="mark" viewBox="0 0 1024 1024" aria-hidden="true">
-    <rect width="1024" height="1024" rx="220" fill="#0D0F14"/><path d="M300 360l170 152-170 152" fill="none" stroke="#F6F3EE" strokeWidth="80" strokeLinecap="round" strokeLinejoin="round"/><path d="M540 680h190" stroke="#F34F99" strokeWidth="80" strokeLinecap="round"/>
-  </svg>
-}
-
 export function Sidebar({ id, label, open, onClose, newLabel, onNew, searchLabel, query, onQuery, disabled, listLabel, empty, children, more, footer }: {
   id: string; label: string; open: boolean; onClose: () => void; newLabel: string; onNew: () => void; searchLabel: string
   query: string; onQuery: (query: string) => void; disabled?: boolean; listLabel: string; empty: string; children: ReactNode[]; more?: ReactNode; footer?: ReactNode

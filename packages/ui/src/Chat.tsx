@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Markdown } from './Markdown'
-import { Mark, Notice, Popover, Select, Sidebar } from './controls'
+import { Notice, Popover, Select, Sidebar } from './controls'
+import { LetterStar, Mark } from './Star'
 import { Icon, narrowLayout, submitOnEnter, useConversationScroll } from './conversation'
 
 type Message = { id: string; prompt: string; text: string; interrupted?: boolean }
@@ -140,7 +141,7 @@ export function Chat() {
           </div>}
         <div className="feed" ref={scroll.feed} onScroll={scroll.onScroll}>
           <div className="reading-column" key={selected}>
-            {!active && <div className="welcome"><Mark /><h2>Como posso ajudar?</h2><p>Escreva abaixo para começar.</p></div>}
+            {!active && <div className="welcome"><LetterStar /><h2>Como posso ajudar?</h2><p>Escreva abaixo para começar.</p></div>}
             {active?.messages.map(message => <article className="exchange" key={message.id}>
               <p className="prompt">{message.prompt}</p>
               <div className="answer"><Markdown>{message.text}</Markdown>

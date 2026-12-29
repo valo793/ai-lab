@@ -127,7 +127,8 @@ button.primary:disabled { background: var(--press); color: var(--muted); box-sha
 .conversation-shell { height: 100vh; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .conversation-top { position: relative; z-index: 8; display: flex; align-items: center; gap: 10px; min-width: 0; height: 52px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
 .conversation-top h1 { margin: 0; font-size: 14px; font-weight: 600; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-.mark { display: block; flex: none; width: 24px; height: 24px; border-radius: 25%; box-shadow: 0 0 0 1px var(--line-strong); }
+.mark { display: block; flex: none; width: 28px; height: 28px; }
+.letter-star { display: block; aspect-ratio: 1; }
 .top-actions { display: flex; gap: 2px; margin-left: auto; flex: none; }
 .simulation-tag { flex: none; padding: 1px 8px; font-size: 11.5px; color: var(--muted); border: 1px solid var(--line-strong); border-radius: 99px; }
 .count { position: absolute; top: 1px; right: 0; min-width: 15px; padding: 0 4px; font-size: 10px; line-height: 15px; font-weight: 700; color: #2a0716; background: var(--rose); border-radius: 8px; animation: pop 200ms var(--spring); }
@@ -172,8 +173,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 
 /* Início */
 .welcome { margin: auto; padding: 24px 0; text-align: center; width: 100%; }
-.welcome .mark { width: 56px; height: 56px; margin: 0 auto 20px; box-shadow: 0 0 0 1px var(--line-strong), 0 14px 40px -10px #f4579c66; }
-.welcome .mark :last-child { animation: blink 1.2s step-end 3; }
+.welcome .letter-star { width: min(240px, 34vh); margin: 0 auto 8px; }
 .welcome h2 { margin: 0 0 8px; font: 600 27px/1.25 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif; letter-spacing: -.02em; }
 .welcome > p { text-wrap: balance; max-width: 46ch; margin: 0 auto 24px; color: var(--muted); }
 .welcome > p strong { color: var(--text); font-weight: 600; }
@@ -212,7 +212,6 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .inline-panel label { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 220px; white-space: nowrap; }
 .inline-panel input { flex: 1; height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--background); }
 
-@keyframes blink { 50% { opacity: 0; } }
 @keyframes pop { from { opacity: 0; transform: scale(.95); } }
 @keyframes rise { from { opacity: 0; transform: translateY(7px); } }
 @keyframes slide { to { background-position: -300% 0; } }

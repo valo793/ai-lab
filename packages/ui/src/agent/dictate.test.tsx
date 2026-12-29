@@ -31,7 +31,7 @@ it('põe a fala no lugar do cursor e não envia sozinho', async () => {
   expect(recording.stop).toHaveBeenCalledOnce()
   expect(dictation.transcribe).toHaveBeenCalledWith(new Uint8Array([1, 0]))
   expect(start).not.toHaveBeenCalled()
-  await waitFor(() => expect(field).toHaveFocus())
+  expect(field).toHaveFocus()
   expect(field.selectionStart).toBe(18)
 })
 

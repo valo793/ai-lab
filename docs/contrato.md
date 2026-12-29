@@ -43,7 +43,7 @@ Duas recusas seguidas do usuário encerram a tarefa com `status: cancelled`, par
 ## Eventos (executor → interface)
 Todos com `session_id`, `task_id`, `seq` crescente e `type`:
 
-- `task_started` `{prompt, model, simulated}`
+- `task_started` `{prompt, model, simulated, leaves_network}`
 - `assistant_text` `{text}`
 - `tool_requested` `{call_id, tool, summary}`
 - `tool_finished` `{call_id, ok, error_code?, duration_ms}`
@@ -58,7 +58,7 @@ Todos com `session_id`, `task_id`, `seq` crescente e `type`:
 `completed` significa só que o modelo encerrou. A interface não diz que o bug foi resolvido sem um `command_finished` com `exit_code` 0 depois da última mudança.
 
 ## Ações (interface → executor)
-`open_session {root, history?: [{prompt, reply}]}` → `{session_id, root, permissions}` · `set_permissions {session_id, edit, execute, trusted_project}` · `start_task {session_id, prompt, model, effort?}` → `{task_id}` · `resolve_approval {approval_id, decision: "approve"|"deny"}` · `cancel_task {task_id}` · `revert_change {change_id}` · `close_session {session_id}`
+`open_session {root, history?: [{prompt, reply}]}` → `{session_id, root, permissions}` · `set_permissions {session_id, edit, execute, trusted_project}` · `start_task {session_id, prompt, model, effort?, data_exposure_accepted?}` → `{task_id}` · `resolve_approval {approval_id, decision: "approve"|"deny"}` · `cancel_task {task_id}` · `revert_change {change_id}` · `close_session {session_id}`
 
 Em JSON e TypeScript, os nomes são exatamente estes, em `snake_case`.
 

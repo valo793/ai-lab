@@ -30,11 +30,13 @@ function project(deep = '') {
 const call = (name, args) => ({ role: 'assistant', content: null, tool_calls: [{ id: `c${Math.random()}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
 const text = content => ({ role: 'assistant', content })
 
-async function delegate({ dir, root }, script, args) {
-  const seen = []
+async function delegate({ dir, root }, script, args, policy) {
+  const seen = [], headers = []
   const server = createServer(async (request, response) => {
+    if (request.url === '/v1/models') return response.end(JSON.stringify({ data: policy === 'sumiu' ? [] : [{ id: 'teste', data_policy: policy }] }))
     let body = ''
     for await (const chunk of request) body += chunk
+    headers.push(request.headers)
     seen.push(JSON.parse(body))
     if (script === 'mudo') return
     const step = script.shift() ?? text('fim')
@@ -47,7 +49,7 @@ async function delegate({ dir, root }, script, args) {
     '--executor', executor, '--base-url', `http://127.0.0.1:${server.address().port}/v1`, '--modelo', 'teste', '--tarefa', 'Corrija', ...args],
   { encoding: 'utf8' }, (error, stdout, stderr) => done({ code: error?.code ?? 0, stdout, stderr })))
   server.closeAllConnections(); server.close()
-  return { ...result, seen, saida, report: result.stdout ? JSON.parse(result.stdout) : null }
+  return { ...result, seen, headers, saida, report: result.stdout ? JSON.parse(result.stdout) : null }
 }
 const fix = dir => call('edit_file', { path: 'src/desconto.js', base_sha256: sha(join(dir, 'src/desconto.js')), edits: [{ old_text: 'subtotal > ', new_text: 'subtotal >= ' }] })
 
@@ -140,4 +142,40 @@ test('termina no prazo quando o modelo não responde', async () => {
   const { code, report } = await delegate(p, 'mudo', ['--mudar', 'src', '--minutos', '0.05'])
   assert.equal(code, 1)
   assert.equal(report.situacao, 'prazo_excedido')
+})
+
+const training = { provider: 'NVIDIA', trains_on_data: true, notice: 'A NVIDIA treina com os dados.' }
+test('modelo de fora da rede: para antes de copiar ou enviar e explica o que perguntar', async () => {
+  const p = project()
+  const { code, seen, saida, stderr } = await delegate(p, [text('fim')], ['--so-ler'], training)
+  assert.equal(code, 3)
+  assert.equal(seen.length, 0)
+  assert.equal(existsSync(saida), false)
+  assert.match(stderr, /PARE.*A NVIDIA treina com os dados/)
+  assert.match(stderr, /--aceito-que-os-dados-saem/)
+})
+
+test('com a autorização, envia a confirmação e registra que os dados saíram', async () => {
+  const p = project()
+  const { code, report, headers, stderr } = await delegate(p, [text('fim')], ['--so-ler', '--aceito-que-os-dados-saem'], training)
+  assert.equal(code, 0, stderr)
+  assert.equal(headers[0]['x-data-exposure'], 'accepted')
+  assert.equal(report.dados_sairam_da_rede, true)
+  assert.equal(report.aviso_de_dados, training.notice)
+})
+
+test('modelo da rede não leva a confirmação', async () => {
+  const p = project()
+  const { report, headers } = await delegate(p, [text('fim')], ['--so-ler'])
+  assert.equal(headers[0]['x-data-exposure'], undefined)
+  assert.equal(report.dados_sairam_da_rede, false)
+})
+
+test('modelo que o servidor não lista é recusado antes de copiar', async () => {
+  const p = project()
+  const { code, seen, saida, stderr } = await delegate(p, [text('fim')], ['--so-ler'], 'sumiu')
+  assert.equal(code, 3)
+  assert.equal(seen.length, 0)
+  assert.equal(existsSync(saida), false)
+  assert.match(stderr, /PARE/)
 })

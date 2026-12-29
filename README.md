@@ -10,6 +10,7 @@ Aplicativo de Windows que usa um modelo de IA da sua própria rede como agente d
 | Interface | `packages/ui` | Conversa, diffs e pedidos de autorização |
 | Executor | `crates/local-agent` | Lê, edita e roda comandos no PC, em Rust |
 | Serviço de conversas | `crates/conversas` | Opcional. Guarda o histórico em SQLite num servidor seu |
+| Modelos de fora | `services/modelos` | Opcional. Guarda a chave do OpenRouter num servidor seu e exige a confirmação de que os dados saem |
 | Site de demonstração | `apps/web` | Só a tela de conversa, com dados simulados e sem acesso ao PC |
 
 O modelo pede ferramentas no formato `tool_calls` da OpenAI. O executor confere cada pedido, espera a sua decisão e devolve o resultado. As regras completas estão em [docs/contrato.md](docs/contrato.md).
@@ -20,6 +21,7 @@ O modelo pede ferramentas no formato `tool_calls` da OpenAI. O executor confere 
 - Cada mudança mostra o diff antes e pode ser desfeita enquanto a sessão estiver aberta.
 - **Comandos não rodam isolados.** Um comando autorizado tem o mesmo alcance da sua conta do Windows. Libere comandos só em projetos confiáveis.
 - O servidor do modelo precisa estar em `http://127.0.0.1` ou em `https`. Para um servidor da sua rede, use um túnel SSH.
+- **Modelos de fora da rede podem treinar com o que você envia.** Eles aparecem marcados, nunca são o padrão e só funcionam depois que você confirma, em cada sessão. Qualquer servidor que não esteja em `127.0.0.1` conta como de fora.
 - O serviço de conversas não tem login. Mantenha a porta dele em `127.0.0.1` e chegue até ela por túnel SSH.
 
 ## Compilar
@@ -45,6 +47,7 @@ O aplicativo lê variáveis de ambiente:
 | `AI_LAB_MODEL` | Identificador do modelo |
 | `AI_LAB_API_KEY` | Chave do servidor, se ele exigir |
 | `AI_LAB_EFFORT` | Nível de raciocínio inicial |
+| `AI_LAB_EXTERNAL_URL` | Endereço do [serviço de modelos de fora](services/modelos/README.md). Opcional. O aplicativo avisa e pede confirmação em cada sessão |
 | `AI_LAB_CONVERSAS_URL` | Endereço do serviço de conversas, sempre em `http://127.0.0.1:porta`. Sem ela, a conversa dura até fechar o aplicativo |
 | `AI_LAB_SIMULADO=1` | Abre com um modelo simulado, para conhecer a interface |
 

@@ -11,11 +11,26 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Build image
-        run: docker buildx build --platform linux/amd64 --load --file crates/conversas/Dockerfile --tag candidate:scan .
+      - name: Test modelos
+        run: docker run --rm --volume "$PWD/services/modelos:/app:ro" --workdir /app node:24-alpine node --test --test-isolation=none
+      - name: Build images
+        run: |
+          docker buildx build --platform linux/amd64 --load --file crates/conversas/Dockerfile --tag conversas:scan .
+          docker buildx build --platform linux/amd64 --load --file services/modelos/Dockerfile --tag modelos:scan .
+      - name: Start modelos as in production
+        run: |
+          docker run --detach --name modelos --read-only --cap-drop ALL --publish 127.0.0.1:18094:8080 modelos:scan
+          curl --fail --silent --retry 10 --retry-delay 1 --retry-all-errors http://127.0.0.1:18094/health
       - uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
         with:
-          image-ref: candidate:scan
+          image-ref: conversas:scan
+          format: table
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+      - uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          image-ref: modelos:scan
           format: table
           exit-code: '1'
           severity: HIGH,CRITICAL
@@ -34,12 +49,16 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - name: Publish immutable release
+      - name: Publish immutable releases
         run: |
           docker buildx create --use --name homelab-publisher
-          docker buildx build --platform linux/amd64 --push --sbom=true --provenance=true \
-            --file crates/conversas/Dockerfile \
-            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-            --label "io.github.actions.run-id=${GITHUB_RUN_ID}" \
-            --tag "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ai-lab:${GITHUB_SHA}" .
+          publish() {
+            docker buildx build --platform linux/amd64 --push --sbom=true --provenance=true \
+              --file "$2" \
+              --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              --label "io.github.actions.run-id=${GITHUB_RUN_ID}" \
+              --tag "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$1:${GITHUB_SHA}" .
+          }
+          publish ai-lab crates/conversas/Dockerfile
+          publish ai-lab-modelos services/modelos/Dockerfile

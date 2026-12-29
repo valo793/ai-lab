@@ -57,3 +57,7 @@ npm test
 cargo test --manifest-path crates/local-agent/Cargo.toml
 cargo test --manifest-path crates/conversas/Cargo.toml
 ```
+
+## Licença
+
+[MIT](LICENSE). O código é fornecido como está, sem garantia.

@@ -1,0 +1,101 @@
+export interface Permissions {
+  edit: boolean
+  execute: boolean
+  trusted_project: boolean
+}
+
+export interface Session {
+  session_id: string
+  root: string
+  permissions: Permissions
+}
+
+export type ChangeAction = 'create' | 'edit' | 'delete'
+export interface Change {
+  path: string
+  action: ChangeAction
+  diff: string
+  added: number
+  removed: number
+}
+
+export interface Command {
+  program: string
+  args: string[]
+  cwd: string
+  timeout_s: number
+  isolated: boolean
+}
+
+export type Approval = {
+  approval_id: string
+  call_id: string
+} & (
+  | { kind: 'change' | 'delete'; change: Change; command?: never }
+  | { kind: 'command'; command: Command; change?: never }
+)
+
+export type TaskStatus = 'completed' | 'cancelled' | 'failed' | 'limit_reached'
+
+export interface EventPayloads {
+  task_started: { prompt: string; model: string; simulated: boolean }
+  assistant_text: { text: string }
+  tool_requested: { call_id: string; tool: string; summary: string }
+  tool_finished: { call_id: string; ok: boolean; error_code?: string; duration_ms: number }
+  approval_requested: Approval
+  command_output: { call_id: string; stream: 'stdout' | 'stderr'; chunk: string }
+  command_finished: { call_id: string; exit_code: number | null; duration_ms: number; truncated: boolean; timed_out: boolean }
+  change_applied: { change_id: string; path: string; action: ChangeAction }
+  change_reverted: { change_id: string; path: string }
+  task_finished: { status: TaskStatus; message: string }
+}
+
+export type AgentEvent = {
+  [Type in keyof EventPayloads]: {
+    type: Type
+    session_id: string
+    task_id: string
+    seq: number
+  } & EventPayloads[Type]
+}[keyof EventPayloads]
+
+/** A model and the reasoning levels it accepts, if any. */
+export interface ModelInfo {
+  id: string
+  efforts: string[]
+  default_effort: string | null
+}
+
+/** An earlier request and how it ended. */
+export interface Turn {
+  prompt: string
+  reply: string
+}
+
+export interface ConversationSummary {
+  id: string
+  titulo: string
+  projeto: string
+  criada_em: string
+  atualizada_em: string
+  revisao: number
+}
+
+/** Conversations kept on the user's server. Failures carry `code`: conflict, not_found, too_large or unavailable. */
+export interface ConversationStore {
+  list(before?: string): Promise<{ itens: ConversationSummary[]; proximo: string | null }>
+  load(id: string): Promise<ConversationSummary & { conteudo: unknown }>
+  save(id: string, draft: { titulo: string; projeto: string; revisao: number; conteudo: unknown }): Promise<number>
+  delete(id: string): Promise<void>
+}
+
+export interface AgentPort {
+  open_session(input: { root: string; history?: Turn[] }): Promise<Session>
+  set_permissions(input: Permissions & { session_id: string }): Promise<void>
+  start_task(input: { session_id: string; prompt: string; model: string; effort?: string }): Promise<{ task_id: string }>
+  resolve_approval(input: { approval_id: string; decision: 'approve' | 'deny' }): Promise<void>
+  cancel_task(input: { task_id: string }): Promise<void>
+  revert_change(input: { change_id: string }): Promise<void>
+  close_session(input: { session_id: string }): Promise<void>
+  subscribe(listener: (event: AgentEvent) => void): () => void
+}

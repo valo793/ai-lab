@@ -1,0 +1,47 @@
+import { useEffect, useState } from 'react'
+import { Mark } from '../controls'
+import { Icon } from '../conversation'
+import { seconds } from './Activity'
+import { modelOption } from './models'
+import type { Stage } from './useStartup'
+
+/** Covers the window while the server answers and the model loads. The app is already usable behind it. */
+export function Startup({ stage, model, message, onEnter, onRetry }: {
+  stage: Stage; model?: string; message?: string; onEnter: () => void; onRetry: () => void
+}) {
+  const [elapsed, setElapsed] = useState(0)
+  useEffect(() => {
+    const since = Date.now()
+    const timer = setInterval(() => setElapsed(Date.now() - since), 500)
+    return () => clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    if (stage !== 'ready') return
+    const timer = setTimeout(onEnter, 700)
+    return () => clearTimeout(timer)
+  }, [stage, onEnter])
+
+  const name = model ? modelOption(model).label : 'o modelo'
+  const title = { connecting: 'Conectando', preparing: `Preparando ${name}`, ready: 'Tudo pronto', failed: 'O modelo não carregou' }[stage]
+  const hint = {
+    connecting: elapsed < 15_000 ? 'Procurando o seu servidor.' : 'O servidor ainda não respondeu. Continuo tentando.',
+    preparing: elapsed < 12_000 ? 'Só um instante.' : 'Ele estava descansando. Pode levar uns 3 minutos.',
+    ready: 'Bom trabalho.', failed: message || 'O servidor respondeu com erro.',
+  }[stage]
+  const at = stage === 'connecting' ? 0 : stage === 'ready' ? 2 : 1
+
+  return <section className="startup" data-stage={stage} aria-label="Abrindo o AI Lab">
+    <div className="startup-mark"><Mark /></div>
+    <div role="status"><h2 key={title}>{title}</h2><p key={hint}>{hint}</p></div>
+    <ol className="startup-steps">{['Servidor', 'Modelo'].map((step, index) => {
+      const state = index < at ? 'done' : index > at ? 'next' : stage === 'failed' ? 'failed' : 'now'
+      return <li key={step} data-state={state}><span className="startup-line" />
+        <span className="startup-step">{state === 'done' && <Icon name="check" />}{state === 'failed' && <Icon name="close" />}{step}</span></li>
+    })}</ol>
+    <div className="startup-foot">{stage === 'failed' ? <>
+      <button type="button" className="button-outline" onClick={onEnter}>Entrar assim mesmo</button>
+      <button type="button" className="primary" onClick={onRetry}>Tentar de novo</button>
+    </> : stage !== 'ready' && elapsed >= 3000 && <button type="button" className="button-quiet" onClick={onEnter}>
+      Entrar enquanto carrega <span className="elapsed" aria-hidden="true">{seconds(Math.floor(elapsed / 1000) * 1000)}</span></button>}</div>
+  </section>
+}

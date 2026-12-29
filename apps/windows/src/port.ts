@@ -1,0 +1,29 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import type { AgentEvent, AgentPort, ConversationStore, ModelInfo } from '@ai-lab/ui/agent'
+
+export const selectRoot = (start?: string) => invoke<string | null>('select_root', { start })
+export const listModels = () => invoke<ModelInfo[]>('list_models')
+export const prepareModel = (model: string) => invoke<void>('prepare_model', { model })
+
+export const port: AgentPort = {
+  open_session: input => invoke('open_session', { ...input }),
+  set_permissions: input => invoke('set_permissions', { ...input }),
+  start_task: input => invoke('start_task', { ...input }),
+  resolve_approval: input => invoke('resolve_approval', { ...input }),
+  cancel_task: input => invoke('cancel_task', { ...input }),
+  revert_change: input => invoke('revert_change', { ...input }),
+  close_session: input => invoke('close_session', { ...input }),
+  subscribe(listener) {
+    const stop = listen<AgentEvent>('agent-event', event => listener(event.payload))
+    return () => { void stop.then(unlisten => unlisten()) }
+  },
+}
+
+export const conversationsEnabled = () => invoke<boolean>('conversations_enabled')
+export const store: ConversationStore = {
+  list: before => invoke('list_conversations', { before }),
+  load: id => invoke('load_conversation', { id }),
+  save: (id, draft) => invoke('save_conversation', { id, draft }),
+  delete: id => invoke('delete_conversation', { id }),
+}

@@ -1,0 +1,11 @@
+Crie em src/agenda.js e exporte a função livres(reunioes, { inicio, fim, minimo = 1 }).
+
+Ela devolve os intervalos livres do expediente como lista de { inicio, fim } em "HH:MM", em ordem.
+- reunioes é uma lista de { inicio, fim } em qualquer ordem, que podem se sobrepor ou conter umas às outras.
+- Reuniões fora do expediente são ignoradas; as que passam da borda contam só na parte de dentro.
+- Intervalos menores que minimo (em minutos) não entram; iguais a minimo entram.
+- Sem reuniões, devolve o expediente inteiro.
+- Não altere a lista recebida.
+- Reunião com fim antes ou igual ao início deve lançar RangeError.
+
+Reaproveite src/horarios.js. Acrescente testes em test/agenda.test.js cobrindo essas regras.

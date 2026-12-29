@@ -1,0 +1,5 @@
+const somar = (itens, valor) => itens.reduce((soma, item) => soma + valor(item), 0)
+export const descontoDoItem = item => Math.round(item.quantidade * item.centavos * item.desconto / 100)
+export const totalDoItem = item => item.quantidade * item.centavos - descontoDoItem(item)
+export const total = itens => somar(itens, totalDoItem)
+export const economia = itens => somar(itens, descontoDoItem)

@@ -1,0 +1,366 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod simulated;
+
+use local_agent::{
+    conversations::{Conversations, Draft, Page, Saved},
+    model::{HttpClient, ModelClient, ModelInfo},
+    session::{Decision, Permissions, Session},
+    Error, Turn,
+};
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+const SIMULATED_MODEL: &str = "Roteiro simulado";
+const DEFAULT_URL: &str = "http://127.0.0.1:10100/inference/v1";
+
+#[derive(Default)]
+struct App {
+    /// Folders the user picked in the native dialog. The page cannot add to it.
+    picked: Mutex<HashSet<String>>,
+    sessions: Mutex<HashMap<String, Session>>,
+}
+
+#[derive(Serialize)]
+struct Failure {
+    code: &'static str,
+    message: String,
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self {
+            code: error.code,
+            message: error.message,
+        }
+    }
+}
+
+type Reply<T> = Result<T, Failure>;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn missing() -> Failure {
+    Error::new("not_found", "Item indisponível").into()
+}
+
+fn simulated() -> bool {
+    std::env::var_os("AI_LAB_SIMULADO").is_some_and(|value| value == "1")
+}
+
+fn http_client() -> Result<HttpClient, Error> {
+    let url = std::env::var("AI_LAB_BASE_URL").unwrap_or_else(|_| DEFAULT_URL.into());
+    HttpClient::new(&url, std::env::var("AI_LAB_API_KEY").ok())
+}
+
+impl App {
+    fn session(&self, id: &str) -> Reply<Session> {
+        lock(&self.sessions).get(id).cloned().ok_or_else(missing)
+    }
+
+    /// Approval, task and change ids are unique across sessions; the owner is the one that knows the id.
+    fn owner(&self, action: impl Fn(&Session) -> Result<(), Error>) -> Reply<()> {
+        let sessions: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        for session in sessions {
+            match action(&session) {
+                Err(error) if error.code == "not_found" => (),
+                result => return result.map_err(Into::into),
+            }
+        }
+        Err(missing())
+    }
+
+    fn close_all(&self) {
+        for (_, session) in lock(&self.sessions).drain() {
+            let _ = session.close_session();
+        }
+    }
+}
+
+/// Debug builds only: a throwaway folder may replace the dialog in automated tests.
+fn test_folder() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let folder = PathBuf::from(std::env::var_os("AI_LAB_PASTA_TESTE")?);
+    folder
+        .join(".ai-lab-descartavel")
+        .is_file()
+        .then_some(folder)
+}
+
+#[tauri::command]
+async fn select_root(
+    app: AppHandle,
+    state: State<'_, App>,
+    start: Option<String>,
+) -> Reply<Option<String>> {
+    let folder = match test_folder() {
+        Some(folder) => Some(folder),
+        None => {
+            let mut dialog = app.dialog().file().set_title("Escolher a pasta do projeto");
+            if let Some(start) = start.map(PathBuf::from).filter(|path| path.is_dir()) {
+                dialog = dialog.set_directory(start);
+            }
+            dialog
+                .blocking_pick_folder()
+                .and_then(|folder| folder.into_path().ok())
+        }
+    };
+    let Some(folder) = folder else {
+        return Ok(None);
+    };
+    let folder = folder.to_string_lossy().into_owned();
+    lock(&state.picked).insert(folder.clone());
+    Ok(Some(folder))
+}
+
+#[derive(Serialize)]
+struct Opened {
+    session_id: String,
+    root: String,
+    permissions: Permissions,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn open_session(
+    app: AppHandle,
+    state: State<'_, App>,
+    root: String,
+    history: Option<Vec<Turn>>,
+) -> Reply<Opened> {
+    if !lock(&state.picked).contains(&root) {
+        return Err(Error::new("outside_root", "Escolha a pasta pelo seletor do Windows").into());
+    }
+    let audit = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| Error::new("io", "Pasta de registros indisponível"))?
+        .join("auditoria");
+    std::fs::create_dir_all(&audit).map_err(Error::from)?;
+    let (session, mut events) = Session::open_session(PathBuf::from(&root).as_path(), &audit)?;
+    session.remember(history.unwrap_or_default())?;
+    let opened = Opened {
+        session_id: session.session_id().to_owned(),
+        root,
+        permissions: session.permissions()?,
+    };
+    lock(&state.sessions).insert(opened.session_id.clone(), session);
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = events.recv().await {
+            let _ = app.emit_to("main", "agent-event", &event);
+        }
+    });
+    Ok(opened)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn set_permissions(
+    state: State<'_, App>,
+    session_id: String,
+    edit: bool,
+    execute: bool,
+    trusted_project: bool,
+) -> Reply<()> {
+    Ok(state.session(&session_id)?.set_permissions(Permissions {
+        edit,
+        execute,
+        trusted_project,
+    })?)
+}
+
+#[derive(Serialize)]
+struct Started {
+    task_id: String,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn start_task(
+    state: State<'_, App>,
+    session_id: String,
+    prompt: String,
+    model: String,
+    effort: Option<String>,
+) -> Reply<Started> {
+    let client: Arc<dyn ModelClient> = if simulated() {
+        Arc::new(simulated::Script)
+    } else {
+        Arc::new(http_client()?.with_effort(effort))
+    };
+    Ok(Started {
+        task_id: state
+            .session(&session_id)?
+            .start_task(prompt, model, client)?,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn resolve_approval(state: State<'_, App>, approval_id: String, decision: Decision) -> Reply<()> {
+    state.owner(|session| session.resolve_approval(&approval_id, decision))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn cancel_task(state: State<'_, App>, task_id: String) -> Reply<()> {
+    state.owner(|session| session.cancel_task(&task_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn revert_change(state: State<'_, App>, change_id: String) -> Reply<()> {
+    state.owner(|session| session.revert_change(&change_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn close_session(state: State<'_, App>, session_id: String) -> Reply<()> {
+    let session = lock(&state.sessions)
+        .remove(&session_id)
+        .ok_or_else(missing)?;
+    Ok(session.close_session()?)
+}
+
+#[tauri::command]
+async fn list_models() -> Reply<Vec<ModelInfo>> {
+    if simulated() {
+        return Ok(vec![ModelInfo {
+            id: SIMULATED_MODEL.into(),
+            efforts: vec!["low".into(), "medium".into()],
+            default_effort: Some("medium".into()),
+        }]);
+    }
+    let mut models = http_client()?.models().await?;
+    // The first model is the one selected when the app opens.
+    if let Ok(preferred) = std::env::var("AI_LAB_MODEL") {
+        models.sort_by_key(|model| model.id != preferred);
+    }
+    if let Ok(effort) = std::env::var("AI_LAB_EFFORT") {
+        for model in &mut models {
+            if model.efforts.contains(&effort) {
+                model.default_effort = Some(effort.clone());
+            }
+        }
+    }
+    Ok(models)
+}
+
+#[tauri::command]
+async fn prepare_model(model: String) -> Reply<()> {
+    if simulated() {
+        return Ok(());
+    }
+    Ok(http_client()?.prepare(&model).await?)
+}
+
+/// The address comes from the launcher; without it the app keeps conversations only while open.
+fn conversations() -> Reply<Conversations> {
+    let address = std::env::var("AI_LAB_CONVERSAS_URL")
+        .map_err(|_| Error::new("unavailable", "Servidor de conversas não configurado"))?;
+    Ok(Conversations::new(&address)?)
+}
+
+#[tauri::command]
+fn conversations_enabled() -> bool {
+    std::env::var_os("AI_LAB_CONVERSAS_URL").is_some()
+}
+
+#[tauri::command]
+async fn list_conversations(before: Option<String>) -> Reply<Page> {
+    Ok(conversations()?.list(before.as_deref()).await?)
+}
+
+#[tauri::command]
+async fn load_conversation(id: String) -> Reply<Saved> {
+    Ok(conversations()?.load(&id).await?)
+}
+
+#[tauri::command]
+async fn save_conversation(id: String, draft: Draft) -> Reply<u64> {
+    Ok(conversations()?.save(&id, &draft).await?)
+}
+
+#[tauri::command]
+async fn delete_conversation(id: String) -> Reply<()> {
+    Ok(conversations()?.delete(&id).await?)
+}
+
+#[cfg(windows)]
+fn style_title_bar(window: &tauri::WebviewWindow) {
+    use std::ffi::c_void;
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut c_void,
+            attribute: u32,
+            value: *const c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_CAPTION_COLOR: u32 = 35;
+    const DWMWA_TEXT_COLOR: u32 = 36;
+
+    if let Ok(hwnd) = window.hwnd() {
+        // COLORREF uses the layout 0x00BBGGRR.
+        for (attribute, color) in [
+            (DWMWA_CAPTION_COLOR, 0x0016_1110_u32),
+            (DWMWA_TEXT_COLOR, 0x00AB_A09D),
+            (DWMWA_BORDER_COLOR, 0x002D_2624),
+        ] {
+            unsafe {
+                DwmSetWindowAttribute(
+                    hwnd.0.cast(),
+                    attribute,
+                    (&color as *const u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+        }
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(App::default())
+        .setup(|_app| {
+            #[cfg(windows)]
+            if let Some(window) = _app.get_webview_window("main") {
+                style_title_bar(&window);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            select_root,
+            open_session,
+            set_permissions,
+            start_task,
+            resolve_approval,
+            cancel_task,
+            revert_change,
+            close_session,
+            list_models,
+            prepare_model,
+            conversations_enabled,
+            list_conversations,
+            load_conversation,
+            save_conversation,
+            delete_conversation
+        ])
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<App>().close_all();
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("falha ao iniciar a janela");
+}

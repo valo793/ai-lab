@@ -1,0 +1,1 @@
+Usuários reclamam que um item que acabaram de ler some do cache quando entra outro, e que regravar uma chave que já existe derruba uma chave diferente. Encontre a causa em src/cache.js e deixe o comportamento como o comentário da classe descreve. Os testes atuais passam mesmo com o defeito.

@@ -1,0 +1,23 @@
+[package]
+name = "ai-lab-conversas"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "conversas"
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["now", "std"] }
+httparse = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tiny_http = "0.12"
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.3"
+
+[dev-dependencies]
+tempfile = "3"

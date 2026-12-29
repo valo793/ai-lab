@@ -1,0 +1,4 @@
+{
+  "name": "@ai-lab/web", "version": "0.1.0", "private": true, "type": "module",
+  "scripts": { "dev": "vite --configLoader native", "typecheck": "tsc --noEmit", "test": "vitest run --configLoader native", "build": "vite build --configLoader native && node scripts/check-bundle.mjs" }
+}

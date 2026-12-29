@@ -1,0 +1,1 @@
+src/parcelas.js está correto, mas não tem testes. Escreva test/parcelas.test.js com node:test e node:assert/strict cobrindo tudo o que o comentário promete, inclusive os limites. Os testes precisam falhar se alguém quebrar qualquer uma das regras. Não altere src.

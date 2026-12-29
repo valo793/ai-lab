@@ -1,0 +1,9 @@
+Acrescente desconto por item.
+
+- Cada linha de entrada pode ter uma quarta coluna opcional com o desconto em % (inteiro de 0 a 100). Vazia ou ausente vale 0. Valor inválido lança o mesmo erro "linha N inválida" que já existe.
+- O desconto vale sobre o total do item. O valor do desconto em centavos é arredondado com Math.round.
+- No recibo, item com desconto maior que 0 mostra o percentual depois do nome: "2x Café (-10%): R$ 8.10", já com o valor descontado.
+- O Total considera os descontos. Se a soma dos descontos em centavos for maior que 0, há uma última linha depois do Total: "Economia: R$ 0.90".
+- Sem descontos, o recibo continua idêntico ao atual.
+
+Mantenha a responsabilidade de cada arquivo em src e acrescente testes em test/loja.test.js.

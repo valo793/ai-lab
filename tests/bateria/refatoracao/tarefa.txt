@@ -1,0 +1,1 @@
+Os três arquivos em src repetem o mesmo laço de cálculo. Extraia o laço para uma função exportada em src/calculo.js e use-a nos três. É uma refatoração: nenhum resultado pode mudar, e cada arquivo tem diferenças no total que precisam continuar. Não deixe código repetido nem sem uso.

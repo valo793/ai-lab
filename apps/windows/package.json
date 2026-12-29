@@ -1,0 +1,17 @@
+{
+  "name": "@ai-lab/windows",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "vite build --configLoader native",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0"
+  }
+}

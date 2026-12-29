@@ -53,9 +53,10 @@ function renderWorkspace(events: AgentEvent[], overrides?: Partial<AgentPort>) {
   let listener: (event: AgentEvent) => void
   const port: AgentPort = {
     subscribe(callback) { listener = callback; return () => {} },
-    open_session: async ({ root }) => ({ root, session_id: 'session',
+    open_session: async ({ root = null }) => ({ root, session_id: 'session',
       permissions: { edit: false, execute: false, trusted_project: false } }),
     start_task: vi.fn(async () => { events.forEach(listener); return { task_id: 'task' } }),
+    attach_root: vi.fn(),
     set_permissions: vi.fn().mockResolvedValue(undefined),
     resolve_approval: vi.fn().mockResolvedValue(undefined),
     cancel_task: vi.fn(),

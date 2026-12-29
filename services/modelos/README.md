@@ -1,8 +1,18 @@
 # Modelos de fora da rede
 
-> **Atenção à privacidade.** Os dados saem da sua rede. A NVIDIA e o OpenRouter recebem tudo o que for enviado: pedidos, trechos de arquivos e saídas de comandos. A NVIDIA guarda e usa para treinar modelos. Não envie senhas, dados pessoais nem código confidencial.
+> **Atenção à privacidade.** Os dados saem da sua rede. Para os modelos do catálogo fixo, o OpenRouter recebe e repassa o pedido. O provedor pode guardar o que você envia e usar esses dados para treinar modelos. Não envie senhas, dados pessoais nem código confidencial.
 
-Serviço HTTP em Node.js 24 que guarda a chave do OpenRouter no servidor e encaminha conversas para dois modelos gratuitos da NVIDIA. Consulte `GET /v1/models` para ver os modelos, os níveis de raciocínio e a política de dados. `GET /health` indica se o serviço está no ar.
+Serviço HTTP em Node.js 24 que guarda a chave do OpenRouter no servidor e encaminha conversas para três modelos gratuitos. Consulte `GET /v1/models` para ver os modelos, os níveis de raciocínio e a política de dados. `GET /health` indica se o serviço está no ar.
+
+| Modelo | Provedor | Dados |
+| --- | --- | --- |
+| GLM 5.3 | Decart | Não guarda nem usa para treinar. |
+| Gemma 4 31B | Google AI Studio | Guarda por 55 dias e não usa para treinar. |
+| Nemotron 3.5 Super VL | NVIDIA | Guarda e usa para treinar. |
+
+O serviço pede ao OpenRouter que use apenas provedores sem coleta de dados
+(`provider.data_collection: 'deny'`) para modelos com nível `no_retention`.
+Isso vale também para modelos cadastrados com destino `openrouter.ai`.
 
 ## Chave
 
@@ -19,7 +29,7 @@ Exemplo em Node.js 24 com uma mensagem de demonstração. A primeira chamada rec
 ```js
 const url = 'http://localhost:8080/v1/chat/completions'
 const body = JSON.stringify({
-  model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+  model: 'z-ai/glm-5.3:free',
   messages: [{ role: 'user', content: 'Explique o que é uma tríade musical.' }]
 })
 
@@ -42,7 +52,7 @@ console.log(await accepted.json())
 
 ## Limites e testes
 
-O OpenRouter limita o uso gratuito a 20 pedidos por minuto e 50 por dia, ou 1.000 por dia para contas que já compraram US$ 10 em créditos. Tentativas que falham também contam. Cada pedido tem uma tentativa, com prazo de quase 5 minutos. O pedido e a resposta podem ter até 8 MiB cada. O serviço aceita chamadas locais sem cabeçalho `Origin`, respostas completas e ferramentas do tipo `function`. O modelo Ultra usa raciocínio `high` por padrão.
+O OpenRouter limita o uso gratuito a 20 pedidos por minuto e 50 por dia, ou 1.000 por dia para contas que já compraram US$ 10 em créditos. Tentativas que falham também contam. Cada pedido tem uma tentativa, com prazo de quase 5 minutos. O pedido e a resposta podem ter até 8 MiB cada. O serviço aceita chamadas locais sem cabeçalho `Origin`, respostas completas e ferramentas do tipo `function`.
 
 Rode `npm test -w @ai-lab/modelos` com Node.js 24 ou mais novo. Os testes usam um OpenRouter falso local e dispensam uma chave real.
 

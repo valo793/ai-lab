@@ -15,7 +15,7 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock,
     },
     time::Instant,
 };
@@ -85,7 +85,7 @@ pub struct Session(Arc<Inner>);
 
 struct Inner {
     id: String,
-    root: Root,
+    root: OnceLock<Root>,
     state: Mutex<State>,
     events: Mutex<(u64, mpsc::UnboundedSender<Event>)>,
     audit: Audit,
@@ -106,14 +106,21 @@ impl Session {
         root: &Path,
         audit_directory: &Path,
     ) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
-        let root = Root::open(root)?;
-        let audit = Audit::open(&root, audit_directory)?;
-        let programs = Programs::discover(&root);
+        Self::open(Some(root), audit_directory)
+    }
+
+    pub fn open(
+        root: Option<&Path>,
+        audit_directory: &Path,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
+        let root = root.map(Root::open).transpose()?;
+        let audit = Audit::open(root.as_ref(), audit_directory)?;
+        let programs = root.as_ref().map(Programs::discover).unwrap_or_default();
         let (sender, receiver) = mpsc::unbounded_channel();
         Ok((
             Self(Arc::new(Inner {
                 id: id(),
-                root,
+                root: root.map(OnceLock::from).unwrap_or_default(),
                 audit,
                 events: Mutex::new((0, sender)),
                 state: Mutex::new(State {
@@ -139,8 +146,33 @@ impl Session {
     pub fn session_id(&self) -> &str {
         &self.0.id
     }
-    pub fn root(&self) -> &Root {
-        &self.0.root
+    pub fn root(&self) -> Option<&Root> {
+        self.0.root.get()
+    }
+
+    pub fn require_root(&self) -> Result<&Root> {
+        self.root()
+            .ok_or_else(|| Error::new("denied", "Escolha uma pasta para usar ferramentas"))
+    }
+
+    pub fn attach_root(&self, path: &Path) -> Result<Permissions> {
+        let mut state = self.open_state()?;
+        if state.active.is_some() || self.root().is_some() {
+            return Err(Error::new(
+                "denied",
+                "Não é possível adicionar uma pasta a esta sessão",
+            ));
+        }
+        let root = Root::open(path)?;
+        self.audit().check_project(&root)?;
+        let programs = Programs::discover(&root);
+        self.0
+            .root
+            .set(root)
+            .map_err(|_| Error::new("denied", "A sessão já tem pasta"))?;
+        state.programs = programs;
+        state.permissions = Permissions::default();
+        Ok(state.permissions)
     }
     pub fn permissions(&self) -> Result<Permissions> {
         Ok(self.open_state()?.permissions)
@@ -182,6 +214,9 @@ impl Session {
 
     pub fn set_permissions(&self, permissions: Permissions) -> Result<()> {
         let mut state = self.open_state()?;
+        if permissions.edit || permissions.execute || permissions.trusted_project {
+            self.require_root()?;
+        }
         let old = state.permissions;
         if (old.edit && !permissions.edit)
             || (old.execute && !permissions.execute)
@@ -201,7 +236,7 @@ impl Session {
         if state.active.is_some() {
             return Err(Error::new("denied", "Lista indisponível durante a tarefa"));
         }
-        state.programs.allow(self.root(), name, executable)
+        state.programs.allow(self.require_root()?, name, executable)
     }
 
     pub fn start_task(
@@ -330,7 +365,7 @@ impl Session {
             .changes
             .get(change_id)
             .ok_or_else(|| Error::new("not_found", "Mudança indisponível"))?;
-        let result = change.revert(self.root());
+        let result = change.revert(self.require_root()?);
         let log = self.audit().record(
             "revert_change",
             Some(&change.preview.path),

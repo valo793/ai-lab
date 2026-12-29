@@ -74,7 +74,7 @@ fn token() -> local_agent::Result<String> {
 pub fn read_code(state: State<'_, App>, session_id: String, path: String) -> Reply<String> {
     let sessions = lock(&state.sessions);
     let session = sessions.get(&session_id).ok_or_else(missing)?;
-    let bytes = changes::read_project_file_up_to(session.root(), &path, 512 * 1024)?;
+    let bytes = changes::read_project_file_up_to(session.require_root()?, &path, 512 * 1024)?;
     Ok(changes::as_text(&bytes)?.to_owned())
 }
 
@@ -95,7 +95,7 @@ pub fn open_preview(state: State<'_, App>, session_id: String, path: String) -> 
     ) {
         return Err(missing());
     }
-    changes::read_project_file_up_to(session.root(), &path, 16 * 1024 * 1024)?;
+    changes::read_project_file_up_to(session.require_root()?, &path, 16 * 1024 * 1024)?;
     let token = token()?;
     let url = format!("{ORIGIN}/{token}/{}", encode_path(&path));
     lock(&state.previews).0.insert(token.clone(), session_id);
@@ -175,7 +175,7 @@ fn respond(state: &App, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         let previews = lock(&state.previews);
         let session = sessions.get(previews.0.get(token)?)?;
         let bytes =
-            changes::read_project_file_up_to(session.root(), &path, 16 * 1024 * 1024).ok()?;
+            changes::read_project_file_up_to(session.root()?, &path, 16 * 1024 * 1024).ok()?;
         Some((mime, bytes))
     };
     let (status, content_type, bytes) = if request.method() != Method::GET {

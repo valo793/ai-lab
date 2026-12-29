@@ -227,6 +227,7 @@ impl ModelClient for Script {
         &'a self,
         _: &'a str,
         messages: &'a [Value],
+        _project_tools: bool,
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(async move {
             let output: Vec<_> = messages
@@ -566,6 +567,7 @@ impl ModelClient for WaitingModel {
         &'a self,
         _: &'a str,
         _: &'a [Value],
+        _project_tools: bool,
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(std::future::pending::<std::result::Result<Reply, Error>>())
     }
@@ -877,7 +879,7 @@ async fn data_exposure_header_is_sent_only_when_accepted() {
             .unwrap()
             .with_exposure_accepted(accepted);
         assert_eq!(client.leaves_network(), accepted);
-        client.complete("teste", &[]).await.unwrap();
+        client.complete("teste", &[], true).await.unwrap();
         let request = String::from_utf8(worker.join().unwrap())
             .unwrap()
             .to_ascii_lowercase();
@@ -893,7 +895,12 @@ async fn server_on_the_internet_needs_acceptance_even_if_it_says_nothing() {
         "data_exposure_not_accepted"
     );
     assert_eq!(
-        client.complete("teste", &[]).await.err().unwrap().code,
+        client
+            .complete("teste", &[], true)
+            .await
+            .err()
+            .unwrap()
+            .code,
         "data_exposure_not_accepted"
     );
 }
@@ -904,7 +911,7 @@ async fn outside_service_explains_its_refusal_and_other_servers_do_not() {
     let (url, worker) = model_server("403 Forbidden\r\nX-Data-Policy: leaves-network", body);
     let error = HttpClient::new(&url, None)
         .unwrap()
-        .complete("teste", &[])
+        .complete("teste", &[], true)
         .await
         .err()
         .unwrap();
@@ -916,7 +923,7 @@ async fn outside_service_explains_its_refusal_and_other_servers_do_not() {
     let (url, worker) = model_server("403 Forbidden", body);
     let error = HttpClient::new(&url, None)
         .unwrap()
-        .complete("teste", &[])
+        .complete("teste", &[], true)
         .await
         .err()
         .unwrap();
@@ -928,7 +935,7 @@ async fn outside_service_explains_its_refusal_and_other_servers_do_not() {
     );
     let error = HttpClient::new(&url, None)
         .unwrap()
-        .complete("teste", &[])
+        .complete("teste", &[], true)
         .await
         .err()
         .unwrap();
@@ -954,7 +961,11 @@ async fn cut_or_empty_model_reply_is_an_error() {
     ] {
         let (url, worker) = model_server("200 OK", body);
         let client = HttpClient::new(&url, None).unwrap();
-        assert_eq!(client.complete("teste", &[]).await.is_ok(), ok, "{body}");
+        assert_eq!(
+            client.complete("teste", &[], true).await.is_ok(),
+            ok,
+            "{body}"
+        );
         worker.join().unwrap();
     }
 }
@@ -1030,6 +1041,7 @@ impl ModelClient for CutModel {
         &'a self,
         _: &'a str,
         messages: &'a [Value],
+        _project_tools: bool,
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(async move {
             let mut prompts = self.prompts.lock().unwrap();
@@ -1137,6 +1149,7 @@ impl ModelClient for Listener {
         &'a self,
         _: &'a str,
         messages: &'a [Value],
+        _project_tools: bool,
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         *self.0.lock().unwrap() = messages[1..].to_vec();
         Box::pin(async {
@@ -1195,4 +1208,80 @@ async fn later_requests_know_the_earlier_ones_within_a_limit() {
         .sum();
     assert!(total < 13_000, "{total}");
     assert_eq!(messages[messages.len() - 3]["content"], "19");
+}
+
+#[tokio::test]
+async fn folderless_request_omits_tools_and_keeps_history_when_attaching_project() {
+    let audit = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let (session, mut events) = Session::open(None, audit.path()).unwrap();
+    let id = session.session_id().to_owned();
+    let body =
+        r#"{"choices":[{"message":{"content":"Resposta de teste."},"finish_reason":"stop"}]}"#;
+
+    for with_folder in [false, true] {
+        if with_folder {
+            let permissions = session.attach_root(project.path()).unwrap();
+            assert!(!permissions.edit && !permissions.execute && !permissions.trusted_project);
+            assert_eq!(session.session_id(), id);
+        }
+        let (url, worker) = model_server("200 OK", body);
+        let client = Arc::new(HttpClient::new(&url, None).unwrap());
+        let prompt = if with_folder {
+            "Próxima pergunta"
+        } else {
+            "Primeira pergunta"
+        };
+        session
+            .start_task(prompt.into(), "teste".into(), client)
+            .unwrap();
+        assert_eq!(finish(&mut events).await.data["status"], "completed");
+        let request = String::from_utf8(worker.join().unwrap()).unwrap();
+        let (_, body) = request.split_once("\r\n\r\n").unwrap();
+        let payload: Value = serde_json::from_str(body).unwrap();
+        if with_folder {
+            assert!(payload["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty()));
+            assert!(body.contains("Primeira pergunta"));
+            assert!(body.contains("Resposta de teste."));
+        } else {
+            assert!(payload.get("tools").is_none());
+            assert!(payload["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("assistente geral"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn invented_tool_in_folderless_chat_is_denied_before_execution() {
+    let audit = tempfile::tempdir().unwrap();
+    let (session, mut events) = Session::open(None, audit.path()).unwrap();
+    let audit_file = fs::read_dir(audit.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let call = Call::new(
+        "inventada",
+        "create_file",
+        json!({"path": "intruso.txt", "content": "teste"}),
+    );
+    start(&session, vec![call]);
+    loop {
+        let event = next(&mut events).await;
+        if event.kind == "task_finished" {
+            assert_eq!(event.data["status"], "failed");
+            assert_eq!(
+                event.data["message"],
+                "Escolha uma pasta para usar ferramentas"
+            );
+            break;
+        }
+        assert_eq!(event.kind, "task_started");
+    }
+    assert!(fs::read(audit_file).unwrap().is_empty());
 }

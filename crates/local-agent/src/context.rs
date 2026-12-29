@@ -25,8 +25,7 @@ pub(crate) fn request(prompt: &str, attachments: Vec<(String, bool, String)>) ->
     for (name, image, content) in attachments {
         if image {
             text.push_str(&format!("\nImagem anexada: {name}"));
-            images
-                .push(json!({"type": "image_url", "image_url": {"url": content}}));
+            images.push(json!({"type": "image_url", "image_url": {"url": content}}));
             continue;
         }
         let mut end = 0;

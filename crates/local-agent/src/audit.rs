@@ -3,28 +3,43 @@ use serde_json::json;
 use std::{
     fs,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub struct Audit(Mutex<fs::File>);
+pub struct Audit {
+    file: Mutex<fs::File>,
+    directory: PathBuf,
+}
 
 impl Audit {
-    pub fn open(root: &Root, directory: &Path) -> Result<Self> {
+    pub fn open(root: Option<&Root>, directory: &Path) -> Result<Self> {
         let directory = fs::canonicalize(directory)?;
-        if directory.starts_with(root.path()) {
+        Self::check_root(&directory, root)?;
+        let file = tempfile::Builder::new()
+            .prefix("local-agent-")
+            .suffix(".jsonl")
+            .tempfile_in(&directory)?;
+        let (file, _) = file.keep().map_err(|e| e.error)?;
+        Ok(Self {
+            file: Mutex::new(file),
+            directory,
+        })
+    }
+
+    pub(crate) fn check_project(&self, root: &Root) -> Result<()> {
+        Self::check_root(&self.directory, Some(root))
+    }
+
+    fn check_root(directory: &Path, root: Option<&Root>) -> Result<()> {
+        if root.is_some_and(|root| directory.starts_with(root.path())) {
             return Err(Error::new(
                 "outside_root",
                 "A auditoria deve ficar fora do projeto",
             ));
         }
-        let file = tempfile::Builder::new()
-            .prefix("local-agent-")
-            .suffix(".jsonl")
-            .tempfile_in(directory)?;
-        let (file, _) = file.keep().map_err(|e| e.error)?;
-        Ok(Self(Mutex::new(file)))
+        Ok(())
     }
 
     pub fn record(
@@ -36,7 +51,7 @@ impl Audit {
         duration_ms: u128,
     ) -> Result<()> {
         let mut file = self
-            .0
+            .file
             .lock()
             .map_err(|_| Error::new("io", "Auditoria indisponível"))?;
         let timestamp_ms = SystemTime::now()

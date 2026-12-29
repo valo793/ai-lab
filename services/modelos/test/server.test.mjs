@@ -7,19 +7,18 @@ import { createApp } from '../server.mjs'
 import { NOTICE } from '../models.mjs'
 
 const KEY = 'fake-key-for-local-tests'
-const ULTRA = 'nvidia/nemotron-3-ultra-550b-a55b:free'
+const GLM = 'z-ai/glm-5.3:free'
+const GEMMA = 'google/gemma-4-31b-it:free'
 const SUPER = 'nvidia/nemotron-3.5-super-vl:free'
 const CHAT = '/v1/chat/completions'
 const LIMIT = 12 * 1024 * 1024
-const BASE = { model: ULTRA, messages: [{ role: 'user', content: 'mensagem privada de teste' }] }
+const BASE = { model: SUPER, messages: [{ role: 'user', content: 'mensagem privada de teste' }] }
 const HEADERS = { 'Content-Type': 'application/json', 'X-Data-Exposure': 'accepted' }
 const RESPONSE = { choices: [{ message: { role: 'assistant', content: 'Resposta de teste.' } }] }
 const POLICY = {
   leaves_network: true,
   trains_on_data: true,
   retains_data: true,
-  provider: 'NVIDIA',
-  via: 'OpenRouter',
   notice: NOTICE,
   accept_header: 'X-Data-Exposure: accepted'
 }
@@ -87,15 +86,27 @@ test('rotas, catálogo e restrições de Host e Origin', async t => {
   assert.equal(health.headers.get('cache-control'), 'no-store')
   assert.deepEqual(await health.json(), { status: 'ok' })
 
-  const data = [
-    { id: ULTRA, object: 'model', reasoning: { supported_efforts: ['none', 'medium', 'high'], default_effort: 'high' }, data_policy: POLICY },
-    { id: SUPER, object: 'model', images: true, reasoning: { supported_efforts: [], default_effort: null }, data_policy: POLICY }
+  const expected = [
+    [GLM, 'GLM 5.3', 'Decart', 'no_retention', false, false, false, /não guarda/],
+    [GEMMA, 'Gemma 4 31B', 'Google AI Studio', 'retains', true, false, true, /55 dias/],
+    [SUPER, 'Nemotron 3.5 Super VL', 'NVIDIA', 'trains', true, true, true, /treinar modelos/]
   ]
   for (const host of ['127.0.0.1', 'localhost:8080', '[::1]:8080']) {
     const result = await raw(base, '/v1/models', { headers: { Host: host } })
     assert.equal(result.status, 200)
     assert.equal(result.headers['cache-control'], 'no-store')
-    assert.deepEqual(result.body, { object: 'list', data })
+    assert.equal(result.body.object, 'list')
+    assert.equal(result.body.data.length, expected.length)
+    for (const [index, [id, name, provider, policy, images, trains, retains, notice]] of expected.entries()) {
+      const model = result.body.data[index]
+      assert.deepEqual(model, {
+        id, name, policy, object: 'model', ...(images && { images: true }),
+        reasoning: id === GLM ? { supported_efforts: ['low', 'high', 'max'], default_effort: 'high' } : { supported_efforts: [], default_effort: null },
+        data_policy: { ...POLICY, provider, via: 'OpenRouter', trains_on_data: trains, retains_data: retains, notice: model.data_policy.notice }
+      })
+      assert.match(model.data_policy.notice, notice)
+      assert.match(model.data_policy.notice, /Os dados saem da sua rede.*OpenRouter.*Não envie senhas, dados pessoais nem código confidencial/)
+    }
     assert.ok(result.body.data.every(model => model.id.endsWith(':free')))
   }
   for (const headers of [{ Host: 'localhost.example' }, { Host: '127.0.0.1:bad' }, { Origin: '' }]) {
@@ -126,6 +137,7 @@ test('só o aceite exato libera a leitura e o envio', async t => {
     const denied = await error(await chat('{', headers), 403, 'data_exposure_not_accepted')
     assert.deepEqual(denied.data_policy, POLICY)
     assert.ok(denied.message.includes(NOTICE))
+  assert.doesNotMatch(denied.message, /NVIDIA/)
     assert.match(denied.message, /pessoa responsável autorizar.*X-Data-Exposure: accepted/)
   }
   const early = await raw(base, CHAT, {
@@ -179,7 +191,7 @@ test('repassa somente os campos permitidos, com preço zero e sem fallback', asy
     tool_choice: 'auto', parallel_tool_calls: false, max_tokens: 12, temperature: 0, top_p: 1, seed: 0
   }
   const response = await chat({
-    ...BASE, ...fields, reasoning_effort: 'medium', reasoning: { effort: 'low' },
+    ...BASE, ...fields, reasoning: { effort: 'low' },
     web_search: true, stream: false, extra: 'ignore'
   }, { ...HEADERS, 'Content-Type': 'application/json; charset=utf-8' })
   assert.equal(response.status, 200)
@@ -192,17 +204,24 @@ test('repassa somente os campos permitidos, com preço zero e sem fallback', asy
   assert.equal(calls[0].method, 'POST')
   assert.equal(calls[0].headers.authorization, 'Bearer ' + KEY)
   assert.equal(calls[0].headers['content-type'], 'application/json')
-  assert.deepEqual(calls[0].body, { ...BASE, ...fields, reasoning: { effort: 'medium' }, provider })
-  assert.equal(logs[0].model, ULTRA)
+  assert.deepEqual(calls[0].body, { ...BASE, ...fields, provider })
+  assert.equal(logs[0].model, SUPER)
   assert.equal(logs[0].status, 200)
   assert.ok(logs[0].durationMs >= 0)
   assert.ok(!JSON.stringify(logs).includes(KEY))
   assert.ok(!JSON.stringify(logs).includes(BASE.messages[0].content))
 
-  await (await chat()).json()
-  await (await chat({ ...BASE, model: SUPER })).json()
-  assert.deepEqual(calls[1].body, { ...BASE, reasoning: { effort: 'high' }, provider })
-  assert.deepEqual(calls[2].body, { ...BASE, model: SUPER, provider })
+  const glm = await chat({ ...BASE, model: GLM })
+  assert.equal(glm.status, 200)
+  assert.equal(glm.headers.get('x-data-policy'), 'leaves-network')
+  await glm.json()
+  assert.deepEqual(calls[1].body, { ...BASE, model: GLM, reasoning: { effort: 'high' }, provider: { ...provider, data_collection: 'deny' } })
+
+  const gemma = await chat({ ...BASE, model: GEMMA })
+  assert.equal(gemma.status, 200)
+  assert.equal(gemma.headers.get('x-data-policy'), 'leaves-network; retains-data')
+  await gemma.json()
+  assert.deepEqual(calls[2].body, { ...BASE, model: GEMMA, provider })
 })
 
 test('traduz erros do OpenRouter, preserva só Retry-After numérico e protege a chave', async t => {
@@ -274,7 +293,7 @@ test('desconectar o cliente cancela o upstream', { timeout: 3000 }, async t => {
   await closed.promise
   for (let i = 0; !logs.length && i < 20; i++) await delay(10)
   assert.equal(calls.length, 1)
-  assert.deepEqual(logs.map(entry => [entry.model, entry.status]), [[ULTRA, 499]])
+  assert.deepEqual(logs.map(entry => [entry.model, entry.status]), [[SUPER, 499]])
 })
 
 test('encaminha partes de texto e imagem somente para o modelo visual', async t => {
@@ -283,7 +302,10 @@ test('encaminha partes de texto e imagem somente para o modelo visual', async t 
     { type: 'text', text: 'Considere a imagem.' },
     { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=', detail: 'low' } },
   ] }]
-  await error(await chat({ model: ULTRA, messages }), 400, 'images_not_supported')
+  const rejected = await chat({ model: GLM, messages })
+  assert.equal(rejected.status, 400)
+  assert.equal((await rejected.json()).error.code, 'images_not_supported')
+  assert.equal(rejected.headers.get('x-data-policy'), 'leaves-network')
   assert.equal(calls.length, 0)
   assert.equal((await chat({ model: SUPER, messages })).status, 200)
   assert.deepEqual(calls[0].body.messages, messages)

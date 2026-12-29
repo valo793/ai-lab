@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom'
 import { Icon } from '../conversation'
 import { modelOption } from './models'
-import type { CustomModels, ModelInfo, ModelPolicy, ModelProvider } from './contract'
+import type { CustomModels, ModelInfo, ModelPolicy, ModelProvider, SavedModelKey } from './contract'
 
 const PROVIDERS: [ModelProvider, string][] = [
   ['openrouter', 'OpenRouter'], ['openai', 'OpenAI'], ['anthropic', 'Anthropic'],
@@ -28,6 +28,17 @@ export type ModelSettingsPreview = {
   model?: string
   error?: boolean
   searching?: boolean
+  otherKey?: boolean
+  savedKeyRefused?: boolean
+}
+
+const savedKeyRefusal = 'O provedor recusou a chave guardada. Cole uma nova.'
+
+function normalizedBase(base: string) {
+  if (!URL.canParse(base)) return undefined
+  const url = new URL(base)
+  if (url.protocol !== 'https:' || url.username || url.password || url.href.includes('?') || url.href.includes('#')) return undefined
+  return url.origin + url.pathname.replace(/\/+$/, '')
 }
 
 function suggest(key: string): ModelProvider | '' {
@@ -87,29 +98,51 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
   const listFocus = useRef('')
   const request = useRef(0)
   const editedProvider = useRef(false)
+  const focusKey = useRef(false)
   const [step, setStep] = useState<Step>(preview?.step ?? (startAdding ? 'key' : 'list'))
   const [provider, setProvider] = useState<ModelProvider | ''>(preview?.provider ?? '')
   const [base, setBase] = useState('')
   const [hasKey, setHasKey] = useState(false)
   const [visible, setVisible] = useState(false)
-  const [source, setSource] = useState('')
+  const [savedKeys, setSavedKeys] = useState<SavedModelKey[]>([])
+  const [otherKey, setOtherKey] = useState(Boolean(preview?.otherKey || preview?.savedKeyRefused))
+  const [defaultKey, setDefaultKey] = useState(Boolean(preview?.savedKeyRefused))
+  const [refused, setRefused] = useState(Boolean(preview?.savedKeyRefused))
   const [catalog, setCatalog] = useState<Catalog | undefined>(preview?.catalog)
   const [query, setQuery] = useState(preview?.model ?? '')
   const [active, setActive] = useState(-1)
   const [model, setModel] = useState(preview?.model ?? '')
   const [policy, setPolicy] = useState<ModelPolicy>('unknown')
   const [busy, setBusy] = useState<Busy | null>(preview?.searching ? 'discover' : null)
-  const [feedback, setFeedback] = useState<Feedback | null>(preview?.error ? failure({ code: 'invalid_key' }, 'key') : null)
+  const [feedback, setFeedback] = useState<Feedback | null>(preview?.savedKeyRefused ? { field: 'key', text: savedKeyRefusal } :
+    preview?.error ? failure({ code: 'invalid_key' }, 'key') : null)
   const [removing, setRemoving] = useState('')
   const [beforeSave, setBeforeSave] = useState<Set<string> | null>(null)
 
   const screen = settings.enabled ? step : 'list'
   const label = PROVIDERS.find(([value]) => value === provider)?.[1]
-  const sources = label ? models.filter(item => item.custom && item.data_policy?.provider === label) : []
+  const baseUrl = provider === 'other' ? normalizedBase(base.trim()) : undefined
+  const savedKey = savedKeys.find(item => item.provider === provider &&
+    (provider !== 'other' || (baseUrl && item.base_url === baseUrl)))
+  const usingSaved = Boolean(savedKey && !otherKey)
   const fresh = beforeSave && models.find(item => !beforeSave.has(item.id))?.id
-  const needsKey = !source && !catalog?.discovery_token
-  const locked = model.endsWith(':free') && (provider === 'openrouter' ||
-    (provider === 'other' && URL.canParse(base) && new URL(base).hostname === 'openrouter.ai'))
+  const needsKey = !usingSaved && !catalog?.discovery_token
+  const listKeys = settings.keys
+
+  useEffect(() => {
+    if (screen !== 'key') return
+    let current = true
+    listKeys().then(
+      result => { if (current) setSavedKeys(result.keys) },
+      () => { if (current) setSavedKeys([]) }
+    )
+    return () => { current = false }
+  }, [screen, listKeys])
+
+  const openRouter = provider === 'openrouter' ||
+    (provider === 'other' && URL.canParse(base) && new URL(base).hostname === 'openrouter.ai')
+  const catalogPolicy = (value: string) => catalog?.models.find(item => item.id === value)?.policy
+  const showPolicyHint = openRouter && model.endsWith(':free') && !catalogPolicy(model)
   const term = query.trim()
   const matches = useMemo(() => {
     const search = term.toLowerCase()
@@ -141,6 +174,10 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
 
   const attachKey = useCallback((input: HTMLInputElement | null) => {
     keyInput.current = input
+    if (input && focusKey.current) {
+      focusKey.current = false
+      input.focus()
+    }
     return () => {
       if (input) input.value = ''
       keyInput.current = null
@@ -199,7 +236,9 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
     editedProvider.current = false
     setProvider('')
     setBase('')
-    setSource('')
+    setOtherKey(false)
+    setDefaultKey(false)
+    setRefused(false)
     setCatalog(undefined)
     setQuery('')
     setModel('')
@@ -223,32 +262,40 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
     setStep('model')
   }
 
+  function replaceKey(refused = false) {
+    setOtherKey(true)
+    setRefused(refused)
+    setDefaultKey(refused)
+    setFeedback(refused ? { field: 'key', text: savedKeyRefusal } : null)
+    focusKey.current = !keyInput.current
+    keyInput.current?.focus()
+  }
+
   async function discover() {
     if (busy) return
     if (!provider) return setFeedback({ field: 'provider', text: 'Escolha o provedor da chave.' })
-    if (provider === 'other' && (!URL.canParse(base.trim()) || new URL(base.trim()).protocol !== 'https:')) {
+    if (provider === 'other' && !baseUrl) {
       return setFeedback({ field: 'base', text: 'Informe um endereço que comece com https://.' })
     }
     setFeedback(null)
-    if (source) {
-      clearKey()
-      openModels()
-      return
-    }
-    const key = takeKey()
-    if (!key) {
+    const key = usingSaved ? '' : (takeKey() ?? '')
+    if (!usingSaved && !key) {
       keyInput.current?.focus()
       return setFeedback({ field: 'key', text: 'Digite a chave do provedor.' })
     }
     const pending = ++request.current
     setBusy('discover')
     try {
-      const found = await settings.discover({ provider, base_url: provider === 'other' ? base.trim() : undefined, key })
+      const found = await settings.discover({
+        provider, base_url: provider === 'other' ? base.trim() : undefined, ...(usingSaved ? { key_from: 'saved' } : { key })
+      })
       if (pending === request.current) openModels(found)
     } catch (error) {
       if (pending !== request.current) return
       const issue = failure(error, provider === 'other' ? 'base' : 'key')
-      if (issue.code === 'upstream') {
+      if (usingSaved && issue.code === 'invalid_key') {
+        replaceKey(true)
+      } else if (issue.code === 'upstream') {
         openModels()
         setFeedback({ field: 'model', text: 'O provedor não enviou a lista. Digite o nome do modelo.' })
       } else {
@@ -263,6 +310,7 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
   function pick(value: string) {
     if (!value) return
     setModel(value)
+    setPolicy(catalogPolicy(value) ?? (openRouter && value.endsWith(':free') ? 'trains' : 'unknown'))
     setQuery(value)
     setActive(-1)
     setFeedback(null)
@@ -281,11 +329,20 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
     setBusy('save')
     setFeedback(null)
     try {
-      await settings.add({
-        provider, base_url: provider === 'other' ? base.trim() : undefined,
-        ...(source ? { key_from: source } : catalog?.discovery_token ? { discovery_token: catalog.discovery_token } : { key }),
-        model, name: catalog?.models.find(item => item.id === model)?.name, policy: locked ? 'trains' : policy
-      })
+      const input = {
+        provider, base_url: provider === 'other' ? base.trim() : undefined, model, name: catalog?.models.find(item => item.id === model)?.name, policy,
+        ...(savedKey && otherKey && defaultKey ? { default_key: true } : {})
+      }
+      try {
+        await settings.add({
+          ...input,
+          ...(catalog?.discovery_token ? { discovery_token: catalog.discovery_token } :
+            usingSaved ? { key_from: 'saved' } : { key })
+        })
+      } catch (error) {
+        if (!usingSaved || failure(error, 'policy').code !== 'discovery_expired') throw error
+        await settings.add({ ...input, key_from: 'saved' })
+      }
       if (pending !== request.current) return
       setBeforeSave(ids)
       setStep('list')
@@ -293,8 +350,12 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
       if (pending !== request.current) return
       const issue = failure(error, 'policy')
       setFeedback(issue)
-      if (issue.field === 'key') {
-        setSource('')
+      if (usingSaved && issue.code === 'invalid_key') {
+        replaceKey(true)
+        setStep('key')
+      } else if (issue.field === 'key' || issue.code === 'discovery_expired') {
+        setFeedback(issue.code === 'discovery_expired'
+          ? { field: 'key', text: 'Busque os modelos novamente com sua chave.' } : issue)
         setStep('key')
       } else if (issue.field === 'model' && issue.code === 'invalid_model') setStep('model')
       else if (issue.field === 'model') setFeedback({ field: 'policy', text: 'O provedor não respondeu. Tente adicionar o modelo de novo.' })
@@ -376,15 +437,27 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
 
   function keyField() {
     return <div>
-      {screen !== 'key' && <label htmlFor={`${id}-key`}>Chave de API</label>}
+      <div className="settings-key-head">
+        <label htmlFor={`${id}-key`}>Chave de API</label>
+        {screen === 'key' && savedKey && !refused && <button type="button" className="button-quiet" disabled={Boolean(busy)} onClick={() => {
+          clearKey()
+          setOtherKey(false)
+          setDefaultKey(false)
+          setFeedback(null)
+          heading.current?.focus()
+        }}>Voltar à chave guardada</button>}
+      </div>
       <div className="settings-key">
         <input id={`${id}-key`} ref={attachKey} type={visible ? 'text' : 'password'} autoComplete="off" spellCheck={false}
-          aria-label={screen === 'key' ? 'Chave de API' : undefined} placeholder="Cole aqui"
+          placeholder="Cole aqui"
           autoCapitalize="none" maxLength={4096} readOnly={Boolean(busy)} {...fieldError('key')}
           onChange={event => {
             const value = event.currentTarget.value.trim()
             setHasKey(Boolean(value))
-            if (screen === 'key' && !editedProvider.current) setProvider(suggest(value))
+            if (screen === 'key') {
+              setOtherKey(true)
+              if (!editedProvider.current) setProvider(suggest(value))
+            }
             if (feedback?.field === 'key') setFeedback(null)
           }} />
         <button type="button" className="icon-button" aria-label={visible ? 'Ocultar chave' : 'Mostrar chave'}
@@ -399,7 +472,7 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
   const submit = screen === 'key' ? discover : screen === 'model'
     ? () => pick(focused?.id ?? choices[0]?.id ?? term) : save
   const number = { key: 1, model: 2, data: 3 }
-  const title = { key: 'Cole a chave de API', model: 'Escolha o modelo', data: 'O que o provedor faz com o que você envia?' }
+  const title = { key: 'Escolha o provedor', model: 'Escolha o modelo', data: 'O que o provedor faz com o que você envia?' }
 
   return createPortal(<div className="settings-overlay">
     <section className="model-settings" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}
@@ -456,21 +529,26 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
             })}
           </ul>}
           {screen === 'key' && <div className="settings-fields">
-            {!source && keyField()}
-            <div role="radiogroup" aria-labelledby={`${id}-provider-label`} {...fieldError('provider')}>
-              <p className="settings-label" id={`${id}-provider-label`}>Provedor</p>
+            <div role="radiogroup" aria-labelledby={`${id}-step`} {...fieldError('provider')}>
               <div className="settings-providers">
                 {PROVIDERS.map(([value, name]) => <label className="settings-card" key={value} data-provider={value}>
                   <input type="radio" name={`${id}-provider`} checked={provider === value} disabled={Boolean(busy)}
                     aria-labelledby={`${id}-provider-${value}`}
-                    aria-describedby={value === 'other' ? `${id}-other-hint` : undefined}
+                    aria-describedby={value === 'other' || savedKeys.some(item => item.provider === value)
+                      ? `${id}-${value}-hint` : undefined}
                     onChange={() => {
                       editedProvider.current = true
+                      clearKey()
                       setProvider(value)
-                      setSource('')
+                      setOtherKey(false)
+                      setDefaultKey(false)
+                      setRefused(false)
                       setFeedback(null)
                     }} /><span id={`${id}-provider-${value}`}>{name}</span>
-                  {value === 'other' && <small id={`${id}-other-hint`}>Informe o endereço</small>}
+                  {value === 'other'
+                    ? <small id={`${id}-other-hint`}>{savedKey && provider === 'other' ? 'Chave guardada' : 'Informe o endereço'}</small>
+                    : savedKeys.some(item => item.provider === value) && <span className="settings-saved" id={`${id}-${value}-hint`}
+                      role="img" aria-label="Chave guardada"><Icon name="shieldCheck" /></span>}
                 </label>)}
               </div>
               {errorAt('provider')}
@@ -478,26 +556,34 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
             {provider === 'other' && <div>
               <label htmlFor={`${id}-base`}>Endereço do provedor</label>
               <input id={`${id}-base`} className="settings-input" type="url" placeholder="https://" autoComplete="off"
-                value={base} readOnly={Boolean(busy)} {...fieldError('base')} onChange={event => setBase(event.target.value)} />
+                value={base} readOnly={Boolean(busy)} {...fieldError('base')} onChange={event => {
+                  const address = event.target.value
+                  if (normalizedBase(address.trim()) !== baseUrl) {
+                    setDefaultKey(false)
+                    setOtherKey(hasKey)
+                  }
+                  setFeedback(null)
+                  setBase(address)
+                }} />
               {errorAt('base')}
             </div>}
-            {sources.length > 0 && <div className="settings-sources">
-              <label className="settings-source">
-                <input type="checkbox" checked={Boolean(source)} disabled={Boolean(busy)}
-                  onChange={event => {
-                    clearKey()
-                    setSource(event.target.checked ? sources[0].id : '')
-                    setFeedback(null)
-                  }} /> Usar a chave já guardada
-              </label>
-              {source && provider === 'other' && <p className="settings-hint">Informe o mesmo endereço usado no cadastro da chave.</p>}
-              {source && sources.length > 1 && <div className="settings-source-options" role="radiogroup" aria-label="Chave guardada">
-                {sources.map(item => <label className="settings-source" key={item.id}>
-                  <input type="radio" name={`${id}-source`} checked={source === item.id} disabled={Boolean(busy)}
-                    onChange={() => setSource(item.id)} />{item.name ?? item.id}
-                </label>)}
+            {usingSaved ? <div className="settings-in-use">
+              <p className="settings-source" role="status"><Icon name="shieldCheck" />
+                {savedKey?.ending ? 'Usando a chave final ' + savedKey.ending : 'Usando a chave guardada'}
+              </p>
+              <button type="button" className="button-quiet" disabled={Boolean(busy)}
+                onClick={() => replaceKey()}>Usar outra chave</button>
+            </div> : <>
+              {keyField()}
+              {savedKey && <div className="settings-sources">
+                <label className="settings-source">
+                  <input type="checkbox" checked={defaultKey} disabled={Boolean(busy)}
+                    aria-describedby={id + '-default-hint'} onChange={event => setDefaultKey(event.target.checked)} />
+                  Usar como padrão para {label} daqui em diante
+                </label>
+                <p className="settings-hint" id={id + '-default-hint'}>Os modelos já adicionados continuam com a chave atual.</p>
               </div>}
-            </div>}
+            </>}
           </div>}
           {screen === 'model' && <div>
             {!listed && !feedback && <p className="settings-hint" id={`${id}-manual`}>Digite o nome do modelo como aparece no provedor.</p>}
@@ -525,13 +611,13 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
             <div role="radiogroup" aria-labelledby={`${id}-step`} {...fieldError('policy')}>
               <div className="settings-policies">
                 {(Object.keys(LEVELS) as ModelPolicy[]).map(value => <label className="settings-card" key={value}>
-                  <input type="radio" name={`${id}-policy`} checked={(locked ? 'trains' : policy) === value}
-                    disabled={Boolean(busy) || (locked && value !== 'trains')} onChange={() => setPolicy(value)} />
+                  <input type="radio" name={`${id}-policy`} checked={policy === value}
+                    disabled={Boolean(busy)} onChange={() => setPolicy(value)} />
                   <span className="settings-policy-icon" data-policy={value}><Icon name={LEVELS[value].icon} /></span>
                   <span><strong>{LEVELS[value].label}</strong><small>{LEVELS[value].hint}</small></span>
                 </label>)}
               </div>
-              {locked && <p className="settings-hint">Os modelos :free do OpenRouter sempre guardam e treinam.</p>}
+              {showPolicyHint && <p className="settings-hint">Muitos modelos grátis treinam com o que você envia. Confira na página do modelo no OpenRouter antes de mudar.</p>}
               {errorAt('policy')}
             </div>
             {needsKey && keyField()}
@@ -543,7 +629,7 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
           {screen === 'list' && settings.enabled && <button type="button" className="primary" disabled={busy === 'remove'} onClick={start}>
             <Icon name="plus" />Adicionar modelo</button>}
           {screen !== 'list' && <button type="submit" className="primary settings-next"
-            disabled={Boolean(busy) || (screen === 'key' && (!provider || (!hasKey && !source))) ||
+            disabled={Boolean(busy) || (screen === 'key' && (!provider || (provider === 'other' && !baseUrl) || (!hasKey && !usingSaved))) ||
               (screen === 'model' && !term && !focused)} data-loading={Boolean(busy) || undefined}>
             {busy && <span className="settings-spinner" aria-hidden="true" />}
             <span role={busy ? 'status' : undefined}>{busy === 'discover' ? 'Buscando…' : busy === 'save' ? 'Adicionando…' :

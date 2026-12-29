@@ -40,6 +40,7 @@ fn disallowed() -> Error {
     )
 }
 
+#[derive(Default)]
 pub struct Programs {
     entries: HashMap<String, PathBuf>,
     npm_cli: Option<PathBuf>,

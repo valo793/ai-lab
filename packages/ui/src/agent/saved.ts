@@ -12,14 +12,14 @@ export const isRestored = (id: string) => id.startsWith(restoredPrefix)
 
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length
 
-export function pack(root: string, events: AgentEvent[]) {
-  const content = { versao: 1, raiz: root, eventos: events }
+export function pack(root: string | null, events: AgentEvent[]) {
+  const content = { versao: 1, raiz: root ?? '', eventos: events }
   if (bytes(content) <= sizeLimit) return content
   return { ...content, eventos: events.filter(event => event.type !== 'command_output') }
 }
 
 /** Gives saved events ids that cannot collide with the ones a new executor session hands out. */
-export function unpack(content: unknown, session_id: string): { root: string; events: AgentEvent[] } {
+export function unpack(content: unknown, session_id: string): { root: string | null; events: AgentEvent[] } {
   const { versao, raiz, eventos } = (content ?? {}) as { versao?: unknown; raiz?: unknown; eventos?: unknown }
   if (versao !== 1 || typeof raiz !== 'string' || !Array.isArray(eventos)) throw new Error('Conversa incompatível')
   const ids = new Map<string, string>()
@@ -35,7 +35,7 @@ export function unpack(content: unknown, session_id: string): { root: string; ev
     type: 'task_finished', session_id, task_id: event.task_id, seq: 0, status: 'cancelled', message: 'O app foi fechado antes do fim.',
   }))]
   return {
-    root: raiz,
+    root: raiz || null,
     events: ended.map((event, index) => {
       const next = { ...event, session_id, task_id: rename('task', event.task_id), seq: index - ended.length }
       if ('approval_id' in next) next.approval_id = rename('approval', next.approval_id)
@@ -65,7 +65,7 @@ export interface Open {
   session_id: string
   title: string
   project: string
-  root: string
+  root: string | null
   events: AgentEvent[]
   closed?: boolean
 }

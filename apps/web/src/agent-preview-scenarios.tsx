@@ -29,8 +29,8 @@ const diff = [
   ' ' + discountLines[conditionIndex + 1],
 ].join('\n')
 const models = [{ id: 'Modelo de demonstração', efforts: ['none', 'low', 'medium', 'high', 'xhigh'], default_effort: 'medium' }, { id: 'exemplo/Outro-Modelo-7B-Q4_K_M.gguf', efforts: ['none', 'high'], default_effort: 'high' },
-  { id: 'externo:exemplo/nemotron-3-ultra-550b-a55b:free', efforts: ['none', 'medium', 'high'], default_effort: 'high', data_policy: { provider: 'NVIDIA', trains_on_data: true,
-    notice: 'Os dados saem da sua rede. A NVIDIA e o OpenRouter recebem tudo o que for enviado: pedidos, trechos de arquivos e saídas de comandos. A NVIDIA guarda e usa para treinar modelos. Não envie senhas, dados pessoais nem código confidencial.' } }]
+  { id: 'externo:nvidia/nemotron-3.5-super-vl:free', name: 'Nemotron 3.5 Super VL', policy: 'trains' as const, images: true, efforts: [], default_effort: null, data_policy: { provider: 'NVIDIA', trains_on_data: true,
+    notice: 'Os dados saem da sua rede. O OpenRouter recebe e repassa o pedido. A NVIDIA guarda e usa para treinar modelos. Não envie senhas, dados pessoais nem código confidencial.' } }]
 const visionModels = models.map((model, index) => index === 0 ? { ...model, images: true } : model)
 const prompt = 'Corrija o desconto no limite mínimo e rode os testes.'
 const permissions: Permissions = { edit: true, execute: true, trusted_project: true }
@@ -41,7 +41,7 @@ function hasScenario(scenario: string | null) {
 
 function createMockPort(scenario: string | null): AgentPort {
   const listeners = new Set<(event: AgentEvent) => void>()
-  type DemoSession = { id: string; seq: number; task: string; permissions: Permissions; pending?: string; change?: string; timer?: ReturnType<typeof setTimeout> }
+  type DemoSession = { id: string; root: string | null; seq: number; task: string; permissions: Permissions; pending?: string; change?: string; timer?: ReturnType<typeof setTimeout> }
   const sessions = new Map<string, DemoSession>()
   const showDelivery = scenario !== null && Object.hasOwn(deliveryScenarios, scenario)
   let seed = hasScenario(scenario) || showDelivery
@@ -141,11 +141,17 @@ function createMockPort(scenario: string | null): AgentPort {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    async open_session({ root }) {
+    async open_session({ root = null }) {
       const id = crypto.randomUUID()
       const readOnly = { edit: false, execute: false, trusted_project: false }
-      sessions.set(id, { id, seq: 0, task: '', permissions: readOnly })
+      sessions.set(id, { id, root, seq: 0, task: '', permissions: readOnly })
       return { session_id: id, root, permissions: readOnly }
+    },
+    async attach_root({ session_id, root }) {
+      const session = sessions.get(session_id)!
+      session.root = root
+      session.permissions = { edit: false, execute: false, trusted_project: false }
+      return { session_id, root, permissions: session.permissions }
     },
     async set_permissions({ session_id, ...next }) {
       sessions.get(session_id)!.permissions = next
@@ -158,7 +164,10 @@ function createMockPort(scenario: string | null): AgentPort {
 
       const direct = seed
       seed = false
-      if (direct && showDelivery) {
+      if (!session.root) {
+        emit(session, 'assistant_text', { text: 'Olá! Como posso ajudar?' })
+        finish(session, 'completed')
+      } else if (direct && showDelivery) {
         emit(session, 'approval_requested', { approval_id: 'demo-html', call_id: 'html', kind: 'change',
           change: { path: demoPage, action: 'create', added: demoHtml.split('\n').length, removed: 0,
             diff: '@@ -0,0 +1,9 @@\n' + demoHtml.split('\n').map(line => '+' + line).join('\n') } })
@@ -254,36 +263,50 @@ const configurations: Record<string, ModelSettingsPreview | null> = {
   'configuracoes-dados': { step: 'data', provider: 'openai', catalog: demoCatalog, model: 'modelo-rapido' },
   'configuracoes-erro': { step: 'key', provider: 'openai', error: true },
   'configuracoes-buscando': { step: 'key', provider: 'openai', searching: true },
+  'configuracoes-chave-guardada': { step: 'key', provider: 'openai' },
+  'configuracoes-outra-chave': { step: 'key', provider: 'openai', otherKey: true },
+  'configuracoes-chave-recusada': { step: 'key', provider: 'openai', savedKeyRefused: true },
   'configuracoes-semservico': null
 }
 
 function useDemoModels(scenario: string | null) {
   const [custom, setCustom] = useState<ModelInfo[]>(() => ['configuracoes-vazia', 'configuracoes-semservico'].includes(scenario ?? '') ? [] : [
-    { ...models[2], name: 'Nemotron Ultra', policy: 'trains' },
+    models[2],
     { id: 'externo:custom/openai', name: 'Modelo de exemplo', custom: true,
       policy: 'retains', efforts: [], default_effort: null, data_policy: { ...demoPolicy, trains_on_data: false } },
     { id: 'externo:custom/gemini', name: 'Gemini de exemplo', custom: true, policy: 'no_retention',
       efforts: [], default_effort: null, data_policy: { ...demoPolicy, provider: 'Google Gemini', trains_on_data: false } }
   ])
+  const [saved, setSaved] = useState<Awaited<ReturnType<CustomModels['keys']>>['keys']>(() =>
+    ['configuracoes-chave-guardada', 'configuracoes-outra-chave', 'configuracoes-chave-recusada'].includes(scenario ?? '')
+      ? [{ provider: 'openai', ending: 'a1b2' }] : []
+  )
   const settings: CustomModels = {
     enabled: scenario !== 'configuracoes-semservico',
-    async discover({ provider, key }) {
-      if (key === 'sk-recusada') {
+    async keys() { return { keys: saved } },
+    async discover({ provider, key, key_from }) {
+      if (key === 'sk-recusada' || (key_from === 'saved' && scenario === 'configuracoes-chave-recusada')) {
         throw { code: 'invalid_key', message: 'O provedor recusou a chave.' }
       }
       if (key === 'sk-sem-lista') throw { code: 'upstream', message: 'Não foi possível buscar modelos.' }
       if (provider === 'other') return { models: [], manual: true, discovery_token: 'demo' }
       if (provider === 'openrouter') return {
-        models: [{ id: 'demo/modelo:free', name: 'Modelo grátis' }], discovery_token: 'demo'
+        models: [
+          { id: 'z-ai/glm-5.3:free', name: 'GLM 5.3', policy: 'no_retention' },
+          { id: 'demo/modelo:free', name: 'Modelo grátis' }
+        ], discovery_token: 'demo'
       }
       return demoCatalog
     },
-    async add({ model, name, policy, provider, key, key_from, discovery_token }) {
+    async add({ model, name, policy, provider, base_url, key, key_from, discovery_token, default_key }) {
+      const matching = (item: (typeof saved)[number]) => item.provider === provider && item.base_url === base_url
       if (key === 'sk-recusada') throw { code: 'invalid_key', message: 'O provedor recusou a chave.' }
-      const validSource = key_from && custom.some(item => item.id === key_from && item.custom &&
-        item.data_policy?.provider === demoProviders[provider])
+      const validSource = key_from === 'saved' && saved.some(matching)
       if (!key && discovery_token !== demoCatalog.discovery_token && !validSource) {
         throw { code: 'invalid_key_source', message: 'Escolha uma chave do mesmo provedor e endereço.' }
+      }
+      if (default_key || !saved.some(matching)) {
+        setSaved(items => [...items.filter(item => !matching(item)), { provider, base_url, ending: null }])
       }
       setCustom(items => [...items, {
         id: 'externo:custom/' + crypto.randomUUID(), name: name ?? model, custom: true,

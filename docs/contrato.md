@@ -59,7 +59,11 @@ Todos com `session_id`, `task_id`, `seq` crescente e `type`:
 `completed` significa só que o modelo encerrou. A interface não diz que o bug foi resolvido sem um `command_finished` com `exit_code` 0 depois da última mudança.
 
 ## Ações (interface → executor)
-`open_session {root, history?: [{prompt, reply}]}` → `{session_id, root, permissions}` · `set_permissions {session_id, edit, execute, trusted_project}` · `start_task {session_id, prompt, model, effort?, data_exposure_accepted?}` → `{task_id}` · `resolve_approval {approval_id, decision: "approve"|"deny"}` · `cancel_task {task_id}` · `revert_change {change_id}` · `close_session {session_id}`
+
+A pasta é opcional. O primeiro envio abre a sessão se nenhuma estiver aberta. Sem pasta, o modelo recebe uma instrução de assistente geral e nenhuma ferramenta. O executor recusa chamadas inventadas antes de acessar arquivos ou executar comandos.
+
+Um caminho só pode vir do seletor. Adicionar uma pasta a uma conversa em andamento mantém o identificador e o histórico da sessão. Isso exige que a tarefa anterior tenha terminado, começa em só leitura e pede novo aceite para modelos de fora da rede.
+`open_session {root?: string | null, history?: [{prompt, reply}]}` → `{session_id, root, permissions}` · `attach_root {session_id, root}` → `{session_id, root, permissions}` · `set_permissions {session_id, edit, execute, trusted_project}` · `start_task {session_id, prompt, model, effort?, data_exposure_accepted?}` → `{task_id}` · `resolve_approval {approval_id, decision: "approve"|"deny"}` · `cancel_task {task_id}` · `revert_change {change_id}` · `close_session {session_id}`
 
 Em JSON e TypeScript, os nomes são exatamente estes, em `snake_case`.
 
@@ -136,8 +140,8 @@ guardam os metadados do anexo. Para usar o conteúdo em uma tarefa retomada,
 o usuário deve reenviar o arquivo.
 
 ## Conversas guardadas
-Só existem com `AI_LAB_CONVERSAS_URL` (sempre `http://127.0.0.1:porta`, por túnel SSH); sem ela, a conversa dura até fechar o app. Quem fala com o serviço (`crates/conversas`) é o Rust, nunca a página. O conteúdo é `{versao: 1, raiz, eventos}`.
-Uma conversa guardada abre só para leitura. Para continuar, o usuário confirma a pasta: o caminho que veio do servidor não abre nada sozinho, e as permissões voltam para leitura. Mudanças antigas não podem mais ser desfeitas.
+Só existem com `AI_LAB_CONVERSAS_URL` (sempre `http://127.0.0.1:porta`, por túnel SSH); sem ela, a conversa dura até fechar o app. Quem fala com o serviço (`crates/conversas`) é o Rust, nunca a página. O conteúdo é `{versao: 1, raiz, eventos}`. Conversas sem pasta são guardadas com `raiz: ""` e aparecem como **Conversa** na lista.
+Uma conversa guardada abre só para leitura. **Continuar** abre direto quando a conversa não tem pasta. Com pasta, o caminho precisa ter sido escolhido pelo seletor durante a execução atual. Caso contrário, o app pede a confirmação da pasta. As permissões voltam para só leitura e mudanças antigas não podem mais ser desfeitas.
 Se a conversa mudou em outro lugar, o app guarda uma cópia em vez de sobrescrever.
 
 ## Cadastro de modelos externos
@@ -145,14 +149,25 @@ Se a conversa mudou em outro lugar, o app guarda uma cópia em vez de sobrescrev
 O serviço de modelos oferece estas rotas JSON com as mesmas regras de Host e Origin
 de `/v1/models`:
 
-- `POST /v1/custom-models/discover` recebe `provider`, `base_url` opcional e `key`.
-  Retorna `{models: [{id, name}]}` ou `{models: [], manual: true}` quando o provedor
-  não oferece catálogo. Com `remember: true`, também retorna um `discovery_token`
-  válido por até cinco minutos e vinculado ao destino. O app usa esse token para
-  salvar após a busca sem reenviar a chave.
+- `GET /v1/custom-models/keys` retorna `{keys: [{provider, base_url?, ending}]}`.
+  Cada provedor e endereço tem uma chave padrão. Só o endereço de Outro aparece
+  em `base_url`. `ending` contém os quatro últimos caracteres quando a chave tem
+  pelo menos 20 caracteres, ou `null`. Um serviço antigo pode responder 404 e o
+  app segue sem chaves guardadas.
+- `POST /v1/custom-models/discover` recebe `provider`, `base_url` opcional e
+  `key` ou `key_from: 'saved'`. Retorna `{models: [{id, name}]}` ou
+  `{models: [], manual: true}` quando o provedor não oferece catálogo.
+  Com `remember: true`, também retorna `discovery_token`, válido por cinco minutos.
 - `POST /v1/custom-models` recebe `provider`, `base_url` opcional, `model`, `name`
-  opcional e `policy`. A credencial é `key`, `discovery_token` ou `key_from`
-  com o ID de um cadastro do mesmo provedor e endereço. Retorna 201 com os metadados.
+  opcional e `policy`. Envie uma única credencial: `key`, `discovery_token`
+  ou `key_from` com `'saved'` ou com o ID de um modelo do mesmo provedor e endereço.
+  Retorna o modelo cadastrado com status 201.
+- A primeira chave vira padrão. Envie `default_key: true` para trocar o padrão
+  dos próximos cadastros. Os modelos existentes continuam com suas chaves.
+  Para entradas antigas, vale a mais recente. Ao apagar o modelo com a chave
+  padrão, a preferência passa para outro com a mesma chave ou para o mais
+  recente do grupo. A chave do servidor serve de padrão do OpenRouter quando
+  o usuário ainda não definiu outra ou apagou todos os modelos do grupo.
 - `DELETE /v1/custom-models/<id>` recebe o ID completo retornado no cadastro,
   inclusive o prefixo `custom/`. Retorna 204.
 - `GET /v1/models` inclui os cadastrados com `name`, `custom: true`, `provider`,
@@ -162,9 +177,18 @@ de `/v1/models`:
 Os valores de `provider` são `openrouter`, `openai`, `anthropic`, `gemini`, `groq`,
 `mistral` e `other`. Para `other`, informe uma `base_url` HTTPS compatível com a API
 da OpenAI. O nível aceita `trains`, `retains`, `no_retention` e `unknown` (padrão).
-`unknown` indica que se deve presumir retenção e treino. Modelos OpenRouter
-terminados em `:free` são classificados como `trains`. Todos anunciam
-`leaves_network: true`.
+O cadastro respeita o nível informado. `unknown` indica que se deve presumir
+retenção e treino. Na busca do OpenRouter, os modelos do catálogo fixo também
+trazem `policy`. A tela usa esse nível como sugestão editável. Para um modelo
+`:free` do OpenRouter sem indicação no catálogo, a sugestão é `trains`.
+
+O catálogo fixo de `GET /v1/models` informa `name`, `policy` e `data_policy` por
+modelo. Todos os modelos externos anunciam `leaves_network: true`. Nas respostas
+do chat, `X-Data-Policy` começa com `leaves-network; trains-on-data; retains-data`
+e reflete o nível assim que o serviço identifica o modelo. Para `retains`,
+omite `trains-on-data`. Para `no_retention`, envia apenas `leaves-network`.
+O serviço envia `provider.data_collection: 'deny'` ao OpenRouter quando o nível
+é `no_retention`.
 
 No serviço de conversas, `GET /cofre` retorna `{version, block}`. O estado inicial é
 `{version: 0, block: ""}`. `PUT /cofre` recebe os mesmos campos, com um bloco opaco

@@ -68,6 +68,7 @@ impl ModelClient for Script {
         &'a self,
         _: &'a str,
         messages: &'a [Value],
+        _project_tools: bool,
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(async move {
             let call = |id, name, args| {
@@ -175,7 +176,7 @@ async fn demo() -> Result<()> {
     let automatic = args.yes;
     if automatic
         && !session
-            .root()
+            .require_root()?
             .resolve(Some(".ai-lab-descartavel"), false)
             .is_ok_and(|path| path.is_file())
     {

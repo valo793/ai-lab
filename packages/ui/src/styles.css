@@ -177,6 +177,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .welcome .letter-star { width: clamp(96px, 100vh - 400px, 240px); margin: 0 auto 8px; }
 .welcome h2 { margin: 0 0 8px; font: 600 27px/1.25 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif; letter-spacing: -.02em; }
 .welcome > p { text-wrap: balance; max-width: 46ch; margin: 0 auto 24px; color: var(--muted); }
+.welcome > .button-quiet { margin-top: 14px; }
+.welcome:has(> .button-quiet) .letter-star { width: clamp(96px, 100vh - 552px, 240px); }
 .welcome > p strong { color: var(--text); font-weight: 600; }
 .suggestions { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; text-align: left; }
 .suggestions button { text-align: left; display: grid; justify-content: stretch; justify-items: start; align-content: start; gap: 4px; padding: 14px; background: var(--surface); border-color: var(--line); border-radius: 14px; }

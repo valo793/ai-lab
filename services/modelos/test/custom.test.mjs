@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, get } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -103,7 +103,7 @@ test('cadastra e remove modelos, vincula a chave ao destino e exige aceite sem t
     async requestProvider(entry, path, _signal, payload) {
       requests.push({ entry, path, payload })
       const body = path === '/models'
-        ? { data: [{ id: 'demo:free', name: 'Demo' }, { id: key, name: 'Eco' }] }
+        ? { data: [{ id: 'demo:free', name: 'Demo' }, { id: 'z-ai/glm-5.3:free', name: 'GLM 5.3' }, { id: key, name: 'Eco' }] }
         : { choices: [{ message: { content: reflected ? key : 'Resposta simulada' } }] }
       return Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), { statusCode: 200 })
     }
@@ -116,12 +116,15 @@ test('cadastra e remove modelos, vincula a chave ao destino e exige aceite sem t
     const response = await fetch(root + '/v1/' + path, { method, headers, body: JSON.stringify(body) })
     const raw = await response.text()
     assert.equal(raw.includes(key), false)
-    return { status: response.status, data: raw && JSON.parse(raw) }
+    return { status: response.status, headers: response.headers, data: raw && JSON.parse(raw) }
   }
   const credentials = { provider: 'openrouter', key }
   assert.equal((await call('custom-models/discover', { body: credentials, origin: true })).status, 403)
   const found = await call('custom-models/discover', { body: { ...credentials, remember: true } })
-  assert.deepEqual(found.data.models, [{ id: 'demo:free', name: 'Demo' }])
+  assert.deepEqual(found.data.models, [
+    { id: 'demo:free', name: 'Demo' },
+    { id: 'z-ai/glm-5.3:free', name: 'GLM 5.3', policy: 'no_retention' }
+  ])
   const created = await call('custom-models', { body: {
     provider: 'openrouter', discovery_token: found.data.discovery_token,
     model: 'demo:free', policy: 'no_retention'
@@ -129,7 +132,9 @@ test('cadastra e remove modelos, vincula a chave ao destino e exige aceite sem t
   assert.equal(created.status, 201)
   const { id, data_policy } = created.data
   assert.equal(data_policy.leaves_network, true)
-  assert.equal(created.data.policy, 'trains')
+  assert.equal(created.data.policy, 'no_retention')
+  assert.equal(data_policy.trains_on_data, false)
+  assert.equal(data_policy.retains_data, false)
   assert.equal((await call('custom-models', { body: {
     provider: 'openai', key_from: id, model: 'demo'
   } })).status, 400)
@@ -142,13 +147,19 @@ test('cadastra e remove modelos, vincula a chave ao destino e exige aceite sem t
   const chat = { model: id, messages: [{ role: 'user', content: 'Teste' }] }
   assert.equal((await call('chat/completions', { body: chat })).status, 403)
   assert.equal(requests.length, 1)
-  assert.equal((await call('chat/completions', { body: chat, accept: true })).status, 200)
+  const result = await call('chat/completions', { body: chat, accept: true })
+  assert.equal(result.status, 200)
+  assert.equal(result.headers.get('x-data-policy'), 'leaves-network')
   assert.equal(requests.at(-1).payload.model, 'demo:free')
+  assert.deepEqual(requests.at(-1).payload.provider, { data_collection: 'deny' })
+  const unknown = await call('chat/completions', { body: { ...chat, model: reused.data.id }, accept: true })
+  assert.equal(unknown.status, 200)
+  assert.equal(unknown.headers.get('x-data-policy'), 'leaves-network; trains-on-data; retains-data')
   assert.equal(Object.hasOwn(requests.at(-1).payload, 'provider'), false)
   reflected = true
   assert.equal((await call('chat/completions', { body: chat, accept: true })).status, 502)
   offline = true
-  assert.equal((await call('models')).data.data.length, 2)
+  assert.equal((await call('models')).data.data.length, 3)
   assert.equal((await call('custom-models/' + id, { method: 'DELETE' })).status, 503)
   offline = false
   assert.equal(entries.length, 2)
@@ -185,4 +196,98 @@ test('explica a recusa do provedor e adapta o limite de resposta da OpenAI', asy
   }
   assert.equal(sent.max_completion_tokens, 16)
   assert.equal(Object.hasOwn(sent, 'max_tokens'), false)
+})
+
+test('chaves guardadas respeitam o padrão, o endereço e a exclusão', async t => {
+  const serverKey = 'sk-or-segredo-servidor-srvr'
+  const firstKey = 'sk-segredo-mais-antigo-aaaa'
+  const legacyKey = 'sk-segredo-ja-cadastrado-bbbb'
+  const freshKey = 'sk-segredo-chave-nova-cccc'
+  const legacyId = 'custom/00000000-0000-4000-8000-000000000001'
+  const legacy = {
+    provider: 'openai', url: 'https://api.openai.com/v1', id: legacyId,
+    key: legacyKey, model: 'legado', name: 'Legado', policy: 'unknown'
+  }
+  let entries = [{ ...legacy, id: legacyId.replace(/1$/, '2'), key: firstKey }, legacy]
+  let requestedKey
+  const logs = []
+  const root = await listen(t, createApp({
+    apiKey: serverKey,
+    vault: {
+      async load() { return { entries: structuredClone(entries) } },
+      async save(snapshot) { entries = snapshot.entries; return 'saved' }
+    },
+    async requestProvider(entry) {
+      requestedKey = entry.key
+      return Object.assign(Readable.from([Buffer.from('{"data":[]}')]), { statusCode: 200 })
+    },
+    log: value => logs.push(value)
+  }))
+  async function call(route, { method = 'GET', body, headers } = {}) {
+    const response = await fetch(root + '/v1/custom-models' + route, {
+      method, headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body)
+    })
+    const raw = await response.text()
+    for (const secret of [serverKey, firstKey, legacyKey, freshKey]) assert.ok(!raw.includes(secret))
+    return { status: response.status, data: raw ? JSON.parse(raw) : null }
+  }
+  async function add(provider, credential, options = {}) {
+    const reply = await call('', { method: 'POST', body: { provider, model: 'modelo', ...credential, ...options } })
+    assert.equal(reply.status, 201)
+    return reply.data.id
+  }
+  async function discover(provider, options = {}) {
+    return call('/discover', { method: 'POST', body: { provider, key_from: 'saved', ...options } })
+  }
+  async function remove(id) {
+    assert.equal((await call('/' + id, { method: 'DELETE' })).status, 204)
+  }
+  const keys = async () => (await call('/keys')).data.keys
+  assert.deepEqual(await keys(), [
+    { provider: 'openai', ending: 'bbbb' }, { provider: 'openrouter', ending: 'srvr' }
+  ])
+  assert.equal((await call('/keys', { headers: { Origin: 'https://example.test' } })).status, 403)
+  // fetch não deixa trocar o Host.
+  const strange = await new Promise((resolve, reject) => get(root + '/v1/custom-models/keys', { headers: { Host: 'example.test' } },
+    response => { response.resume(); resolve(response.statusCode) }).on('error', reject))
+  assert.equal(strange, 403)
+  assert.equal((await call('/ausente')).status, 404)
+  assert.equal((await discover('openai', { key: freshKey })).status, 400)
+  assert.equal((await call('', { method: 'POST', body: {
+    provider: 'openai', key_from: 'saved', key: freshKey, model: 'modelo'
+  } })).status, 400)
+
+  const alternate = await add('openai', { key: freshKey })
+  assert.equal(entries.find(entry => entry.id === legacyId).default, true)
+  assert.equal((await discover('openai')).status, 200)
+  assert.equal(requestedKey, legacyKey)
+  const usingLegacy = await add('openai', { key_from: 'saved' })
+  assert.equal(entries.find(entry => entry.id === usingLegacy).key, legacyKey)
+  await remove(legacyId)
+  assert.equal(entries.find(entry => entry.id === usingLegacy).default, true)
+  await remove(usingLegacy)
+  assert.equal(entries.find(entry => entry.id === alternate).default, true)
+  assert.equal((await keys()).find(item => item.provider === 'openai').ending, 'cccc')
+
+  const routerAlternate = await add('openrouter', { key: 'outra-chave-router' })
+  assert.equal((await discover('openrouter')).status, 200)
+  assert.equal(requestedKey, serverKey)
+  const routerDefault = await add('openrouter', { key: 'outra-chave-router' }, { default_key: true })
+  assert.equal((await keys()).find(item => item.provider === 'openrouter').ending, null)
+  await remove(routerDefault)
+  assert.equal(entries.find(entry => entry.id === routerAlternate).default, true)
+  await remove(routerAlternate)
+  assert.equal((await keys()).find(item => item.provider === 'openrouter').ending, 'srvr')
+
+  await add('other', { key: 'chave-outro-a' }, { base_url: 'https://example.com/a/' })
+  await add('other', { key: 'chave-outro-b' }, { base_url: 'https://example.com/b' })
+  assert.deepEqual((await keys()).filter(item => item.provider === 'other'), [
+    { provider: 'other', base_url: 'https://example.com/a', ending: null },
+    { provider: 'other', base_url: 'https://example.com/b', ending: null }
+  ])
+  assert.equal((await discover('other', { base_url: 'https://example.com/a' })).status, 200)
+  assert.equal(requestedKey, 'chave-outro-a')
+  assert.equal((await discover('other', { base_url: 'https://example.com/c' })).status, 400)
+  assert.ok(!JSON.stringify(logs).includes(serverKey))
+  assert.ok(!JSON.stringify(logs).includes(legacyKey))
 })

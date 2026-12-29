@@ -74,7 +74,17 @@ impl ModelClient for Script {
         &'a self,
         _: &'a str,
         messages: &'a [Value],
+        project_tools: bool,
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
-        Box::pin(async move { next(messages) })
+        Box::pin(async move {
+            if project_tools {
+                next(messages)
+            } else {
+                Ok(Reply {
+                    content: Some("Olá! Como posso ajudar?".into()),
+                    tool_calls: vec![],
+                })
+            }
+        })
     }
 }

@@ -15,6 +15,36 @@ DADOS_PASTA=./dados-exemplo PORT=18095 npm start -w @ai-lab/dados
 
 No PowerShell, defina antes `$env:DADOS_PASTA` e `$env:PORT`. O exemplo também cria a pasta `dados-exemplo-estado`, com notebooks prontos. O aplicativo mostra as áreas Workspace e Dados quando `AI_LAB_DADOS_URL` aponta para o serviço, por exemplo `http://127.0.0.1:18095`.
 
+## Receber cópias de fontes reais
+
+Com `DADOS_ENTRADA` no lugar de `DADOS_PASTA`, o serviço começa vazio e recebe cópias. Ele nunca se conecta à fonte: um coletor, que roda ao lado dela, lê as colunas escolhidas e envia. Assim o serviço não guarda a senha do banco nem precisa alcançar a rede dele.
+
+O [coletor](coletor/coletor.py) usa só o Python e lê PostgreSQL e SQLite. No PostgreSQL ele abre uma transação de leitura, em que o banco recusa qualquer escrita. No SQLite ele lê uma cópia do arquivo.
+
+```bash
+python3 coletor.py configuracao.json --conferir
+python3 coletor.py configuracao.json
+```
+
+O primeiro comando mostra quantas linhas viriam de cada tabela, sem enviar nada. Agende o segundo para repetir a cada poucos minutos. A configuração fica assim, com caminhos relativos a ela:
+
+```json
+{
+  "destino": "http://127.0.0.1:18095",
+  "chave": "chave-de-envio",
+  "pacote": "pacote.json",
+  "parametros": { "usuario": "42" },
+  "conexoes": {
+    "banco": { "tipo": "postgres", "comando": ["psql", "-d", "loja"] },
+    "fila": { "tipo": "sqlite", "arquivo": "/srv/loja/fila.sqlite" }
+  }
+}
+```
+
+O pacote descreve a fonte: camadas, tabelas e conceitos, como no `catalogo.json`. Cada camada diz a `conexao`, e cada tabela traz a `consulta` que a preenche e os `tipos` das colunas. No PostgreSQL, a consulta usa os parâmetros como `:'usuario'`. As consultas não são enviadas.
+
+Cada envio troca a fonte inteira de uma vez. Se algo no pacote falhar, a cópia anterior continua no ar. O aplicativo mostra a hora da última cópia e avisa quando elas param por mais de uma hora.
+
 ## Pasta de dados
 
 O arquivo `catalogo.json` descreve as fontes, as camadas, as tabelas e os conceitos. Veja [o exemplo](exemplo/catalogo.json). Uma camada pode ser um banco DuckDB (`duckdb`) ou arquivos Parquet (`parquet`) e JSON (`json`). Tabelas do banco que o catálogo não descreve também aparecem.
@@ -23,7 +53,10 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 
 | Variável | Para que serve |
 | --- | --- |
-| `DADOS_PASTA` | Pasta com o `catalogo.json`. Obrigatória. |
+| `DADOS_PASTA` | Pasta pronta, com o `catalogo.json`. |
+| `DADOS_ENTRADA` | Pasta onde o serviço guarda as cópias que recebe. Use esta ou `DADOS_PASTA`. |
+| `DADOS_CHAVE_ARQUIVO` | Arquivo com a chave de envio, de pelo menos 32 caracteres. Obrigatória com `DADOS_ENTRADA`. |
+| `DADOS_MEMORIA` | Quanto o DuckDB pode usar. O padrão é `512MB`. |
 | `DADOS_ESTADO` | Pasta onde ficam as escolhas da pessoa (`decisoes.json`) e o workspace (`workspace.sqlite`). O padrão é o nome da pasta de dados com `-estado` no fim. Deixe fora da pasta de dados. |
 | `PORT` e `DADOS_ENDERECO` | Porta e endereço do serviço. O padrão é `127.0.0.1:8080`. |
 
@@ -32,6 +65,7 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 | Rota | Resposta |
 | --- | --- |
 | `GET /health` | Indica se o serviço está no ar. |
+| `PUT /v1/fontes` | Troca a cópia de uma fonte. Exige `Authorization: Bearer <chave>` e o corpo em gzip. |
 | `GET /v1/catalogo` | Conceitos, fontes, camadas e tabelas. |
 | `GET /v1/itens/{id}` | Um conceito ou uma tabela, com campos, 20 linhas de amostra e ligações. |
 | `PUT /v1/itens/{id}/decisao` | Guarda a escolha enviada em `{"opcao": "…"}`. |

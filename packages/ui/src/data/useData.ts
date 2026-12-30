@@ -39,12 +39,8 @@ export function useData(port: DataPort | undefined, open: boolean) {
     }
   }, [port, select])
 
-  const started = useRef(false)
-  useEffect(() => {
-    if (!open || started.current) return
-    started.current = true
-    void load()
-  }, [open, load])
+  // Sources change while the app is open, so each visit reads them again.
+  useEffect(() => { if (open) void load() }, [open, load])
 
   async function decide(id: string, option: string) {
     if (!port || deciding) return

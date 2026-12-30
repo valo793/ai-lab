@@ -24,7 +24,7 @@ export type Cell = TextCell | SqlCell
 export interface NotebookDraft { titulo: string; descricao: string; pasta: string | null; celulas: Cell[] }
 export interface Notebook extends NotebookDraft { id: string; revisao: number; alterado_em: string }
 export type ResultColumn = Pick<DataField, 'nome' | 'tipo' | 'formato'>
-export interface QueryResult { colunas: ResultColumn[]; linhas: DataValue[][]; /** There were more rows than these. */ cortado: boolean; usa: UsedData[] }
+export interface QueryResult { colunas: ResultColumn[]; linhas: DataValue[][]; /** There were more rows than these. */ cortado: boolean; usa: UsedData[]; /** Oldest copy among the sources it read. */ atualizado_em?: string }
 
 export interface Question {
   pergunta: string

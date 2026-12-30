@@ -17,10 +17,23 @@ jobs:
         run: |
           docker buildx build --platform linux/amd64 --load --file crates/conversas/Dockerfile --tag conversas:scan .
           docker buildx build --platform linux/amd64 --load --file services/modelos/Dockerfile --tag modelos:scan .
+          docker buildx build --platform linux/amd64 --load --file services/dados/Dockerfile --tag dados:scan .
       - name: Start modelos as in production
         run: |
           docker run --detach --name modelos --read-only --cap-drop ALL --publish 127.0.0.1:18094:8080 modelos:scan
           curl --fail --silent --retry 10 --retry-delay 1 --retry-all-errors http://127.0.0.1:18094/health
+      - name: Start dados as in production and send it a copy
+        run: |
+          openssl rand -hex 32 > chave && chmod 444 chave
+          docker run --detach --name dados --read-only --cap-drop ALL --tmpfs /tmp:size=64m,noexec,nosuid --memory 768m \
+            --volume dados:/data --volume "$PWD/chave:/run/secrets/chave:ro" --env DADOS_CHAVE_ARQUIVO=/run/secrets/chave \
+            --publish 127.0.0.1:18095:8080 dados:scan
+          curl --fail --silent --retry 10 --retry-delay 1 --retry-all-errors http://127.0.0.1:18095/health
+          gzip --stdout services/dados/test/pacote.json | curl --fail --silent --request PUT --header "Authorization: Bearer $(cat chave)" \
+            --header 'Content-Type: application/json' --header 'Content-Encoding: gzip' --data-binary @- http://127.0.0.1:18095/v1/fontes
+          docker restart dados
+          curl --fail --silent --retry 10 --retry-delay 1 --retry-all-errors --header 'Content-Type: application/json' \
+            --data '{"sql":"SELECT sum(valor) FROM meu.vendas"}' http://127.0.0.1:18095/v1/consulta | grep --fixed-strings '[[42]]'
       - uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
         with:
           image-ref: conversas:scan
@@ -31,6 +44,13 @@ jobs:
       - uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
         with:
           image-ref: modelos:scan
+          format: table
+          exit-code: '1'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+      - uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          image-ref: dados:scan
           format: table
           exit-code: '1'
           severity: HIGH,CRITICAL
@@ -62,3 +82,4 @@ jobs:
           }
           publish ai-lab crates/conversas/Dockerfile
           publish ai-lab-modelos services/modelos/Dockerfile
+          publish ai-lab-dados services/dados/Dockerfile

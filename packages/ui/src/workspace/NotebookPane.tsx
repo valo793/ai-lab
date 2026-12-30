@@ -3,7 +3,7 @@ import { Notice, Select } from '../controls'
 import { Icon } from '../conversation'
 import { Markdown } from '../Markdown'
 import { Rows } from '../data/Rows'
-import { count, isNumber } from '../data/format'
+import { copied, count, isNumber } from '../data/format'
 import type { Cell, Notebook, SqlCell, TextCell, UsedData } from './contract'
 import { AskBar, Writing } from './AskBar'
 import { Chart } from './Chart'
@@ -109,6 +109,8 @@ export function NotebookPane({ workspace, ask, doc, onOpenData }: { workspace: W
   const used = new Map<string, UsedData>(cells.flatMap(cell => results[cell.id]?.data?.usa ?? []).map(item => [item.id, item]))
   const places = [{ value: '', label: 'Workspace' }, ...byName(folders.map(folder => ({ value: folder.id, label: trail(folders, folder.id).map(item => item.nome).join(' / ') })), item => item.label)]
 
+  const oldest = cells.map(cell => results[cell.id]?.data?.atualizado_em).filter(at => at !== undefined).sort()[0]
+  const copy = oldest && copied(oldest)
   return <section ref={pane} className="data-pane ws-pane" aria-label="Notebook"><div className="data-column ws-notebook">
     <div className="ws-top"><Trail folders={folders} at={doc.pasta} onOpen={id => void workspace.openFolder(id)} /><span role="status" data-state={saving}>{savingText[saving]}</span></div>
     <div className="ws-head">
@@ -121,6 +123,7 @@ export function NotebookPane({ workspace, ask, doc, onOpenData }: { workspace: W
         { label: 'Mover para outra pasta', icon: 'folder', onChoose: () => setAsking('move') },
         { label: 'Apagar notebook', icon: 'trash', onChoose: () => setAsking('delete') }]} />
     </div>
+    {copy && copy.late && <p className="ws-late"><Icon name="alert" />Os dados pararam de chegar. Estes números são de {copy.when}.</p>}
     {used.size > 0 && <p className="ws-uses"><Icon name="table" />Usa {[...used.values()].map(item => <button type="button" className="ws-link" key={item.id} onClick={() => onOpenData(item.id)}>{item.nome}</button>)}
       {[...used.values()].map(({ id, regra }) => regra && <span key={id} className="ws-rule">{regra.pergunta} <b>{regra.resposta}</b>
         <button type="button" className="ws-link" data-pending={regra.pendente || undefined} onClick={() => onOpenData(id)}>{regra.pendente ? 'decidir' : 'mudar'}</button></span>)}</p>}

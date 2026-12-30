@@ -15,6 +15,9 @@
 .data-layer-empty { margin-left: 28px; }
 .data-none { margin-top: 16px; }
 
+.data-copied { margin: -2px 10px 6px; font-size: 12px; color: #7c7f8a; }
+.data-copied[data-late] { color: var(--amber); }
+
 /* Página */
 .data-pane { flex: 1; min-width: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: #ffffff26 transparent; font-variant-numeric: tabular-nums; }
 .data-column { max-width: 900px; margin: 0 auto; padding: 34px 36px 56px; }
@@ -28,6 +31,7 @@
 .data-lead { max-width: 60ch; margin: 7px 0 4px; font-size: 15px; }
 .data-blank { color: #7c7f8a; }
 .data-note { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
+.data-empty button { margin-top: 14px; }
 .data-failure { display: grid; justify-items: start; gap: 12px; margin-bottom: 20px; }
 .data-loading { animation: rise 200ms 250ms var(--ease) both; }
 

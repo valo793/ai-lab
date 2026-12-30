@@ -81,7 +81,9 @@ export function DataPane({ data, onNotebook, onExplore }: { data: DataState; onN
     <div className="data-column" key={item?.id}>
       {failure && <div className="data-failure"><Notice>{failure}</Notice>
         {!item && <button type="button" className="button-outline" onClick={() => void data.retry()}>Tentar de novo</button>}</div>}
-      {nothing && <p className="muted">Nenhuma fonte conectada ainda.</p>}
+      {nothing && <div className="data-empty"><h1>Nenhum dado chegou ainda</h1>
+        <p className="data-lead">O serviço está no ar, à espera da primeira cópia de uma fonte.</p>
+        <button type="button" className="button-outline" onClick={() => void data.retry()}>Ver de novo</button></div>}
       {!item && !failure && !nothing && <p className="muted data-loading" role="status">Abrindo…</p>}
       {item && <>
         {item.tipo === 'tabela' && <p className="data-place">{item.onde}</p>}

@@ -1,13 +1,19 @@
+import { timingSafeEqual, createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import { env } from 'node:process'
 import { pathToFileURL } from 'node:url'
+import { gunzipSync } from 'node:zlib'
+import { abrirEntrada } from './entrada.mjs'
 import { ErroDeDados } from './erro.mjs'
 import { abrirMotor } from './motor.mjs'
 import { abrirWorkspace } from './workspace.mjs'
 
 const HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i
 const LIMITE = 1024 * 1024
+const PACOTE = 16 * LIMITE
+const PACOTE_ABERTO = 64 * LIMITE
 
 async function lerJson(req) {
   if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) {
@@ -21,26 +27,63 @@ async function lerJson(req) {
   try { return Object(JSON.parse(corpo)) } catch { throw new ErroDeDados(400, 'json_invalido', 'Envie um objeto JSON válido.') }
 }
 
+/** O pacote de uma fonte vem comprimido. */
+async function lerPacote(req) {
+  if (req.headers['content-encoding'] !== 'gzip') throw new ErroDeDados(415, 'tipo_invalido', 'Envie o pacote em JSON comprimido com gzip.')
+  const partes = []
+  let tamanho = 0
+  for await (const parte of req) {
+    tamanho += parte.length
+    if (tamanho > PACOTE) throw new ErroDeDados(413, 'corpo_grande', 'O pacote é grande demais.')
+    partes.push(parte)
+  }
+  try { return Object(JSON.parse(gunzipSync(Buffer.concat(partes), { maxOutputLength: PACOTE_ABERTO }))) } catch (erro) {
+    if (erro.code === 'ERR_BUFFER_TOO_LARGE') throw new ErroDeDados(413, 'corpo_grande', 'O pacote é grande demais.')
+    throw new ErroDeDados(400, 'json_invalido', 'O pacote não é um JSON comprimido válido.')
+  }
+}
+
+const embaralhar = valor => createHash('sha256').update(valor).digest()
+const chaveCerta = (req, chave) => timingSafeEqual(embaralhar(req.headers.authorization ?? ''), embaralhar('Bearer ' + chave))
+
 const consultas = celulas => celulas.filter(celula => celula.tipo === 'sql')
 const sqlDe = celulas => consultas(celulas).map(celula => celula.sql).join('\n;\n')
 
 /** Caminho, com `*` no lugar do identificador, e o que cada método faz. */
-function rotas(motor, workspace) {
+function rotas(dados, workspace) {
+  // Uma escolha feita durante a troca de versão não pode se perder: as duas mudam uma de cada vez.
+  let vez = Promise.resolve()
+  const naVez = acao => {
+    const resultado = vez.then(acao)
+    vez = resultado.catch(() => {})
+    return resultado
+  }
+  const conferidas = usa => {
+    const datas = dados.motor.definicao.fontes.filter(({ nome }) => usa.some(({ fontes }) => fontes.some(fonte => fonte.nome === nome))).map(({ id }) => dados.conferida(id)).filter(Boolean)
+    return datas.length ? { atualizado_em: datas.sort()[0] } : {}
+  }
   const item = async id => ({
-    ...await motor.item(id),
-    notebooks: workspace.listar().notebooks.filter(({ celulas }) => motor.usados(sqlDe(celulas)).some(usado => usado.id === id))
+    ...await dados.motor.item(id),
+    notebooks: workspace.listar().notebooks.filter(({ celulas }) => dados.motor.usados(sqlDe(celulas)).some(usado => usado.id === id))
       .map(({ id: notebook, titulo, descricao }) => ({ id: notebook, nome: titulo, descricao }))
   })
   return {
-    '/v1/catalogo': { GET: () => motor.catalogo() },
+    '/v1/fontes': { PUT: (_, pacote) => naVez(() => dados.receber(pacote)) },
+    '/v1/catalogo': { GET: () => {
+      const { conceitos, fontes } = dados.motor.catalogo()
+      return { conceitos, fontes: fontes.map(fonte => ({ ...fonte, ...(dados.conferida(fonte.id) && { atualizado_em: dados.conferida(fonte.id) }) })) }
+    } },
     '/v1/itens/*': { GET: item },
-    '/v1/itens/*/decisao': { PUT: async (id, { opcao }) => { await motor.decidir(id, opcao); return item(id) } },
-    '/v1/consulta': { POST: (_, { sql }) => motor.consultar(sql) },
-    '/v1/contexto': { POST: (_, { pergunta }) => motor.contexto(pergunta) },
+    '/v1/itens/*/decisao': { PUT: async (id, { opcao }) => { await naVez(() => dados.motor.decidir(id, opcao)); return item(id) } },
+    '/v1/consulta': { POST: async (_, { sql }) => {
+      const resultado = await dados.motor.consultar(sql)
+      return { ...resultado, ...conferidas(resultado.usa) }
+    } },
+    '/v1/contexto': { POST: (_, { pergunta }) => dados.motor.contexto(pergunta) },
     '/v1/workspace': { GET: () => {
       const { pastas, notebooks } = workspace.listar()
       return { pastas, notebooks: notebooks.map(({ celulas, ...notebook }) => ({
-        ...notebook, usa: motor.usados(sqlDe(celulas)), perguntas: consultas(celulas).map(celula => celula.titulo).filter(Boolean)
+        ...notebook, usa: dados.motor.usados(sqlDe(celulas)), perguntas: consultas(celulas).map(celula => celula.titulo).filter(Boolean)
       })) }
     } },
     '/v1/pastas': { POST: (_, corpo) => workspace.criarPasta(corpo) },
@@ -50,8 +93,12 @@ function rotas(motor, workspace) {
   }
 }
 
-export function criarServidor(motor, workspace, log = console.error) {
-  const tabela = Object.entries(rotas(motor, workspace)).map(([caminho, metodos]) =>
+/** Uma pasta pronta: nada chega de fora. */
+export const fixo = motor => ({ motor, conferida: () => undefined })
+
+/** `dados` é o motor de uma pasta pronta ou a entrada que recebe cópias. Só com `chave` o serviço aceita pacotes. */
+export function criarServidor(dados, workspace, { chave, log = console.error } = {}) {
+  const tabela = Object.entries(rotas(dados, workspace)).map(([caminho, metodos]) =>
     [new RegExp('^' + caminho.replace('*', '([a-z0-9_.-]+)') + '$', 'i'), metodos])
   return createServer(async (req, res) => {
     const responder = (status, corpo) => {
@@ -71,7 +118,10 @@ export function criarServidor(motor, workspace, log = console.error) {
         res.setHeader('Allow', Object.keys(metodos).join(', '))
         throw new ErroDeDados(405, 'metodo_invalido', 'Método não permitido nesta rota.')
       }
-      const corpo = ['POST', 'PUT'].includes(req.method) ? await lerJson(req) : undefined
+      const pacote = caminho === '/v1/fontes'
+      if (pacote && !chave) throw new ErroDeDados(404, 'nao_encontrado', 'Este serviço não recebe pacotes.')
+      if (pacote && !chaveCerta(req, chave)) throw new ErroDeDados(401, 'chave_invalida', 'A chave de envio não confere.')
+      const corpo = pacote ? await lerPacote(req) : ['POST', 'PUT'].includes(req.method) ? await lerJson(req) : undefined
       responder(200, await metodos[req.method](rota.exec(caminho)[1], corpo))
     } catch (erro) {
       if (res.destroyed) return
@@ -83,13 +133,24 @@ export function criarServidor(motor, workspace, log = console.error) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  if (!env.DADOS_PASTA) throw new Error('Defina DADOS_PASTA com a pasta que tem o catalogo.json.')
   const daqui = caminho => resolve(env.INIT_CWD ?? '.', caminho)
-  const pasta = daqui(env.DADOS_PASTA)
-  const estado = env.DADOS_ESTADO ? daqui(env.DADOS_ESTADO) : pasta + '-estado'
-  const motor = await abrirMotor({ pasta, estado })
+  const memoria = env.DADOS_MEMORIA ?? '512MB'
+  let dados, chave, estado
+  if (env.DADOS_ENTRADA) {
+    if (!env.DADOS_CHAVE_ARQUIVO) throw new Error('Defina DADOS_CHAVE_ARQUIVO com o arquivo da chave de envio.')
+    chave = readFileSync(env.DADOS_CHAVE_ARQUIVO, 'utf8').trim()
+    if (chave.length < 32) throw new Error('A chave de envio precisa ter pelo menos 32 caracteres.')
+    const pasta = daqui(env.DADOS_ENTRADA)
+    estado = env.DADOS_ESTADO ? daqui(env.DADOS_ESTADO) : pasta + '-estado'
+    dados = await abrirEntrada({ pasta, estado, memoria })
+  } else {
+    if (!env.DADOS_PASTA) throw new Error('Defina DADOS_PASTA com a pasta que tem o catalogo.json, ou DADOS_ENTRADA para receber cópias.')
+    const pasta = daqui(env.DADOS_PASTA)
+    estado = env.DADOS_ESTADO ? daqui(env.DADOS_ESTADO) : pasta + '-estado'
+    dados = fixo(await abrirMotor({ pasta, estado, memoria }))
+  }
   const workspace = abrirWorkspace(estado)
-  const app = criarServidor(motor, workspace)
+  const app = criarServidor(dados, workspace, { chave })
   app.listen(Number(env.PORT ?? 8080), env.DADOS_ENDERECO ?? '127.0.0.1')
-  for (const sinal of ['SIGTERM', 'SIGINT']) process.on(sinal, () => app.close(() => { motor.fechar(); workspace.fechar() }))
+  for (const sinal of ['SIGTERM', 'SIGINT']) process.on(sinal, () => app.close(async () => { await dados.motor.fechar(); workspace.fechar() }))
 }

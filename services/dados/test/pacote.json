@@ -1,0 +1,8 @@
+{
+  "fonte": {
+    "id": "loja", "nome": "Loja",
+    "camadas": [{ "id": "banco", "nome": "Banco", "tabelas": { "vendas": { "tipos": { "dia": "DATE", "valor": "BIGINT" } } } }],
+    "conceitos": [{ "id": "vendas", "nome": "Vendas", "sql": "SELECT * FROM banco.vendas" }]
+  },
+  "linhas": { "banco.vendas": [{ "dia": "2026-12-01", "valor": 40 }, { "dia": "2026-12-02", "valor": 2 }] }
+}

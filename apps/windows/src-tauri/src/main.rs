@@ -7,7 +7,7 @@ mod update;
 
 use local_agent::{
     conversations::{Conversations, Draft, Page, Saved},
-    model::{DataPolicy, HttpClient, ModelClient, ModelInfo},
+    model::{CustomModels, DataPolicy, HttpClient, ModelClient, ModelInfo},
     session::{Decision, Permissions, Session},
     Error, Turn,
 };
@@ -328,27 +328,45 @@ fn custom_models_client() -> Result<HttpClient, Error> {
 
 #[tauri::command]
 async fn list_custom_model_keys() -> Reply<serde_json::Value> {
-    Ok(custom_models_client()?.custom_model_keys().await?)
+    Ok(custom_models_client()?
+        .custom_models(CustomModels::Keys)
+        .await?)
 }
 
 #[tauri::command]
 async fn discover_custom_models(input: serde_json::Value) -> Reply<serde_json::Value> {
     Ok(custom_models_client()?
-        .custom_models(true, Some(input), None)
+        .custom_models(CustomModels::Discover(input))
         .await?)
 }
 
 #[tauri::command]
 async fn add_custom_model(input: serde_json::Value) -> Reply<serde_json::Value> {
     Ok(custom_models_client()?
-        .custom_models(false, Some(input), None)
+        .custom_models(CustomModels::Add(input))
         .await?)
 }
 
 #[tauri::command]
 async fn remove_custom_model(id: String) -> Reply<()> {
     custom_models_client()?
-        .custom_models(false, None, Some(&id))
+        .custom_models(CustomModels::Remove(&id))
+        .await?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn edit_custom_model(id: String, input: serde_json::Value) -> Reply<()> {
+    custom_models_client()?
+        .custom_models(CustomModels::Edit(&id, input))
+        .await?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn restore_models() -> Reply<()> {
+    custom_models_client()?
+        .custom_models(CustomModels::Restore)
         .await?;
     Ok(())
 }
@@ -504,6 +522,8 @@ fn main() {
             discover_custom_models,
             add_custom_model,
             remove_custom_model,
+            edit_custom_model,
+            restore_models,
             prepare_model,
             conversations_enabled,
             list_conversations,

@@ -149,7 +149,8 @@ Se a conversa mudou em outro lugar, o app guarda uma cópia em vez de sobrescrev
 O serviço de modelos oferece estas rotas JSON com as mesmas regras de Host e Origin
 de `/v1/models`:
 
-- `GET /v1/custom-models/keys` retorna `{keys: [{provider, base_url?, ending}]}`.
+- `GET /v1/custom-models/keys` retorna `{keys: [{provider, base_url?, ending}], removed}`.
+  `removed` conta os modelos do catálogo fixo que saíram da lista.
   Cada provedor e endereço tem uma chave padrão. Só o endereço de Outro aparece
   em `base_url`. `ending` contém os quatro últimos caracteres quando a chave tem
   pelo menos 20 caracteres, ou `null`. Um serviço antigo pode responder 404 e o
@@ -169,7 +170,13 @@ de `/v1/models`:
   recente do grupo. A chave do servidor serve de padrão do OpenRouter quando
   o usuário ainda não definiu outra ou apagou todos os modelos do grupo.
 - `DELETE /v1/custom-models/<id>` recebe o ID completo retornado no cadastro,
-  inclusive o prefixo `custom/`. Retorna 204.
+  inclusive o prefixo `custom/`. Retorna 204. Com o ID de um modelo do catálogo
+  fixo, só tira o modelo da lista.
+- `PATCH /v1/custom-models/<id>` muda `name`, `policy` e `key` de um modelo
+  cadastrado. Os campos são opcionais. A chave nova substitui a antiga em todos
+  os modelos do mesmo provedor e endereço que a usam. Retorna 204.
+- `POST /v1/custom-models/restore` traz de volta os modelos do catálogo fixo que
+  saíram da lista. Retorna 204.
 - `GET /v1/models` inclui os cadastrados com `name`, `custom: true`, `provider`,
   `policy` e `data_policy`. Passe o ID gerado pelo serviço a
   `POST /v1/chat/completions` e confirme com `X-Data-Exposure: accepted`.

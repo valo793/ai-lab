@@ -171,10 +171,10 @@ const refusesKey = status => status === 401 || status === 403
 
 async function loadVault(vault, required = true) {
   try {
-    return await vault.load()
+    return { hidden: [], ...await vault.load() }
   } catch {
     if (required) fail(503, 'vault_unavailable', 'O cofre de modelos está indisponível. Confira a configuração do serviço.')
-    return { entries: [] }
+    return { entries: [], hidden: [] }
   }
 }
 
@@ -221,16 +221,49 @@ function savedKeys(entries, fixedKey) {
   return { keys }
 }
 
+async function editEntry(req, entries, id, secrets) {
+  const entry = entries.find(item => item.id === id)
+  if (!entry) fail(404, 'not_found', 'Modelo não encontrado.')
+  requireJson(req)
+  const { name = entry.name, policy = entry.policy, key } = await readJson(req.iterator({ destroyOnReturn: false }))
+  if (key !== undefined) {
+    const fresh = typeof key === 'string' ? key.trim() : ''
+    checkedDestination({ provider: entry.provider, ...(entry.provider === 'other' && { base_url: entry.url }) }, fresh)
+    if (entries.some(item => item.key === fresh && (item.provider !== entry.provider || item.url !== entry.url))) {
+      fail(400, 'invalid_key_source', 'Essa chave pertence a outro provedor ou endereço.')
+    }
+    secrets.push(fresh)
+    // Quem troca uma chave vencida quer trocá-la em todos os modelos que a usam.
+    const old = entry.key
+    for (const item of entries) {
+      if (item.key === old && item.provider === entry.provider && item.url === entry.url) item.key = fresh
+    }
+  }
+  if (typeof name !== 'string' || !name.trim() || name.length > 512 || !POLICIES.includes(policy)) {
+    fail(400, 'invalid_model', 'Confira o nome do modelo e o nível dos dados.')
+  }
+  Object.assign(entry, { name: name.trim(), policy })
+  if (entries.some(item => secrets.some(secret => containsKey([item.model, modelInfo(item)], secret)))) {
+    fail(400, 'invalid_model', 'Confira o nome do modelo e a chave de API.')
+  }
+}
+
 async function customRoute(req, res, path, vault, timeoutMs, disconnected, requestProvider, fixedKey, discoveries) {
   const snapshot = await loadVault(vault)
-  const { entries } = snapshot
-  if (req.method === 'GET') return send(res, 200, savedKeys(entries, fixedKey))
+  const { entries, hidden } = snapshot
+  if (req.method === 'GET') return send(res, 200, { ...savedKeys(entries, fixedKey), removed: hidden.length })
   const secrets = [...entries.map(entry => entry.key), fixedKey]
   const signal = AbortSignal.any([disconnected, AbortSignal.timeout(timeoutMs)])
   let created
   let usedToken
-  if (req.method === 'DELETE') {
-    const id = path.slice('/v1/custom-models/'.length)
+  const id = path.slice('/v1/custom-models/'.length)
+  if (req.method === 'DELETE' && MODELS.has(id)) {
+    if (!hidden.includes(id)) hidden.push(id)
+  } else if (id === 'restore') {
+    snapshot.hidden = []
+  } else if (req.method === 'PATCH') {
+    await editEntry(req, entries, id, secrets)
+  } else if (req.method === 'DELETE') {
     snapshot.entries = entries.filter(entry => entry.id !== id)
     const removed = entries.find(entry => entry.id === id)
     if (!removed) fail(404, 'not_found', 'Modelo não encontrado.')
@@ -389,12 +422,14 @@ export function createApp({
 
   return createServer(async (req, res) => {
     const start = performance.now()
-    const path = req.url.split('?', 1)[0].replace(/^\/v1\/custom-models\/custom%2f/i, '/v1/custom-models/custom/')
+    const rawPath = req.url.split('?', 1)[0]
+    const path = rawPath.startsWith('/v1/custom-models/') ? safeDecode(rawPath) : rawPath
     let modelId = null
     const isChat = path === CHAT
     const keys = path === '/v1/custom-models/keys'
-    const custom = path === '/v1/custom-models' || path === '/v1/custom-models/discover'
-    const remove = /^\/v1\/custom-models\/custom\/[a-f0-9-]{36}$/.test(path)
+    const custom = path === '/v1/custom-models' || path === '/v1/custom-models/discover' || path === '/v1/custom-models/restore'
+    const own = /^\/v1\/custom-models\/custom\/[a-f0-9-]{36}$/.test(path)
+    const single = own || MODELS.has(path.slice('/v1/custom-models/'.length))
     const disconnected = new AbortController()
     res.on('close', () => {
       if (!res.writableFinished) disconnected.abort()
@@ -408,15 +443,15 @@ export function createApp({
         fail(403, 'forbidden_origin', 'Use o endereço local do serviço, sem o cabeçalho Origin.')
       }
 
-      if (path !== '/health' && path !== '/v1/models' && !isChat && !custom && !remove && !keys) {
+      if (path !== '/health' && path !== '/v1/models' && !isChat && !custom && !single && !keys) {
         fail(404, 'not_found', 'Rota não encontrada.')
       }
-      const allowed = remove ? 'DELETE' : isChat || custom ? 'POST' : 'GET'
-      if (req.method !== allowed) {
-        res.setHeader('Allow', allowed)
+      const allowed = own ? ['DELETE', 'PATCH'] : single ? ['DELETE'] : isChat || custom ? ['POST'] : ['GET']
+      if (!allowed.includes(req.method)) {
+        res.setHeader('Allow', allowed.join(', '))
         fail(405, 'method_not_allowed', 'Método não permitido nesta rota.')
       }
-      if (custom || remove || keys) return await customRoute(req, res, path, vault, timeoutMs, disconnected.signal, requestProvider, key, discoveries)
+      if (custom || single || keys) return await customRoute(req, res, path, vault, timeoutMs, disconnected.signal, requestProvider, key, discoveries)
       if (path === '/health') return send(res, 200, { status: 'ok' })
       if (path === '/v1/models') {
         const data = Array.from(MODELS, ([id, model]) => ({
@@ -428,9 +463,8 @@ export function createApp({
           policy: model.policy,
           data_policy: openRouterDataPolicy(model)
         }))
-        const { entries } = await loadVault(vault, false)
-        data.push(...entries.map(modelInfo))
-        return send(res, 200, { object: 'list', data })
+        const { entries, hidden } = await loadVault(vault, false)
+        return send(res, 200, { object: 'list', data: [...data.filter(item => !hidden.includes(item.id)), ...entries.map(modelInfo)] })
       }
 
       if (req.headers['x-data-exposure'] !== 'accepted') {

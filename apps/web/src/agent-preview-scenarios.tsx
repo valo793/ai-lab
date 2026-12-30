@@ -281,9 +281,10 @@ function useDemoModels(scenario: string | null) {
     ['configuracoes-chave-guardada', 'configuracoes-outra-chave', 'configuracoes-chave-recusada'].includes(scenario ?? '')
       ? [{ provider: 'openai', ending: 'a1b2' }] : []
   )
+  const [removed, setRemoved] = useState<ModelInfo[]>([])
   const settings: CustomModels = {
     enabled: scenario !== 'configuracoes-semservico',
-    async keys() { return { keys: saved } },
+    async keys() { return { keys: saved, removed: removed.length } },
     async discover({ provider, key, key_from }) {
       if (key === 'sk-recusada' || (key_from === 'saved' && scenario === 'configuracoes-chave-recusada')) {
         throw { code: 'invalid_key', message: 'O provedor recusou a chave.' }
@@ -321,7 +322,17 @@ function useDemoModels(scenario: string | null) {
         }
       }])
     },
+    async edit(id, { name, policy, key }) {
+      if (key === 'sk-recusada') throw { code: 'invalid_arguments', message: 'Confira a chave.' }
+      setCustom(items => items.map(item => item.id !== id ? item : { ...item, name, policy,
+        data_policy: { ...demoPolicy, ...item.data_policy, trains_on_data: policy === 'unknown' || policy === 'trains' } }))
+    },
+    async restore() {
+      setCustom(items => [...removed, ...items])
+      setRemoved([])
+    },
     async remove(id) {
+      setRemoved(items => [...items, ...custom.filter(item => item.id === id && !item.custom)])
       setCustom(items => items.filter(item => item.id !== id))
     }
   }

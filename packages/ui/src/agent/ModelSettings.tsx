@@ -16,14 +16,14 @@ const LEVELS = {
   unknown: { label: 'Não sei', hint: 'Vou tratar como se treinasse', icon: 'shieldQuestion' }
 } as const
 
-type Step = 'list' | 'key' | 'model' | 'data'
+type Step = 'list' | 'key' | 'model' | 'data' | 'edit'
 type Catalog = Awaited<ReturnType<CustomModels['discover']>>
-type Field = 'key' | 'provider' | 'base' | 'model' | 'policy' | 'remove'
+type Field = 'key' | 'provider' | 'base' | 'model' | 'policy' | 'edit' | 'remove' | 'restore'
 type Feedback = { field: Field; text: string }
-type Busy = 'discover' | 'save' | 'remove'
+type Busy = 'discover' | 'save' | 'remove' | 'restore'
 
 export type ModelSettingsPreview = {
-  step: Exclude<Step, 'list'>
+  step: Exclude<Step, 'list' | 'edit'>
   provider?: ModelProvider
   catalog?: Catalog
   model?: string
@@ -62,7 +62,9 @@ function failure(error: unknown, field: Field): Feedback & { code: string } {
     base: 'Confira o endereço do provedor.',
     model: 'Confira o nome do modelo.',
     policy: 'Tente adicionar o modelo de novo.',
-    remove: 'Tente apagar o modelo de novo.'
+    edit: 'Confira o nome e a chave e tente de novo.',
+    remove: 'Tente apagar o modelo de novo.',
+    restore: 'Tente trazer os modelos de novo.'
   }[field]
   const responses: Record<string, Feedback> = {
     invalid_key: { field: 'key', text: 'O provedor recusou a chave. Confira e tente de novo.' },
@@ -119,6 +121,8 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
   const [feedback, setFeedback] = useState<Feedback | null>(preview?.savedKeyRefused ? { field: 'key', text: savedKeyRefusal } :
     preview?.error ? failure({ code: 'invalid_key' }, 'key') : null)
   const [removing, setRemoving] = useState('')
+  const [removed, setRemoved] = useState(0)
+  const [editing, setEditing] = useState<{ id: string; label: string; name: string }>()
   const [beforeSave, setBeforeSave] = useState<Set<string> | null>(null)
 
   const screen = settings.enabled ? step : 'list'
@@ -130,16 +134,18 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
   const fresh = beforeSave && models.find(item => !beforeSave.has(item.id))?.id
   const needsKey = !usingSaved && !catalog?.discovery_token
   const listKeys = settings.keys
+  const loadsKeys = settings.enabled && (screen === 'key' || screen === 'list')
+  const included = models.filter(item => !item.custom).length
 
   useEffect(() => {
-    if (screen !== 'key') return
+    if (!loadsKeys) return
     let current = true
     listKeys().then(
-      result => { if (current) setSavedKeys(result.keys) },
-      () => { if (current) setSavedKeys([]) }
+      result => { if (current) { setSavedKeys(result.keys); setRemoved(result.removed ?? 0) } },
+      () => { if (current) { setSavedKeys([]); setRemoved(0) } }
     )
     return () => { current = false }
-  }, [screen, listKeys])
+  }, [loadsKeys, included, listKeys])
 
   const openRouter = provider === 'openrouter' ||
     (provider === 'other' && URL.canParse(base) && new URL(base).hostname === 'openrouter.ai')
@@ -223,14 +229,14 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
   }
 
   function back() {
-    if (busy === 'save' || busy === 'remove') return
+    if (busy && busy !== 'discover') return
     request.current += 1
     clearKey()
     setBusy(null)
     setFeedback(null)
     if (screen === 'data') setStep('model')
     else if (screen === 'model') setStep('key')
-    else if (screen === 'key') setStep('list')
+    else if (screen === 'key' || screen === 'edit') setStep('list')
     else if (removing) cancelRemoval()
     else close()
   }
@@ -390,6 +396,51 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
     }
   }
 
+  function edit(item: ModelInfo, label: string) {
+    setRemoving('')
+    setFeedback(null)
+    setEditing({ id: item.id, label, name: label })
+    setPolicy(item.policy ?? 'unknown')
+    setStep('edit')
+  }
+
+  async function saveEdit() {
+    if (busy || !editing) return
+    const key = takeKey()
+    const pending = ++request.current
+    setBusy('save')
+    setFeedback(null)
+    try {
+      await settings.edit(editing.id, { name: editing.name.trim(), policy, ...(key ? { key } : {}) })
+      if (pending !== request.current) return
+      setBeforeSave(new Set(models.filter(item => item.id !== editing.id).map(item => item.id)))
+      setStep('list')
+    } catch (error) {
+      if (pending === request.current) setFeedback(failure(error, 'edit'))
+    } finally {
+      if (pending === request.current) setBusy(null)
+    }
+  }
+
+  async function restore() {
+    if (busy) return
+    const pending = ++request.current
+    setRemoving('')
+    setBusy('restore')
+    setFeedback(null)
+    try {
+      await settings.restore()
+      if (pending === request.current) {
+        setRemoved(0)
+        heading.current?.focus()
+      }
+    } catch (error) {
+      if (pending === request.current) setFeedback(failure(error, 'restore'))
+    } finally {
+      if (pending === request.current) setBusy(null)
+    }
+  }
+
   function cancelRemoval() {
     listFocus.current = removing
     setFeedback(null)
@@ -454,7 +505,7 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
       </div>
       <div className="settings-key">
         <input id={`${id}-key`} ref={attachKey} type={visible ? 'text' : 'password'} autoComplete="off" spellCheck={false}
-          placeholder="Cole aqui"
+          placeholder={screen === 'edit' ? 'Cole uma nova só se quiser trocar' : 'Cole aqui'}
           autoCapitalize="none" maxLength={4096} readOnly={Boolean(busy)} {...fieldError('key')}
           onChange={event => {
             const value = event.currentTarget.value.trim()
@@ -474,18 +525,34 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
     </div>
   }
 
-  const submit = screen === 'key' ? discover : screen === 'model'
+  function policyField() {
+    return <div role="radiogroup" aria-labelledby={screen === 'edit' ? `${id}-policy-label` : `${id}-step`} {...fieldError('policy')}>
+      {screen === 'edit' && <span className="settings-label" id={`${id}-policy-label`}>O que o provedor faz com o que você envia</span>}
+      <div className="settings-policies">
+        {(Object.keys(LEVELS) as ModelPolicy[]).map(value => <label className="settings-card" key={value}>
+          <input type="radio" name={`${id}-policy`} checked={policy === value}
+            disabled={Boolean(busy)} onChange={() => setPolicy(value)} />
+          <span className="settings-policy-icon" data-policy={value}><Icon name={LEVELS[value].icon} /></span>
+          <span><strong>{LEVELS[value].label}</strong><small>{LEVELS[value].hint}</small></span>
+        </label>)}
+      </div>
+      {screen === 'data' && policyHint && <p className="settings-hint">{policyHint}</p>}
+      {errorAt('policy')}
+    </div>
+  }
+
+  const submit = screen === 'edit' ? saveEdit : screen === 'key' ? discover : screen === 'model'
     ? () => pick(focused?.id ?? choices[0]?.id ?? term) : save
   const number = { key: 1, model: 2, data: 3 }
-  const title = { key: 'Escolha o provedor', model: 'Escolha o modelo', data: 'O que o provedor faz com o que você envia?' }
+  const title = { key: 'Escolha o provedor', model: 'Escolha o modelo', data: 'O que o provedor faz com o que você envia?', edit: editing?.label }
 
   return createPortal(<div className="settings-overlay">
-    <section className="model-settings" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}
+    <section className="model-settings" data-step={screen} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}
       ref={panel} onKeyDown={dialogKeys}>
       <header>
         <div>
           <h2 id={`${id}-title`}>Configurações</h2>
-          {screen !== 'list' && <p className="settings-progress">Adicionar modelo · {number[screen]} de 3</p>}
+          {screen !== 'list' && <p className="settings-progress">{screen === 'edit' ? 'Editar modelo' : `Adicionar modelo · ${number[screen]} de 3`}</p>}
         </div>
         <button type="button" className="icon-button" aria-label="Fechar configurações" title="Fechar"
           onClick={close}><Icon name="close" /></button>
@@ -514,25 +581,47 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
                       <span className="settings-level" data-policy={level}><Icon name={LEVELS[level].icon} />{LEVELS[level].label}</span>
                     </span>
                   </div>
-                  {!item.custom ? <span className="settings-included">Incluído</span> : confirming ?
+                  {!item.custom && !confirming && <span className="settings-included">Incluído</span>}
+                  {item.custom && !confirming && <button type="button" className="icon-button" aria-label={`Editar ${name}`} title="Editar"
+                    disabled={Boolean(busy)} onClick={() => edit(item, name)}><Icon name="edit" /></button>}
+                  {confirming ?
                     <button type="button" ref={confirmation} className="button-quiet settings-confirm"
-                      aria-describedby={selected === item.id ? `${id}-in-use` : undefined}
+                      aria-describedby={selected === item.id || !item.custom ? `${id}-in-use` : undefined}
                       aria-disabled={busy === 'remove'} onClick={() => void remove(item.id)}>
                       {busy === 'remove' ? 'Apagando…' : 'Apagar?'}</button> :
-                    <button type="button" className="icon-button settings-trash" aria-label={`Apagar ${name}`} title="Apagar"
-                      data-remove={item.id} disabled={busy === 'remove'} onClick={() => {
+                    <button type="button" className="icon-button" aria-label={`Apagar ${name}`} title="Apagar"
+                      data-remove={item.id} disabled={Boolean(busy)} onClick={() => {
                         setFeedback(null)
                         setRemoving(item.id)
                       }}><Icon name="trash" /></button>}
                 </div>
                 {confirming && <div className="settings-removal">
                   {selected === item.id && <p id={`${id}-in-use`}>Você está usando este modelo. Depois de apagar, escolha outro para continuar.</p>}
+                  {selected !== item.id && !item.custom && <p className="settings-hint" id={`${id}-in-use`}>Você pode trazer de volta quando quiser.</p>}
                   {errorAt('remove')}
                   <button type="button" className="button-quiet" disabled={busy === 'remove'} onClick={cancelRemoval}>Cancelar</button>
                 </div>}
               </li>
             })}
           </ul>}
+          {screen === 'list' && settings.enabled && removed > 0 && <div className="settings-restore">
+            <button type="button" className="button-quiet" disabled={Boolean(busy)} onClick={() => void restore()}>
+              <Icon name="undo" />{busy === 'restore' ? 'Trazendo…' : removed === 1 ? 'Trazer de volta o modelo incluído' : `Trazer de volta os ${removed} modelos incluídos`}</button>
+            {errorAt('restore')}
+          </div>}
+          {screen === 'edit' && editing && <div className="settings-fields">
+            <div>
+              <label htmlFor={`${id}-name`}>Nome</label>
+              <input id={`${id}-name`} className="settings-input" autoComplete="off" spellCheck={false} maxLength={512}
+                value={editing.name} readOnly={Boolean(busy)} onChange={event => setEditing({ ...editing, name: event.target.value })} />
+            </div>
+            {policyField()}
+            <div>
+              {keyField()}
+              <p className="settings-hint settings-key-hint">A nova chave vale para todos os modelos que usam a atual.</p>
+            </div>
+            {errorAt('edit')}
+          </div>}
           {screen === 'key' && <div className="settings-fields">
             <div role="radiogroup" aria-labelledby={`${id}-step`} {...fieldError('provider')}>
               <div className="settings-providers">
@@ -613,32 +702,21 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
             </ul>}
           </div>}
           {screen === 'data' && <div className="settings-fields">
-            <div role="radiogroup" aria-labelledby={`${id}-step`} {...fieldError('policy')}>
-              <div className="settings-policies">
-                {(Object.keys(LEVELS) as ModelPolicy[]).map(value => <label className="settings-card" key={value}>
-                  <input type="radio" name={`${id}-policy`} checked={policy === value}
-                    disabled={Boolean(busy)} onChange={() => setPolicy(value)} />
-                  <span className="settings-policy-icon" data-policy={value}><Icon name={LEVELS[value].icon} /></span>
-                  <span><strong>{LEVELS[value].label}</strong><small>{LEVELS[value].hint}</small></span>
-                </label>)}
-              </div>
-              {policyHint && <p className="settings-hint">{policyHint}</p>}
-              {errorAt('policy')}
-            </div>
+            {policyField()}
             {needsKey && keyField()}
             <p className="settings-notice"><Icon name="alert" /><span>Os dados saem da sua rede em qualquer opção. O provedor pode cobrar pelo uso.</span></p>
           </div>}
         </div>
         <footer>
           {screen !== 'list' && <button type="button" className="button-outline" disabled={busy === 'save'} onClick={back}>Voltar</button>}
-          {screen === 'list' && settings.enabled && <button type="button" className="primary" disabled={busy === 'remove'} onClick={start}>
+          {screen === 'list' && settings.enabled && <button type="button" className="primary" disabled={Boolean(busy)} onClick={start}>
             <Icon name="plus" />Adicionar modelo</button>}
           {screen !== 'list' && <button type="submit" className="primary settings-next"
             disabled={Boolean(busy) || (screen === 'key' && (!provider || (provider === 'other' && !baseUrl) || (!hasKey && !usingSaved))) ||
-              (screen === 'model' && !term && !focused)} data-loading={Boolean(busy) || undefined}>
+              (screen === 'model' && !term && !focused) || (screen === 'edit' && !editing?.name.trim())} data-loading={Boolean(busy) || undefined}>
             {busy && <span className="settings-spinner" aria-hidden="true" />}
-            <span role={busy ? 'status' : undefined}>{busy === 'discover' ? 'Buscando…' : busy === 'save' ? 'Adicionando…' :
-              screen === 'data' ? 'Adicionar modelo' : 'Continuar'}</span>
+            <span role={busy ? 'status' : undefined}>{busy === 'discover' ? 'Buscando…' : busy === 'save' ? (screen === 'edit' ? 'Salvando…' : 'Adicionando…') :
+              screen === 'edit' ? 'Salvar' :              screen === 'data' ? 'Adicionar modelo' : 'Continuar'}</span>
           </button>}
           {screen === 'list' && !settings.enabled && <button type="button" className="button-outline" onClick={close}>Fechar</button>}
         </footer>

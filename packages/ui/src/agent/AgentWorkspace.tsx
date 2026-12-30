@@ -10,6 +10,7 @@ import { accessLevel, accessLevels, defaultAccess } from './access'
 import type { ModelSettingsPreview } from './ModelSettings'
 import { Settings, type SettingsSection } from './Settings'
 import { modelOption } from './models'
+import type { AppUpdateState } from './useAppUpdate'
 import { reduceAgentEvent, verifiedCommand, type AgentState } from './reducer'
 import { AttachmentList, isImage, loadAttachment, type DraftAttachment } from './Attachments'
 import { canPreview, Delivery, type DeliveredFile, type DeliveryMode } from './Delivery'
@@ -88,7 +89,7 @@ function without<T>(items: Record<string, T>, id: string) {
   return next
 }
 
-export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPrompt, initialDelivery, initialAttachments, customModels, settingsOpen, onSettingsOpenChange, settingsPreview, settingsSection = 'permissoes', inert, onSaveQueue, onRestartRisk, dictation: speech, recorder }: {
+export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPrompt, initialDelivery, initialAttachments, appUpdate, customModels, settingsOpen, onSettingsOpenChange, settingsPreview, settingsSection = 'permissoes', inert, onSaveQueue, onRestartRisk, dictation: speech, recorder }: {
   port: AgentPort
   store?: ConversationStore
   inert?: boolean
@@ -99,6 +100,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   recorder?: Recorder
   models: ModelInfo[]
   customModels?: CustomModels
+  appUpdate?: AppUpdateState
   settingsOpen?: boolean
   onSettingsOpenChange?: (open: boolean) => void
   settingsPreview?: ModelSettingsPreview
@@ -724,7 +726,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       {panel && panelPath !== undefined && <Delivery key={panel.session} port={port} session={panel.session} files={[...delivered.values()]}
         path={panelPath} mode={panel.mode} viewport={panel.viewport} onSelect={inspect} onClose={() => setDelivery(undefined)} />}
     </div>
-    {showSettings && <Settings initial={section} customModels={customModels} models={models.filter(item => item.custom || item.data_policy)}
+    {showSettings && <Settings initial={section} appUpdate={appUpdate} customModels={customModels} models={models.filter(item => item.custom || item.data_policy)}
       selected={currentModel} startAdding={addingModel} preview={settingsPreview} onClose={() => onSettingsOpenChange?.(false)} />}
   </main>
 }

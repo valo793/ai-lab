@@ -145,8 +145,10 @@ details[open] > :not(summary) { animation: rise 200ms var(--ease); }
 @media (max-width: 720px) {
   .settings-layout { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
   .settings-layout nav { flex-direction: row; padding: 8px 10px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+  .settings-layout nav button { flex: none; }
   .settings-content { padding: 24px 16px 40px; }
 }
+@media (max-width: 480px) { .settings-layout nav svg { display: none; } }
 .settings-access { display: grid; gap: 8px; margin-bottom: 14px; }
 .settings-access .settings-card { gap: 14px; padding: 14px 16px; }
 .settings-access .settings-card > span { display: grid; gap: 2px; }
@@ -154,6 +156,15 @@ details[open] > :not(summary) { animation: rise 200ms var(--ease); }
 .settings-access .settings-card:has(input:checked) svg { color: var(--text); }
 .settings-access strong { font-size: 14px; font-weight: 600; }
 .settings-access small { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.settings-version { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: var(--round); background: var(--surface); }
+.settings-version p { display: grid; gap: 2px; margin: 0; }
+.settings-version p span { color: var(--muted); font-size: 12.5px; }
+.settings-version strong { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.settings-found { display: flex; align-items: center; gap: 7px; min-height: 20px; margin: 12px 0 0; color: var(--muted); font-size: 13px; }
+.settings-found svg { width: 15px; height: 15px; color: var(--green); }
+.settings-update { margin-top: 10px; padding: 16px; border: 1px solid #f4579c66; border-radius: var(--round); background: var(--surface); }
+.settings-update h4 { margin: 0 0 2px; font-size: 14px; font-weight: 600; }
+.nav-news { width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--rose); }
 .model-settings { --settings-field-line: color-mix(in srgb, var(--muted) 70%, var(--surface)); }
 .model-settings footer { display: flex; justify-content: flex-end; gap: 12px; margin-top: 24px; }
 .model-settings footer .button-outline:first-child:not(:only-child) { margin-right: auto; }
@@ -401,16 +412,18 @@ body:has(.app-update) .conversation-top { padding-right: 140px; }
 body:has(.app-update):has(.window-controls) .conversation-top { padding-right: 274px; }
 .update-panel { width: 320px; padding: 16px; }
 .update-panel h2 { margin: 0; font-size: 14.5px; font-weight: 600; }
-.update-panel p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
-.update-panel ul { display: grid; gap: 5px; margin: 12px 0 0; padding: 0 0 0 16px; font-size: 13px; line-height: 1.45; }
-.update-panel li::marker { color: var(--rose); }
-.update-panel progress { display: block; width: 100%; height: 4px; margin-top: 14px; border: 0; border-radius: 2px; overflow: hidden; appearance: none; background: #ffffff14; }
-.update-panel progress::-webkit-progress-bar { background: #ffffff14; }
-.update-panel progress::-webkit-progress-value { background: var(--rose); }
-.update-panel .update-hint { margin-top: 12px; }
-.update-panel .update-risk { display: flex; gap: 7px; margin-top: 8px; color: var(--amber); }
+body:has(.settings-screen) .app-update { display: none; }
+.update-panel h2 + .update-details { margin-top: 2px; }
+.update-details p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+.update-details ul { display: grid; gap: 5px; margin: 12px 0 0; padding: 0 0 0 16px; font-size: 13px; line-height: 1.45; }
+.update-details li::marker { color: var(--rose); }
+.update-details progress { display: block; width: 100%; height: 4px; margin-top: 14px; border: 0; border-radius: 2px; overflow: hidden; appearance: none; background: #ffffff14; }
+.update-details progress::-webkit-progress-bar { background: #ffffff14; }
+.update-details progress::-webkit-progress-value { background: var(--rose); }
+.update-details .update-hint { margin-top: 12px; }
+.update-details .update-risk { display: flex; gap: 7px; margin-top: 8px; color: var(--amber); }
 .update-risk svg { flex: none; width: 15px; height: 15px; margin-top: 2px; }
-.update-panel .update-problem { margin-top: 8px; color: var(--red); }
+.update-details .update-problem { margin-top: 8px; color: var(--red); }
 .update-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 @media (max-width: 720px) {
   .update-trigger { width: 32px; padding: 0; justify-content: center; }

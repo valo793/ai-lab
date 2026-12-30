@@ -8,7 +8,7 @@ mod update;
 use local_agent::{
     conversations::{Conversations, Draft, Page, Saved},
     model::{CustomModels, DataPolicy, HttpClient, ModelClient, ModelInfo},
-    session::{Decision, Permissions, Session},
+    session::{Access, Decision, Session},
     Error, Turn,
 };
 use serde::Serialize;
@@ -156,7 +156,7 @@ async fn select_root(
 struct Opened {
     session_id: String,
     root: Option<String>,
-    permissions: Permissions,
+    access: Access,
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -165,6 +165,7 @@ async fn open_session(
     state: State<'_, App>,
     root: Option<String>,
     history: Option<Vec<Turn>>,
+    access: Option<Access>,
 ) -> Reply<Opened> {
     if root
         .as_ref()
@@ -180,10 +181,11 @@ async fn open_session(
     std::fs::create_dir_all(&audit).map_err(Error::from)?;
     let (session, mut events) = Session::open(root.as_deref().map(std::path::Path::new), &audit)?;
     session.remember(history.unwrap_or_default())?;
+    session.set_access(access.unwrap_or_default())?;
     let opened = Opened {
         session_id: session.session_id().to_owned(),
         root,
-        permissions: session.permissions()?,
+        access: session.access()?,
     };
     lock(&state.sessions).insert(opened.session_id.clone(), session);
     tauri::async_runtime::spawn(async move {
@@ -195,33 +197,29 @@ async fn open_session(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn attach_root(state: State<'_, App>, session_id: String, root: String) -> Reply<Opened> {
+fn attach_root(
+    state: State<'_, App>,
+    session_id: String,
+    root: String,
+    access: Option<Access>,
+) -> Reply<Opened> {
     if !lock(&state.picked).contains(&root) {
         return Err(Error::new("outside_root", "Escolha a pasta pelo seletor do Windows").into());
     }
-    let permissions = state
+    let access = access.unwrap_or_default();
+    state
         .session(&session_id)?
-        .attach_root(std::path::Path::new(&root))?;
+        .attach_root(std::path::Path::new(&root), access)?;
     Ok(Opened {
         session_id,
         root: Some(root),
-        permissions,
+        access,
     })
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn set_permissions(
-    state: State<'_, App>,
-    session_id: String,
-    edit: bool,
-    execute: bool,
-    trusted_project: bool,
-) -> Reply<()> {
-    Ok(state.session(&session_id)?.set_permissions(Permissions {
-        edit,
-        execute,
-        trusted_project,
-    })?)
+fn set_access(state: State<'_, App>, session_id: String, access: Access) -> Reply<()> {
+    Ok(state.session(&session_id)?.set_access(access)?)
 }
 
 #[derive(Serialize)]
@@ -507,7 +505,7 @@ fn main() {
             select_root,
             open_session,
             attach_root,
-            set_permissions,
+            set_access,
             start_task,
             preview::read_code,
             preview::open_preview,

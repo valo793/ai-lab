@@ -9,7 +9,7 @@ export const prepareModel = (model: string) => invoke<void>('prepare_model', { m
 export const port: AgentPort = {
   open_session: input => invoke('open_session', { ...input }),
   attach_root: input => invoke('attach_root', { ...input }),
-  set_permissions: input => invoke('set_permissions', { ...input }),
+  set_access: input => invoke('set_access', { ...input }),
   read_code: input => invoke('read_code', { ...input }),
   open_preview: input => invoke('open_preview', { ...input }),
   close_preview: input => invoke('close_preview', { ...input }),

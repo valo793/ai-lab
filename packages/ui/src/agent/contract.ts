@@ -1,13 +1,10 @@
-export interface Permissions {
-  edit: boolean
-  execute: boolean
-  trusted_project: boolean
-}
+/** `edit` changes files without asking; deleting and running commands ask in `ask` and `edit` alike. */
+export type Access = 'read_only' | 'ask' | 'edit'
 
 export interface Session {
   session_id: string
   root: string | null
-  permissions: Permissions
+  access: Access
 }
 
 export type ChangeAction = 'create' | 'edit' | 'delete'
@@ -30,6 +27,8 @@ export interface Command {
 export type Approval = {
   approval_id: string
   call_id: string
+  /** The conversation already allows it, so nobody was asked. */
+  granted?: true
 } & (
   | { kind: 'change' | 'delete'; change: Change; command?: never }
   | { kind: 'command'; command: Command; change?: never }
@@ -146,14 +145,16 @@ export interface ConversationStore {
 }
 
 export interface AgentPort {
-  open_session(input: { root?: string | null; history?: Turn[] }): Promise<Session>
-  attach_root(input: { session_id: string; root: string }): Promise<Session>
-  set_permissions(input: Permissions & { session_id: string }): Promise<void>
+  open_session(input: { root?: string | null; history?: Turn[]; access?: Access }): Promise<Session>
+  attach_root(input: { session_id: string; root: string; access?: Access }): Promise<Session>
+  /** Also forgets the commands allowed in the conversation. */
+  set_access(input: { session_id: string; access: Access }): Promise<void>
   read_code?(input: { session_id: string; path: string }): Promise<string>
   open_preview?(input: { session_id: string; path: string }): Promise<{ token: string; url: string }>
   close_preview?(input: { token: string }): Promise<void>
   start_task(input: { session_id: string; prompt: string; model: string; effort?: string; data_exposure_accepted?: true; attachments?: AttachmentInput[] }): Promise<{ task_id: string }>
-  resolve_approval(input: { approval_id: string; decision: 'approve' | 'deny' }): Promise<void>
+  /** `approve_session` allows every edit, or that exact command, until the conversation closes. Deletions refuse it. */
+  resolve_approval(input: { approval_id: string; decision: 'approve' | 'approve_session' | 'deny' }): Promise<void>
   cancel_task(input: { task_id: string }): Promise<void>
   revert_change(input: { change_id: string }): Promise<void>
   close_session(input: { session_id: string }): Promise<void>

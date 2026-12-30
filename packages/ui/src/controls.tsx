@@ -66,10 +66,10 @@ export type Option = { value: string; label: string; hint?: string; icon?: IconN
 /** The list used inside every menu: arrows move, Enter chooses, the current one is ticked. */
 export function OptionList({ options, value, onChoose, disabled, action }: {
   options: Option[]; value: string; onChoose: (value: string) => void; disabled?: boolean
-  action?: { label: string; onClick: () => void }
+  action?: { label: string; icon?: IconName; onClick: () => void }
 }) {
   const list = useRef<HTMLDivElement>(null)
-  useEffect(() => { list.current?.querySelector<HTMLElement>('[aria-checked="true"], button')?.focus() }, [])
+  useEffect(() => { (list.current?.querySelector<HTMLElement>('[aria-checked="true"]') ?? list.current?.querySelector('button'))?.focus() }, [])
   function move(event: KeyboardEvent) {
     const items = [...list.current?.querySelectorAll('button') ?? []]
     const at = items.indexOf(document.activeElement as HTMLButtonElement)
@@ -86,7 +86,7 @@ export function OptionList({ options, value, onChoose, disabled, action }: {
       <span className="option-check">{option.value === value && <Icon name="check" />}</span>
     </button>)}
     {action && <button type="button" role="menuitem" className="option-action" onClick={action.onClick}>
-      <Icon name="plus" /><span>{action.label}</span>
+      <Icon name={action.icon ?? 'plus'} /><span>{action.label}</span>
     </button>}
   </div>
 }

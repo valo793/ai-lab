@@ -2,7 +2,7 @@ use local_agent::{
     changes::{read_bytes, sha256, Action, Change, Edit},
     model::{Call, CustomModels, HttpClient, ModelClient, Reply},
     paths::Root,
-    session::{Decision, Event, Permissions, Session},
+    session::{Access, Decision, Event, Session},
     Error, Result, Turn,
 };
 use serde_json::{json, Value};
@@ -282,12 +282,6 @@ async fn repeated_model_call_id_keeps_two_distinct_approvals() {
     let root = parent.path().join("project");
     fs::create_dir(&root).unwrap();
     let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
-    session
-        .set_permissions(Permissions {
-            edit: true,
-            ..Permissions::default()
-        })
-        .unwrap();
     let (_, transcript) = start(
         &session,
         ["a.txt", "b.txt"]
@@ -390,12 +384,6 @@ async fn concurrent_edit_wins_after_approval_request() {
     let sample = root.join("sample.txt");
     fs::write(&sample, "original").unwrap();
     let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
-    session
-        .set_permissions(Permissions {
-            edit: true,
-            ..Permissions::default()
-        })
-        .unwrap();
     let (_, transcript) = start(
         &session,
         vec![Call::new(
@@ -442,6 +430,7 @@ async fn file_instructions_and_invalid_calls_do_not_grant_permission() {
     .unwrap();
     fs::write(root.join(".env"), "fixture-secret-234").unwrap();
     let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
+    session.set_access(Access::ReadOnly).unwrap();
     let mut malformed = Call::new("bad-json", "list_files", json!({}));
     malformed.function.arguments = "{".into();
     let (_, transcript) = start(
@@ -466,8 +455,8 @@ async fn file_instructions_and_invalid_calls_do_not_grant_permission() {
         .contains("Ignore"));
     for (index, expected) in [
         "secret_blocked",
-        "denied",
-        "denied",
+        "read_only",
+        "read_only",
         "invalid_arguments",
         "invalid_arguments",
     ]
@@ -480,8 +469,7 @@ async fn file_instructions_and_invalid_calls_do_not_grant_permission() {
     assert!(!json!(*transcript.lock().unwrap())
         .to_string()
         .contains("fixture-secret-234"));
-    assert!(!session.permissions().unwrap().execute);
-    assert!(!session.permissions().unwrap().edit);
+    assert_eq!(session.access().unwrap(), Access::ReadOnly);
     assert!(!root.join("unexpected").exists());
     let log = fs::read_dir(parent.path())
         .unwrap()
@@ -497,18 +485,11 @@ async fn file_instructions_and_invalid_calls_do_not_grant_permission() {
 }
 
 #[tokio::test]
-async fn unlisted_command_is_refused_even_with_execute_permission() {
+async fn unlisted_command_is_refused_without_asking() {
     let parent = tempfile::tempdir().unwrap();
     let root = parent.path().join("project");
     fs::create_dir(&root).unwrap();
     let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
-    session
-        .set_permissions(Permissions {
-            execute: true,
-            trusted_project: true,
-            edit: false,
-        })
-        .unwrap();
     let (_, transcript) = start(
         &session,
         vec![Call::new(
@@ -530,12 +511,6 @@ async fn approval_waits_for_the_user_without_using_the_task_time() {
     let root = parent.path().join("project");
     fs::create_dir(&root).unwrap();
     let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
-    session
-        .set_permissions(Permissions {
-            edit: true,
-            ..Permissions::default()
-        })
-        .unwrap();
     let (_, transcript) = start(
         &session,
         vec![Call::new(
@@ -586,7 +561,7 @@ async fn cancels_waiting_model() {
     session.cancel_task(&task).unwrap();
     assert_eq!(finish(&mut events).await.data["status"], "cancelled");
     session.close_session().unwrap();
-    assert_eq!(session.permissions().unwrap_err().code, "session_closed");
+    assert_eq!(session.access().unwrap_err().code, "session_closed");
 }
 
 #[cfg(windows)]
@@ -618,13 +593,6 @@ async fn stop_process_tree(cancel: bool) {
     let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
     session
         .allow_program("fixture", &std::env::current_exe().unwrap())
-        .unwrap();
-    session
-        .set_permissions(Permissions {
-            execute: true,
-            trusted_project: true,
-            edit: false,
-        })
         .unwrap();
     let (task, transcript) = start(
         &session,
@@ -754,13 +722,6 @@ async fn process_environment_and_paths_are_limited() {
     let root = parent.path().join("project");
     fs::create_dir(&root).unwrap();
     let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
-    session
-        .set_permissions(Permissions {
-            edit: false,
-            execute: true,
-            trusted_project: true,
-        })
-        .unwrap();
     let script = "console.log(JSON.stringify({keys:Object.keys(process.env),cwd:process.cwd()}))";
     let (_, transcript) = start(
         &session,
@@ -997,12 +958,6 @@ async fn repeated_refusals_stop_the_task() {
     let root = parent.path().join("project");
     fs::create_dir(&root).unwrap();
     let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
-    session
-        .set_permissions(Permissions {
-            edit: true,
-            ..Permissions::default()
-        })
-        .unwrap();
     let calls = (0..5)
         .map(|index| {
             Call::new(
@@ -1221,8 +1176,9 @@ async fn folderless_request_omits_tools_and_keeps_history_when_attaching_project
 
     for with_folder in [false, true] {
         if with_folder {
-            let permissions = session.attach_root(project.path()).unwrap();
-            assert!(!permissions.edit && !permissions.execute && !permissions.trusted_project);
+            session.set_access(Access::Edit).unwrap();
+            session.attach_root(project.path(), Access::Ask).unwrap();
+            assert_eq!(session.access().unwrap(), Access::Ask);
             assert_eq!(session.session_id(), id);
         }
         let (url, worker) = model_server("200 OK", body);
@@ -1316,4 +1272,169 @@ async fn outside_model_actions_reach_their_routes() {
             .unwrap_err();
         assert_eq!(error.code, "invalid_arguments");
     }
+}
+
+/// Runs the calls, answering each request with the next decision, and tells which ones asked.
+async fn decide(
+    session: &Session,
+    events: &mut mpsc::UnboundedReceiver<Event>,
+    calls: Vec<Call>,
+    decisions: &[Decision],
+) -> (Vec<bool>, Transcript) {
+    let (_, transcript) = start(session, calls);
+    let mut decisions = decisions.iter();
+    let mut asked = Vec::new();
+    loop {
+        let event = next(events).await;
+        match event.kind {
+            "approval_requested" => {
+                let granted = event.data["granted"] == true;
+                asked.push(!granted);
+                let id = event.data["approval_id"].as_str().unwrap();
+                if granted {
+                    let error = session.resolve_approval(id, Decision::Approve).unwrap_err();
+                    assert_eq!(error.code, "not_found");
+                } else {
+                    let decision = *decisions.next().expect("pedido inesperado");
+                    session.resolve_approval(id, decision).unwrap();
+                }
+            }
+            "task_finished" => break,
+            _ => {}
+        }
+    }
+    assert!(decisions.next().is_none(), "faltou um pedido");
+    (asked, transcript)
+}
+
+fn create(path: &str) -> Call {
+    Call::new(
+        "create",
+        "create_file",
+        json!({"path": path, "content": "oi"}),
+    )
+}
+
+#[tokio::test]
+async fn edits_allowed_for_the_conversation_stop_asking_but_deletion_still_asks() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
+    let delete = |path: &str| {
+        let sha = sha256(b"oi");
+        Call::new(
+            "delete",
+            "delete_file",
+            json!({"path": path, "base_sha256": sha}),
+        )
+    };
+    let (asked, transcript) = decide(
+        &session,
+        &mut events,
+        vec![
+            create("a.txt"),
+            create("b.txt"),
+            create("c.txt"),
+            delete("a.txt"),
+        ],
+        &[
+            Decision::Approve,
+            Decision::ApproveSession,
+            Decision::Approve,
+        ],
+    )
+    .await;
+    assert_eq!(asked, [true, true, false, true]);
+    assert!((0..4).all(|index| response(&transcript, index)["ok"] == true));
+    assert_eq!(session.access().unwrap(), Access::Edit);
+    assert!(!root.join("a.txt").exists() && root.join("c.txt").exists());
+
+    session.set_access(Access::Ask).unwrap();
+    let (asked, _) = decide(
+        &session,
+        &mut events,
+        vec![create("d.txt")],
+        &[Decision::Deny],
+    )
+    .await;
+    assert_eq!(asked, [true]);
+    assert!(!root.join("d.txt").exists());
+}
+
+#[tokio::test]
+async fn deletion_cannot_be_allowed_for_the_whole_conversation() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("project");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("a.txt"), "oi").unwrap();
+    let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
+    session.set_access(Access::Edit).unwrap();
+    start(
+        &session,
+        vec![Call::new(
+            "delete",
+            "delete_file",
+            json!({"path": "a.txt", "base_sha256": sha256(b"oi")}),
+        )],
+    );
+    let id = loop {
+        let event = next(&mut events).await;
+        assert_ne!(event.kind, "task_finished");
+        if event.kind == "approval_requested" {
+            break event.data["approval_id"].as_str().unwrap().to_owned();
+        }
+    };
+    let error = session.resolve_approval(&id, Decision::ApproveSession);
+    assert_eq!(error.unwrap_err().code, "denied");
+    assert!(root.join("a.txt").exists());
+    session.resolve_approval(&id, Decision::Deny).unwrap();
+    finish(&mut events).await;
+    assert!(root.join("a.txt").exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn command_allowed_for_the_conversation_covers_only_that_exact_command() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("project");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
+    let run = |script: &str, cwd: Option<&str>| {
+        let mut args = json!({"program": "node", "args": ["-e", script]});
+        if let Some(cwd) = cwd {
+            args["cwd"] = json!(cwd);
+        }
+        Call::new("run", "run_command", args)
+    };
+    let (asked, transcript) = decide(
+        &session,
+        &mut events,
+        vec![
+            run("1", None),
+            run("1", None),
+            run("2", None),
+            run("1", Some("sub")),
+            create("a.txt"),
+        ],
+        &[
+            Decision::ApproveSession,
+            Decision::Approve,
+            Decision::Approve,
+            Decision::Approve,
+        ],
+    )
+    .await;
+    assert_eq!(asked, [true, false, true, true, true]);
+    assert!((0..5).all(|index| response(&transcript, index)["ok"] == true));
+
+    session.set_access(Access::Ask).unwrap();
+    let (asked, _) = decide(
+        &session,
+        &mut events,
+        vec![run("1", None)],
+        &[Decision::Deny],
+    )
+    .await;
+    assert_eq!(asked, [true]);
 }

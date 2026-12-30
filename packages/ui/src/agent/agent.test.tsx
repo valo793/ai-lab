@@ -54,10 +54,10 @@ function renderWorkspace(events: AgentEvent[], overrides?: Partial<AgentPort>) {
   const port: AgentPort = {
     subscribe(callback) { listener = callback; return () => {} },
     open_session: async ({ root = null }) => ({ root, session_id: 'session',
-      permissions: { edit: false, execute: false, trusted_project: false } }),
+      access: 'ask' }),
     start_task: vi.fn(async () => { events.forEach(listener); return { task_id: 'task' } }),
     attach_root: vi.fn(),
-    set_permissions: vi.fn().mockResolvedValue(undefined),
+    set_access: vi.fn().mockResolvedValue(undefined),
     resolve_approval: vi.fn().mockResolvedValue(undefined),
     cancel_task: vi.fn(),
     revert_change: vi.fn(),
@@ -69,7 +69,8 @@ function renderWorkspace(events: AgentEvent[], overrides?: Partial<AgentPort>) {
 }
 
 it.each([
-  ['Permitir', 'approve', 'Permitido'],
+  ['Permitir só esta', 'approve', 'Permitido'],
+  ['Permitir todas nesta conversa', 'approve_session', 'Permitido'],
   ['Recusar', 'deny', 'Recusado'],
 ] as const)('envia a decisão ao %s uma proposta', async (label, decision, result) => {
   const port = workspace({ ...identity, seq: 1, type: 'approval_requested', call_id: 'call',
@@ -85,6 +86,17 @@ it.each([
   expect(await screen.findByText(result)).toBeInTheDocument()
 })
 
+it('não oferece liberar exclusões para a conversa inteira', async () => {
+  workspace({ ...identity, seq: 1, type: 'approval_requested', call_id: 'call', approval_id: 'approval', kind: 'delete',
+    change: { path: 'README.md', action: 'delete', diff: '-linha', added: 0, removed: 1 } })
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Escolher pasta' }))
+  await user.type(screen.getByLabelText('Tarefa'), 'Apagar')
+  await user.click(screen.getByRole('button', { name: 'Enviar tarefa' }))
+  expect(screen.getByText('Excluir este arquivo?')).toBeInTheDocument()
+  expect(screen.getAllByRole('button', { name: /^Permitir/ })).toHaveLength(1)
+})
+
 it('mostra encerramento sem afirmar verificação quando não houve comando', async () => {
   workspace(change, { ...identity, seq: 3, type: 'task_finished', status: 'completed', message: 'Fim' })
   const user = userEvent.setup()
@@ -95,7 +107,7 @@ it('mostra encerramento sem afirmar verificação quando não houve comando', as
   expect(screen.getByText('Alterado, mas não testado')).toBeInTheDocument()
 })
 
-it('abre a gaveta móvel e exige confiança antes de liberar comandos', async () => {
+it('abre a gaveta móvel e troca a permissão da conversa', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
   const port = workspace()
   const user = userEvent.setup()
@@ -105,12 +117,9 @@ it('abre a gaveta móvel e exige confiança antes de liberar comandos', async ()
   await user.click(screen.getByRole('button', { name: 'Nova sessão' }))
   await user.click(screen.getByRole('button', { name: 'Escolher pasta' }))
   await user.click(screen.getByRole('button', { name: 'Permissões' }))
-  await user.click(screen.getByRole('menuitemradio', { name: 'Pode editar e rodar comandos' }))
-  expect(port.set_permissions).not.toHaveBeenCalled()
-  await user.click(screen.getByRole('button', { name: 'Confirmar confiança' }))
-  expect(port.set_permissions).toHaveBeenCalledExactlyOnceWith({
-    session_id: 'session', edit: true, execute: true, trusted_project: true,
-  })
+  await user.click(screen.getByRole('menuitemradio', { name: 'Só leitura' }))
+  expect(port.set_access).toHaveBeenCalledExactlyOnceWith({ session_id: 'session', access: 'read_only' })
+  expect(screen.getByRole('button', { name: 'Permissões' })).toHaveTextContent('Só leitura')
 })
 
 it('envia o nível de raciocínio escolhido e lembra dele por modelo', async () => {
@@ -150,9 +159,9 @@ it('menus fecham com Esc devolvendo o foco e com clique fora', async () => {
   await user.click(screen.getByRole('button', { name: 'Escolher pasta' }))
   const button = screen.getByRole('button', { name: 'Permissões' })
   await user.click(button)
-  expect(screen.getByRole('menuitemradio', { name: 'Só leitura' })).toHaveFocus()
+  expect(screen.getByRole('menuitemradio', { name: 'Perguntar antes' })).toHaveFocus()
   await user.keyboard('{ArrowDown}')
-  expect(screen.getByRole('menuitemradio', { name: 'Pode editar' })).toHaveFocus()
+  expect(screen.getByRole('menuitemradio', { name: 'Editar direto' })).toHaveFocus()
   await user.keyboard('{Escape}')
   expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   expect(button).toHaveFocus()
@@ -188,7 +197,7 @@ const mine = { id: 'Modelo', efforts: [], default_effort: null }
 function outsideWorkspace() {
   let opened = 0
   const port = { subscribe: () => () => {}, close_session: vi.fn(), start_task: vi.fn(async () => ({ task_id: 'task' })),
-    open_session: async ({ root }: { root: string }) => ({ root, session_id: `s${++opened}`, permissions: { edit: false, execute: false, trusted_project: false } }) } as unknown as AgentPort
+    open_session: async ({ root }: { root: string }) => ({ root, session_id: `s${++opened}`, access: 'ask' }) } as unknown as AgentPort
   const view = (models: typeof mine[]) => <AgentWorkspace port={port} models={models} selectRoot={async () => 'C:/exemplo'} />
   const { rerender } = render(view([outside, mine]))
   return { port, show: (models: typeof mine[]) => rerender(view(models)) }
@@ -272,7 +281,7 @@ it('a conversa mostra o que foi enviado para fora da rede', async () => {
 
 it('fecha uma sessão pela lista', async () => {
   const close_session = vi.fn(async () => {})
-  const port = { subscribe: () => () => {}, close_session, open_session: async () => ({ session_id: 's1', root: 'C:/projetos/horta', permissions: 'read_only', limits: {} }) } as unknown as AgentPort
+  const port = { subscribe: () => () => {}, close_session, open_session: async () => ({ session_id: 's1', root: 'C:/projetos/horta', access: 'ask' }) } as unknown as AgentPort
   render(<AgentWorkspace port={port} models={[]} selectRoot={async () => 'C:/projetos/horta'} />)
   await userEvent.click(screen.getByRole('button', { name: 'Escolher pasta' }))
   await userEvent.click(await screen.findByRole('button', { name: 'Fechar Nova sessão' }))

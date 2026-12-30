@@ -31,6 +31,11 @@ fn failure(message: &str) -> Failure {
     Error::new("update", message).into()
 }
 
+#[tauri::command]
+pub fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
 /// A copy of the app without an update address or key, such as a fork, never looks for updates.
 #[tauri::command]
 pub async fn check_update(app: AppHandle, state: State<'_, App>) -> Reply<Option<Available>> {

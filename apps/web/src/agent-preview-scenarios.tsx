@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AgentWorkspace, AppUpdate, type AppUpdater, type Dictation, type Recorder, type AgentEvent, type AgentPort, type ConversationStore, type CustomModels, type ModelInfo, type ModelProvider, type ModelSettingsPreview, type EventPayloads, type Access } from '@ai-lab/ui/agent'
+import { AgentWorkspace, AppUpdate, useAppUpdate, type AppUpdater, type Dictation, type Recorder, type AgentEvent, type AgentPort, type ConversationStore, type CustomModels, type ModelInfo, type ModelProvider, type ModelSettingsPreview, type EventPayloads, type Access } from '@ai-lab/ui/agent'
 
 import discountSource from '../../../fixtures/projeto-demo/src/desconto.js?raw'
 
@@ -258,6 +258,8 @@ const demoCatalog = {
 }
 const configurations: Record<string, ModelSettingsPreview | null> = {
   'configuracoes-permissoes': null,
+  'configuracoes-atualizacao': null,
+  'configuracoes-atualizacao-nova': null,
   configuracoes: null,
   'configuracoes-vazia': null,
   'configuracoes-adicionar': { step: 'key' },
@@ -342,13 +344,16 @@ function useDemoModels(scenario: string | null) {
 }
 
 const updateScenarios: Record<string, 'found' | 'slow' | 'failed'> = {
-  atualizacao: 'found', 'atualizacao-baixando': 'slow', 'atualizacao-falhou': 'failed', 'atualizacao-rascunho': 'found'
+  atualizacao: 'found', 'atualizacao-baixando': 'slow', 'atualizacao-falhou': 'failed', 'atualizacao-rascunho': 'found',
+  'configuracoes-atualizacao-nova': 'found'
 }
 
-export function DemoUpdate({ scenario }: { scenario: string | null }) {
+function useDemoUpdate(scenario: string | null) {
   const kind = scenario ? updateScenarios[scenario] : undefined
   const [updater] = useState<AppUpdater>(() => ({
+    version: async () => '0.1.11',
     async check() {
+      if (!kind) return null
       return { version: '0.1.12', current: '0.1.11', notes: ['Conversa sem precisar escolher uma pasta', 'Chave guardada usada direto ao adicionar um modelo'] }
     },
     async download(onProgress) {
@@ -358,7 +363,7 @@ export function DemoUpdate({ scenario }: { scenario: string | null }) {
     },
     restart: () => new Promise(() => {})
   }))
-  return kind ? <AppUpdate updater={updater} risk={scenario === 'atualizacao-rascunho' ? 'draft' : null} /> : null
+  return useAppUpdate(updater, scenario === 'atualizacao-rascunho' ? 'draft' : null)
 }
 
 const spokenText = 'Cria uma página com o resumo do pedido e deixa o total em destaque.'
@@ -397,14 +402,16 @@ export function AgentPreview({ scenario }: { scenario: string | null }) {
   const configuration = scenario !== null && Object.hasOwn(configurations, scenario)
   const [settingsOpen, setSettingsOpen] = useState(configuration)
   const [settingsPreview, setSettingsPreview] = useState(() => scenario ? configurations[scenario] ?? undefined : undefined)
+  const appUpdate = useDemoUpdate(scenario)
   const delivery = deliveryScenarios[scenario as keyof typeof deliveryScenarios]
   const stagedFiles = scenario === 'anexos' ? attachmentFiles : scenario === 'anexos-sem-imagem' ? noImageFiles : undefined
   const deepLink = hasScenario(scenario) || Boolean(delivery)
   const [catalog] = useState(() => scenario === 'anexos' ? visionModels : models)
-  return <AgentWorkspace port={port} store={store} selectRoot={async () => demoRoot} simulated {...speech} models={configuration ? [...models.slice(0, 2), ...custom] : catalog}
-    customModels={configuration ? settings : undefined} settingsOpen={settingsOpen} settingsPreview={settingsPreview} settingsSection={scenario === 'configuracoes-permissoes' ? 'permissoes' : 'modelos'}
+  return <><AgentWorkspace appUpdate={appUpdate} port={port} store={store} selectRoot={async () => demoRoot} simulated {...speech} models={configuration ? [...models.slice(0, 2), ...custom] : catalog}
+    customModels={configuration ? settings : undefined} settingsOpen={settingsOpen} settingsPreview={settingsPreview} settingsSection={scenario === 'configuracoes-permissoes' ? 'permissoes' : scenario?.startsWith('configuracoes-atualizacao') ? 'atualizacao' : 'modelos'}
     onSettingsOpenChange={open => { if (!open) setSettingsPreview(undefined); setSettingsOpen(open) }}
     initialRoot={deepLink || stagedFiles ? demoRoot : undefined}
     initialPrompt={deepLink ? delivery ? 'Crie uma página com o resumo do pedido.' : prompt : undefined}
     initialDelivery={delivery} initialAttachments={stagedFiles} />
+    <AppUpdate state={appUpdate} /></>
 }

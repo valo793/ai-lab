@@ -531,6 +531,7 @@ fn main() {
             dictation::dictation_status,
             dictation::prepare_dictation,
             dictation::transcribe,
+            update::app_version,
             update::check_update,
             update::download_update,
             update::apply_update

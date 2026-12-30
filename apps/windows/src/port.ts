@@ -55,6 +55,7 @@ export const dictation: Dictation = {
 }
 
 export const updater: AppUpdater = {
+  version: () => invoke('app_version'),
   check: () => invoke('check_update'),
   async download(onProgress) {
     const stop = await listen<number>('update-progress', event => onProgress(event.payload))

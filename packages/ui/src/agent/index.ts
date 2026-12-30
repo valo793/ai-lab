@@ -5,6 +5,7 @@ import './styles.css'
 
 export { AgentWorkspace } from './AgentWorkspace'
 export { AppUpdate } from './AppUpdate'
+export { useAppUpdate } from './useAppUpdate'
 export { Startup } from './Startup'
 export { useStartup } from './useStartup'
 export { reduceAgentEvent, commandVerified } from './reducer'

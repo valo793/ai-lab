@@ -64,7 +64,7 @@ Cada gravação vai até cinco minutos.
 
 ## Atualizar
 
-Ao abrir, e a cada quatro horas, o aplicativo consulta as versões publicadas neste repositório no GitHub. Se houver uma nova, o botão **Atualizar** aparece no topo. Nada é baixado antes do seu clique. O arquivo só é instalado se a assinatura for válida para aquela versão. Se a troca falhar, a versão atual continua no lugar.
+Ao abrir, a cada 30 minutos e quando você usa **Procurar atualização** nas configurações, o aplicativo consulta as versões publicadas neste repositório no GitHub. Se houver uma nova, o botão **Atualizar** aparece no topo. Nada é baixado antes do seu clique. O arquivo só é instalado se a assinatura for válida para aquela versão. Se a troca falhar, a versão atual continua no lugar.
 
 O fluxo `app-windows.yml` monta e publica o aplicativo a cada mudança na `main`. Para usar no seu próprio repositório:
 

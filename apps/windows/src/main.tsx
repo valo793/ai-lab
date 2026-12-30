@@ -1,7 +1,7 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { AgentWorkspace, AppUpdate, Startup, useStartup, type AppUpdater, type RestartRisk, type WaitForSaves } from '@ai-lab/ui/agent'
+import { AgentWorkspace, AppUpdate, Startup, useAppUpdate, useStartup, type AppUpdater, type RestartRisk, type WaitForSaves } from '@ai-lab/ui/agent'
 import { conversationsEnabled, customModelsEnabled, dictation, listModels, modelSettings, port, prepareModel, selectRoot, store, updater } from './port'
 import { afterSaving, closeAfterSaving, fullscreenToggle } from './window-actions'
 
@@ -61,11 +61,12 @@ function App() {
   const fullscreen = useFullscreen()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [risk, setRisk] = useState<RestartRisk>(null)
+  const appUpdate = useAppUpdate(appUpdater, risk)
   const { models, entered, refreshModels, ...startup } = useStartup(listModels, prepareModel)
   return <>
     <AgentWorkspace port={port} store={saves ? store : undefined} models={models} selectRoot={selectRoot}
       inert={!entered} onSaveQueue={setSaveQueue} onRestartRisk={setRisk} dictation={dictation}
-      settingsOpen={settingsOpen} onSettingsOpenChange={setSettingsOpen}
+      appUpdate={appUpdate} settingsOpen={settingsOpen} onSettingsOpenChange={setSettingsOpen}
       customModels={{ ...modelSettings, enabled: customEnabled,
         async add(input) { await modelSettings.add(input); await refreshModels() },
         async edit(id, input) { await modelSettings.edit(id, input); await refreshModels() },
@@ -73,7 +74,7 @@ function App() {
         async restore() { await modelSettings.restore(); await refreshModels() }
       }} />
     {!entered && <Startup {...startup} />}
-    <AppUpdate updater={appUpdater} risk={risk} />
+    <AppUpdate state={appUpdate} />
     <WindowControls fullscreen={fullscreen} />
   </>
 }

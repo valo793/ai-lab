@@ -1,14 +1,17 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon, type IconName } from '../conversation'
+import { UpdateDetails } from './AppUpdate'
+import type { AppUpdateState } from './useAppUpdate'
 import { accessLevels, defaultAccess, saveDefaultAccess } from './access'
 import type { CustomModels, ModelInfo } from './contract'
 import { ModelSettings, type ModelSettingsPreview } from './ModelSettings'
 
-export type SettingsSection = 'permissoes' | 'modelos'
+export type SettingsSection = 'permissoes' | 'modelos' | 'atualizacao'
 const sections: { id: SettingsSection; label: string; icon: IconName }[] = [
   { id: 'permissoes', label: 'Permissões', icon: 'shieldCheck' },
   { id: 'modelos', label: 'Modelos de fora', icon: 'model' },
+  { id: 'atualizacao', label: 'Atualização', icon: 'reload' },
 ]
 
 function AccessSettings() {
@@ -36,9 +39,30 @@ function AccessSettings() {
   </section>
 }
 
+function UpdateSettings({ state }: { state: AppUpdateState }) {
+  const id = useId()
+  const heading = useRef<HTMLHeadingElement>(null)
+  const { version, update, search, look } = state
+  const looking = search.state === 'looking'
+  useLayoutEffect(() => { heading.current?.focus() }, [])
+  return <section className="settings-body" aria-labelledby={`${id}-title`}>
+    <h3 tabIndex={-1} ref={heading} id={`${id}-title`}>Atualização</h3>
+    <p className="settings-lead">O app procura uma versão nova ao abrir e a cada 30 minutos. Nada é baixado sem você pedir.</p>
+    <div className="settings-version">
+      <p><span>Versão instalada</span><strong>{version || 'Desconhecida'}</strong></p>
+      {!update && <button type="button" className="button-outline" aria-disabled={looking} onClick={() => void look()}>
+        {looking ? <span className="settings-spinner" aria-hidden="true" /> : <Icon name="reload" />}{looking ? 'Procurando…' : 'Procurar atualização'}</button>}
+    </div>
+    {update ? <div className="settings-update"><h4>Versão nova disponível</h4><UpdateDetails state={state} /></div> :
+      search.state === 'failed' ? <p className="settings-error" role="alert">{search.message}. Confira a internet e tente de novo.</p> :
+        <p className="settings-found" role="status">{search.state === 'current' && <><Icon name="check" />Você já está na versão mais nova.</>}</p>}
+  </section>
+}
+
 /** Covers the conversation, which stays as it was underneath. */
-export function Settings({ initial, customModels, models, selected, startAdding, preview, onClose }: {
+export function Settings({ initial, appUpdate, customModels, models, selected, startAdding, preview, onClose }: {
   initial: SettingsSection
+  appUpdate?: AppUpdateState
   customModels?: CustomModels
   models: ModelInfo[]
   selected: string
@@ -48,7 +72,8 @@ export function Settings({ initial, customModels, models, selected, startAdding,
 }) {
   const id = useId()
   const screen = useRef<HTMLDivElement>(null)
-  const [section, setSection] = useState<SettingsSection>(customModels ? initial : 'permissoes')
+  const available = (item: SettingsSection) => item === 'permissoes' || Boolean(item === 'modelos' ? customModels : appUpdate)
+  const [section, setSection] = useState<SettingsSection>(available(initial) ? initial : 'permissoes')
   const [direct, setDirect] = useState(true)
 
   useLayoutEffect(() => {
@@ -83,14 +108,15 @@ export function Settings({ initial, customModels, models, selected, startAdding,
       <h2 id={`${id}-title`}>Configurações</h2>
     </header>
     <div className="settings-layout">
-      <nav aria-label="Seções das configurações">{sections.filter(item => item.id !== 'modelos' || customModels).map(item =>
+      <nav aria-label="Seções das configurações">{sections.filter(item => available(item.id)).map(item =>
         <button type="button" key={item.id} aria-current={section === item.id ? 'page' : undefined} onClick={() => {
           setSection(item.id)
           setDirect(false)
-        }}><Icon name={item.icon} />{item.label}</button>)}</nav>
+        }}><Icon name={item.icon} />{item.label}{item.id === 'atualizacao' && appUpdate?.update && <span className="nav-news" role="img" aria-label="versão nova" />}</button>)}</nav>
       <div className="settings-content">
         {section === 'modelos' && customModels ? <ModelSettings settings={customModels} models={models} selected={selected}
-          startAdding={direct && startAdding} preview={direct ? preview : undefined} /> : <AccessSettings />}
+          startAdding={direct && startAdding} preview={direct ? preview : undefined} /> :
+          section === 'atualizacao' && appUpdate ? <UpdateSettings state={appUpdate} /> : <AccessSettings />}
       </div>
     </div>
   </div>, document.body)

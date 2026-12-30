@@ -176,6 +176,8 @@ export type AvailableUpdate = { version: string; current: string; notes: string[
 export type RestartRisk = 'task' | 'draft' | 'unsaved' | null
 
 export type AppUpdater = {
+  /** The version that is open now. */
+  version(): Promise<string>
   check(): Promise<AvailableUpdate | null>
   download(onProgress: (percent: number) => void): Promise<void>
   /** Closes this version and opens the downloaded one. */

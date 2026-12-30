@@ -1,0 +1,315 @@
+{
+  "fontes": [
+    {
+      "id": "financas",
+      "nome": "Finanças de exemplo",
+      "camadas": [
+        {
+          "id": "banco",
+          "nome": "Banco",
+          "descricao": "O que o aplicativo usa no dia a dia.",
+          "tipo": "duckdb",
+          "arquivo": "banco.duckdb",
+          "tabelas": {
+            "transactions": {
+              "descricao": "Lançamentos: gastos, receitas e ajustes.",
+              "ordem": "occurred_on",
+              "campos": {
+                "id": "Número do lançamento",
+                "account_id": "Conta em accounts",
+                "category_id": "Categoria em categories. Vazia se não foi classificada",
+                "type": "expense, income ou adjustment",
+                "status": "confirmed, pending ou cancelled",
+                "amount_minor": "Valor em centavos, sempre positivo",
+                "description": "Loja ou descrição",
+                "occurred_on": "Dia da compra",
+                "statement_on": "Dia da fatura. Só existe no cartão",
+                "import_id": "Importação de origem. Vazia se foi digitado à mão",
+                "deleted_at": "Preenchido se foi apagado"
+              }
+            },
+            "accounts": {
+              "descricao": "Contas e cartões.",
+              "campos": {
+                "id": "Número da conta",
+                "name": "Nome da conta",
+                "type": "checking ou credit_card",
+                "is_active": "Se ainda está em uso"
+              }
+            },
+            "categories": {
+              "descricao": "Categorias de gasto e receita.",
+              "campos": {
+                "id": "Número da categoria",
+                "name": "Nome",
+                "kind": "expense ou income",
+                "parent_id": "Categoria de cima. Vazia se for principal"
+              }
+            },
+            "investments": {
+              "descricao": "Investimentos comprados.",
+              "ordem": "opened_on",
+              "campos": {
+                "id": "Número da compra",
+                "ticker": "Código do ativo",
+                "asset_type": "Tipo do ativo",
+                "quantity": "Quantidade comprada",
+                "average_price_minor": "Preço pago, em centavos",
+                "opened_on": "Dia da compra",
+                "closed_on": "Dia da venda. Vazio se ainda tem"
+              }
+            },
+            "prices": {
+              "descricao": "Preço de fechamento de cada ativo por dia.",
+              "ordem": "date",
+              "campos": {
+                "ticker": "Código do ativo",
+                "date": "Dia",
+                "close": "Preço em reais"
+              }
+            },
+            "imports": {
+              "descricao": "Importações que chegaram ao banco.",
+              "ordem": "created_at",
+              "campos": {
+                "id": "Número da importação",
+                "file_id": "Arquivo de origem",
+                "status": "imported ou pending_review",
+                "inserted": "Lançamentos criados",
+                "created_at": "Quando chegou"
+              }
+            }
+          }
+        },
+        {
+          "id": "gold",
+          "nome": "Gold",
+          "descricao": "Lotes prontos para entrar no banco.",
+          "tipo": "json",
+          "tabelas": {
+            "batches": {
+              "descricao": "Um lote por arquivo lido.",
+              "arquivo": "gold/*.json",
+              "campos": {
+                "import_id": "Importação gerada",
+                "file_id": "Arquivo de origem",
+                "proposed_status": "ready ou pending_review",
+                "entries": "Quantidade de linhas",
+                "review_reason": "Por que precisa de revisão"
+              }
+            }
+          }
+        },
+        {
+          "id": "silver",
+          "nome": "Silver",
+          "descricao": "Linhas lidas dos arquivos, ainda sem regra.",
+          "tipo": "parquet",
+          "tabelas": {
+            "lines": {
+              "descricao": "Cada linha encontrada nos arquivos.",
+              "ordem": "posted_on",
+              "arquivo": "silver/*.parquet",
+              "campos": {
+                "file_id": "Arquivo de origem",
+                "line_number": "Posição no arquivo",
+                "posted_on": "Dia do lançamento",
+                "description": "Texto como veio do banco",
+                "amount_minor": "Centavos com sinal. Negativo é saída"
+              }
+            }
+          }
+        },
+        {
+          "id": "bronze",
+          "nome": "Bronze",
+          "descricao": "O que chegou, sem mexer em nada.",
+          "tipo": "duckdb",
+          "arquivo": "bronze.duckdb",
+          "tabelas": {
+            "files": {
+              "descricao": "Arquivos recebidos.",
+              "ordem": "received_at",
+              "campos": {
+                "id": "Identificação do arquivo",
+                "name": "Nome do arquivo",
+                "source": "Conta ou cartão",
+                "received_at": "Quando chegou",
+                "status": "read ou quarantined",
+                "reason": "Por que foi separado"
+              }
+            },
+            "runs": {
+              "descricao": "Cada execução da importação.",
+              "ordem": "started_at",
+              "campos": {
+                "id": "Número da execução",
+                "started_at": "Início",
+                "finished_at": "Fim",
+                "status": "ok ou failed",
+                "files_new": "Arquivos novos",
+                "error": "Erro, se houve"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "conceitos": [
+    {
+      "id": "gastos",
+      "nome": "Gastos",
+      "descricao": "Dinheiro que saiu de verdade, uma linha por gasto.",
+      "sql": "SELECT\n  t.id AS lancamento,\n  {{decisao}} AS dia,\n  year({{decisao}}) AS ano,\n  month({{decisao}}) AS mes,\n  t.amount_minor / 100.0 AS valor_reais,\n  t.description AS estabelecimento,\n  c.name AS categoria,\n  coalesce(p.name, c.name) AS categoria_principal,\n  a.name AS conta\nFROM banco.transactions t\nJOIN banco.accounts a ON a.id = t.account_id\nLEFT JOIN banco.categories c ON c.id = t.category_id\nLEFT JOIN banco.categories p ON p.id = c.parent_id\nWHERE t.type = 'expense'\n  AND t.status = 'confirmed'\n  AND t.deleted_at IS NULL",
+      "ordem": "dia",
+      "formatos": {
+        "valor_reais": "reais"
+      },
+      "campos": {
+        "lancamento": "Número do lançamento no banco",
+        "dia": "Dia do gasto",
+        "ano": "Ano desse dia",
+        "mes": "Mês desse dia, de 1 a 12",
+        "valor_reais": "Quanto custou, já em reais",
+        "estabelecimento": "Loja ou descrição que veio do banco",
+        "categoria": "A mais específica. Vazia se não foi classificada",
+        "categoria_principal": "A categoria de cima, que soma as específicas",
+        "conta": "Conta ou cartão usado"
+      },
+      "entra": [
+        "Compras confirmadas, no cartão ou na conta",
+        "Aluguel, contas da casa e assinaturas"
+      ],
+      "fora": [
+        {
+          "texto": "Pagamento de fatura, para não contar duas vezes",
+          "sql": "SELECT count(*) FROM banco.transactions WHERE type = 'adjustment'"
+        },
+        {
+          "texto": "Pendentes e cancelados",
+          "sql": "SELECT count(*) FROM banco.transactions WHERE type = 'expense' AND status <> 'confirmed' AND deleted_at IS NULL"
+        },
+        {
+          "texto": "Apagados por você",
+          "sql": "SELECT count(*) FROM banco.transactions WHERE type = 'expense' AND deleted_at IS NOT NULL"
+        }
+      ],
+      "decisao": {
+        "pergunta": "Compra no cartão conta em qual mês?",
+        "padrao": "fatura",
+        "opcoes": [
+          {
+            "id": "compra",
+            "nome": "Mês da compra",
+            "exemplo": "Comprou em 25/09, conta em setembro.",
+            "valor": "t.occurred_on"
+          },
+          {
+            "id": "fatura",
+            "nome": "Mês da fatura",
+            "exemplo": "A mesma compra conta em outubro.",
+            "valor": "coalesce(t.statement_on, t.occurred_on)"
+          }
+        ]
+      }
+    },
+    {
+      "id": "receitas",
+      "nome": "Receitas",
+      "descricao": "Dinheiro que entrou, uma linha por recebimento.",
+      "sql": "SELECT\n  t.id AS lancamento,\n  t.occurred_on AS dia,\n  year(t.occurred_on) AS ano,\n  month(t.occurred_on) AS mes,\n  t.amount_minor / 100.0 AS valor_reais,\n  t.description AS descricao,\n  c.name AS categoria,\n  coalesce(p.name, c.name) AS categoria_principal,\n  a.name AS conta\nFROM banco.transactions t\nJOIN banco.accounts a ON a.id = t.account_id\nLEFT JOIN banco.categories c ON c.id = t.category_id\nLEFT JOIN banco.categories p ON p.id = c.parent_id\nWHERE t.type = 'income'\n  AND t.status = 'confirmed'\n  AND t.deleted_at IS NULL",
+      "ordem": "dia",
+      "formatos": {
+        "valor_reais": "reais"
+      },
+      "campos": {
+        "lancamento": "Número do lançamento no banco",
+        "dia": "Dia do recebimento",
+        "ano": "Ano desse dia",
+        "mes": "Mês desse dia, de 1 a 12",
+        "valor_reais": "Quanto entrou, já em reais",
+        "descricao": "De onde veio o dinheiro",
+        "categoria": "A mais específica. Vazia se não foi classificada",
+        "categoria_principal": "A categoria de cima, que soma as específicas",
+        "conta": "Conta ou cartão usado"
+      },
+      "entra": [
+        "Salário e trabalhos avulsos confirmados"
+      ],
+      "fora": [
+        {
+          "texto": "Pendentes, cancelados e apagados",
+          "sql": "SELECT count(*) FROM banco.transactions WHERE type = 'income' AND (status <> 'confirmed' OR deleted_at IS NOT NULL)"
+        }
+      ]
+    },
+    {
+      "id": "carteira",
+      "nome": "Carteira",
+      "descricao": "Os investimentos que você ainda tem, uma linha por ativo, com o último preço conhecido.",
+      "sql": "WITH ultimo AS (\n  SELECT ticker, arg_max(close, date) AS preco, max(date) AS dia\n  FROM banco.prices GROUP BY ticker\n), compras AS (\n  SELECT ticker, any_value(asset_type) AS tipo, sum(quantity) AS quantidade,\n    sum(quantity * average_price_minor) / 100.0 AS investido\n  FROM banco.investments WHERE closed_on IS NULL GROUP BY ticker\n)\nSELECT c.ticker AS ativo, c.tipo, c.quantidade, c.investido AS investido_reais,\n  u.preco AS preco_reais, u.dia AS dia_do_preco,\n  round(c.quantidade * u.preco, 2) AS valor_reais,\n  round(c.quantidade * u.preco - c.investido, 2) AS resultado_reais\nFROM compras c LEFT JOIN ultimo u USING (ticker)\nORDER BY valor_reais DESC",
+      "formatos": {
+        "investido_reais": "reais",
+        "preco_reais": "reais",
+        "valor_reais": "reais",
+        "resultado_reais": "reais"
+      },
+      "campos": {
+        "ativo": "Código do ativo",
+        "tipo": "Ação, fundo imobiliário ou ETF",
+        "quantidade": "Quanto você tem hoje",
+        "investido_reais": "Quanto você pagou",
+        "preco_reais": "Último preço conhecido",
+        "dia_do_preco": "Dia desse preço",
+        "valor_reais": "Quanto vale por esse preço",
+        "resultado_reais": "Valor atual menos o que você pagou"
+      },
+      "entra": [
+        "Compras do mesmo ativo somadas numa linha só"
+      ],
+      "fora": [
+        {
+          "texto": "Investimentos já vendidos",
+          "sql": "SELECT count(*) FROM banco.investments WHERE closed_on IS NOT NULL"
+        }
+      ]
+    },
+    {
+      "id": "arquivos",
+      "nome": "Arquivos",
+      "descricao": "Cada extrato ou fatura recebido e até onde ele chegou.",
+      "ordem": "recebido_em",
+      "sql": "WITH linhas AS (\n  SELECT file_id, count(*) AS total FROM silver.lines GROUP BY file_id\n)\nSELECT f.name AS arquivo, f.source AS fonte, f.received_at AS recebido_em,\n  CASE i.status WHEN 'imported' THEN 'No banco' WHEN 'pending_review' THEN 'Em revisão' ELSE 'Parado' END AS situacao,\n  coalesce(f.reason, g.review_reason) AS motivo,\n  coalesce(l.total, 0) AS linhas_lidas,\n  coalesce(i.inserted, 0) AS lancamentos_criados\nFROM bronze.files f\nLEFT JOIN linhas l ON l.file_id = f.id\nLEFT JOIN gold.batches g ON g.file_id = f.id\nLEFT JOIN banco.imports i ON i.file_id = f.id",
+      "campos": {
+        "arquivo": "Nome do arquivo",
+        "fonte": "Conta ou cartão. Vazia se não foi reconhecida",
+        "recebido_em": "Quando chegou",
+        "situacao": "No banco, Em revisão ou Parado",
+        "motivo": "Por que parou ou precisa de revisão",
+        "linhas_lidas": "Linhas encontradas no arquivo",
+        "lancamentos_criados": "Quantos lançamentos ele gerou"
+      },
+      "entra": [
+        "Todo arquivo recebido, inclusive os recusados"
+      ]
+    },
+    {
+      "id": "execucoes",
+      "nome": "Execuções",
+      "descricao": "Cada vez que a importação rodou, com duração e resultado.",
+      "ordem": "inicio",
+      "sql": "SELECT started_at AS inicio,\n  epoch(finished_at) - epoch(started_at) AS duracao_segundos,\n  status = 'ok' AS deu_certo,\n  files_new AS arquivos_novos,\n  error AS erro\nFROM bronze.runs",
+      "campos": {
+        "inicio": "Quando começou",
+        "duracao_segundos": "Quanto tempo levou",
+        "deu_certo": "Se terminou sem erro",
+        "arquivos_novos": "Arquivos encontrados nessa vez",
+        "erro": "O que deu errado"
+      },
+      "entra": [
+        "Execuções com e sem erro"
+      ]
+    }
+  ]
+}

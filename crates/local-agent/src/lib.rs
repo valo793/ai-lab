@@ -5,6 +5,7 @@ pub mod attachments;
 pub mod audit;
 pub mod changes;
 pub mod conversations;
+pub mod data;
 pub mod model;
 pub mod paths;
 pub mod processes;

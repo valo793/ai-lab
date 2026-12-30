@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { AgentEvent, AgentPort, AppUpdater, ConversationStore, CustomModels, Dictation, ModelInfo } from '@ai-lab/ui/agent'
+import type { AgentEvent, AgentPort, AppUpdater, ConversationStore, CustomModels, DataPort, Dictation, ModelInfo } from '@ai-lab/ui/agent'
 
 export const selectRoot = (start?: string) => invoke<string | null>('select_root', { start })
 export const listModels = () => invoke<ModelInfo[]>('list_models')
@@ -30,6 +30,13 @@ export const store: ConversationStore = {
   load: id => invoke('load_conversation', { id }),
   save: (id, draft) => invoke('save_conversation', { id, draft }),
   delete: id => invoke('delete_conversation', { id }),
+}
+
+export const dataEnabled = () => invoke<boolean>('data_enabled')
+export const data: DataPort = {
+  catalog: () => invoke('data_catalog'),
+  item: id => invoke('data_item', { id }),
+  decide: (id, option) => invoke('decide_concept', { id, option }),
 }
 
 export const customModelsEnabled = () => invoke<boolean>('custom_models_enabled')

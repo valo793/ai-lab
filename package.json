@@ -6,7 +6,8 @@
     "packages/ui",
     "apps/web",
     "apps/windows",
-    "services/modelos"
+    "services/modelos",
+    "services/dados"
   ],
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",

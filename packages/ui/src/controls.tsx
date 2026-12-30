@@ -161,22 +161,24 @@ export function LevelBars({ at, of }: { at: number; of: number }) {
     <i key={index} data-on={index <= at || undefined} style={{ height: `${35 + 65 * (index + 1) / of}%` }} />)}</span>
 }
 
-export function Sidebar({ id, label, open, onClose, newLabel, onNew, searchLabel, query, onQuery, disabled, listLabel, empty, children, more, footer }: {
+export function Sidebar({ id, label, open, onClose, newLabel, onNew, searchLabel, query, onQuery, disabled, listLabel, empty, children, more, footer, nav, content }: {
   id: string; label: string; open: boolean; onClose: () => void; newLabel: string; onNew: () => void; searchLabel: string
   query: string; onQuery: (query: string) => void; disabled?: boolean; listLabel: string; empty: string; children: ReactNode[]; more?: ReactNode; footer?: ReactNode
+  nav?: ReactNode; /** Takes the place of the new button, the search and the list. */ content?: ReactNode
 }) {
   return <>
     {open && <button className="drawer-backdrop" aria-label="Recolher gaveta" onClick={onClose} />}
     <aside id={id} className="conversation-sidebar" data-open={open || undefined} aria-hidden={!open} inert={!open} aria-label={label}>
       <div className="sidebar-inner">
-        <button type="button" className="sidebar-new" disabled={disabled} onClick={onNew}><Icon name="plus" />{newLabel}</button>
+        {nav}
+        {content ?? <><button type="button" className="sidebar-new" disabled={disabled} onClick={onNew}><Icon name="plus" />{newLabel}</button>
         <label className="sidebar-search"><Icon name="search" />
           <input type="search" aria-label={searchLabel} placeholder={searchLabel} value={query} onChange={event => onQuery(event.target.value)} /></label>
         <div className="sidebar-lists">
           <p className="sidebar-label">{listLabel}</p>
           {children.length ? <ul>{children}</ul> : <p className="sidebar-empty">{query ? 'Nada encontrado.' : empty}</p>}
           {more}
-        </div>
+        </div></>}
         {footer && <div className="sidebar-footer">{footer}</div>}
       </div>
     </aside>

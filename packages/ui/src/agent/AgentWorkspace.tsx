@@ -16,6 +16,10 @@ import { AttachmentList, isImage, loadAttachment, type DraftAttachment } from '.
 import { canPreview, Delivery, type DeliveredFile, type DeliveryMode } from './Delivery'
 import { DictateButton, DictationBar, useDictation } from './Dictate'
 import { joinSpoken, type Recorder } from './record'
+import type { DataPort } from '../data/contract'
+import { DataPane } from '../data/DataPane'
+import { DataTree } from '../data/DataTree'
+import { useData } from '../data/useData'
 import { isRestored, turns, unpack, useSaved, type WaitForSaves } from './saved'
 
 type Update = AgentEvent | { type: 'open'; id: string; events?: AgentEvent[] }
@@ -89,9 +93,11 @@ function without<T>(items: Record<string, T>, id: string) {
   return next
 }
 
-export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPrompt, initialDelivery, initialAttachments, appUpdate, customModels, settingsOpen, onSettingsOpenChange, settingsPreview, settingsSection = 'permissoes', inert, onSaveQueue, onRestartRisk, dictation: speech, recorder }: {
+export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPrompt, initialDelivery, initialAttachments, appUpdate, customModels, settingsOpen, onSettingsOpenChange, settingsPreview, settingsSection = 'permissoes', inert, onSaveQueue, onRestartRisk, dictation: speech, recorder, data: dataPort }: {
   port: AgentPort
   store?: ConversationStore
+  /** Without it the app is only the conversations. */
+  data?: DataPort
   inert?: boolean
   onSaveQueue?: (wait: WaitForSaves) => void
   onRestartRisk?: (risk: RestartRisk) => void
@@ -113,6 +119,9 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   initialAttachments?: DraftAttachment[]
 }) {
   const [states, dispatch] = useReducer(collect, {})
+  const [area, setArea] = useState<'chat' | 'data'>('chat')
+  const inData = Boolean(dataPort) && area === 'data'
+  const data = useData(dataPort, inData)
   const [sessions, setSessions] = useState<Entry[]>([])
   const [selected, updateSelected] = useState<string | null>(null)
   const selection = useRef<string | null>(null)
@@ -538,9 +547,9 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       <button className="icon-button" ref={sidebarToggle} aria-label={sidebar ? 'Recolher sessões' : 'Mostrar sessões'} aria-expanded={sidebar}
         aria-controls="agent-sessions" onClick={() => setSidebar(!sidebar)}><Icon name="sidebar" /></button>
       <Mark />
-      <h1>{session ? events.length ? title(session) : projectName(session.root) : 'AI Lab'}</h1>
+      <h1>{inData ? 'Dados' : session ? events.length ? title(session) : projectName(session.root) : 'AI Lab'}</h1>
       {(simulated || events.some(event => event.type === 'task_started' && event.simulated)) && <span className="simulation-tag">Simulado</span>}
-      <div className="top-actions">
+      <div className="top-actions" hidden={inData}>
         {canInspect && changes.length > 0 ? <button type="button" className="icon-button" aria-label="Mudanças"
           onClick={() => inspect(changes.at(-1)!.path, 'diff')}><Icon name="changes" /><span className="count">{changes.length}</span></button> :
         session?.root && <Popover label="Mudanças" side="bottom" align="end" className="icon-button" open={menu === 'changes'}
@@ -552,7 +561,11 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       </div>
     </header>
     <div className="conversation-layout" inert={showSettings}>
-      <Sidebar id="agent-sessions" label="Sessões" open={sidebar} onClose={() => setSidebar(false)} newLabel="Nova sessão"
+      <Sidebar id="agent-sessions" label={inData ? 'Dados' : 'Sessões'} nav={dataPort && <nav className="area-nav" aria-label="Áreas">
+          <button type="button" aria-current={inData ? 'page' : undefined} onClick={() => { setMenu(null); if (dictation.active) dictation.cancel(); setArea('data') }}><Icon name="data" />Dados</button>
+          <button type="button" aria-current={inData ? undefined : 'page'} onClick={() => setArea('chat')}><Icon name="chat" />Conversas</button>
+        </nav>}
+        content={inData ? <DataTree data={data} onSelect={id => { void data.select(id); if (narrow()) setSidebar(false) }} /> : undefined} open={sidebar} onClose={() => setSidebar(false)} newLabel="Nova sessão"
         onNew={newSession}
         searchLabel="Buscar sessões" query={query} onQuery={setQuery} listLabel="Abertas agora" empty="Suas sessões aparecem aqui."
         more={store && <>
@@ -594,7 +607,8 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
             setDraft('', id)
           }, 'Não foi possível fechar a sessão.')}><Icon name="close" /></button></li>)}
       </Sidebar>
-      <section className="conversation-pane" aria-label="Conversa do agente" inert={Boolean(panel && smallScreen)}
+      {inData && <DataPane data={data} />}
+      <section className="conversation-pane" aria-label="Conversa do agente" hidden={inData} inert={Boolean(panel && smallScreen)}
         data-file-drag={dragging || undefined}
         onDragEnter={event => {
           if (!Array.from(event.dataTransfer.types).includes('Files')) return
@@ -723,7 +737,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
           </form>}
         </div>
       </section>
-      {panel && panelPath !== undefined && <Delivery key={panel.session} port={port} session={panel.session} files={[...delivered.values()]}
+      {!inData && panel && panelPath !== undefined && <Delivery key={panel.session} port={port} session={panel.session} files={[...delivered.values()]}
         path={panelPath} mode={panel.mode} viewport={panel.viewport} onSelect={inspect} onClose={() => setDelivery(undefined)} />}
     </div>
     {showSettings && <Settings initial={section} appUpdate={appUpdate} customModels={customModels} models={models.filter(item => item.custom || item.data_policy)}

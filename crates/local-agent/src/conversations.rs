@@ -38,34 +38,39 @@ pub struct Draft {
     pub conteudo: Value,
 }
 
+/// Only loopback: the way to the server is an SSH tunnel.
+pub(crate) fn loopback(address: &str, what: &str) -> Result<(reqwest::Client, Url)> {
+    let invalid = || {
+        Error::new(
+            "invalid_arguments",
+            format!("{what} deve ser http://127.0.0.1:porta"),
+        )
+    };
+    let base = Url::parse(address).map_err(|_| invalid())?;
+    let plain = format!(
+        "http://127.0.0.1:{}/",
+        base.port_or_known_default().unwrap_or_default()
+    );
+    if base.as_str().trim_end_matches('/') != plain.trim_end_matches('/') {
+        return Err(invalid());
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|_| Error::new("io", "Não foi possível iniciar o cliente HTTP"))?;
+    Ok((client, base))
+}
+
 pub struct Conversations {
     client: reqwest::Client,
     base: Url,
 }
 
 impl Conversations {
-    /// Only loopback: the way to the server is an SSH tunnel.
     pub fn new(address: &str) -> Result<Self> {
-        let invalid = || {
-            Error::new(
-                "invalid_arguments",
-                "O endereço das conversas deve ser http://127.0.0.1:porta",
-            )
-        };
-        let base = Url::parse(address).map_err(|_| invalid())?;
-        let plain = format!(
-            "http://127.0.0.1:{}/",
-            base.port_or_known_default().unwrap_or_default()
-        );
-        if base.as_str().trim_end_matches('/') != plain.trim_end_matches('/') {
-            return Err(invalid());
-        }
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|_| Error::new("io", "Não foi possível iniciar o cliente HTTP"))?;
+        let (client, base) = loopback(address, "O endereço das conversas")?;
         Ok(Self { client, base })
     }
 

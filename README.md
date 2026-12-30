@@ -11,6 +11,7 @@ Aplicativo de Windows que usa um modelo de IA da sua própria rede como agente d
 | Executor | `crates/local-agent` | Lê, edita e roda comandos no PC, em Rust |
 | Serviço de conversas | `crates/conversas` | Opcional. Guarda o histórico em SQLite num servidor seu |
 | Modelos de fora | `services/modelos` | Opcional. Guarda a chave do OpenRouter num servidor seu e exige a confirmação de que os dados saem |
+| Dados e notebooks | `services/dados` | Opcional. Mostra suas fontes de dados e guarda os notebooks. Veja [como experimentar](services/dados/README.md) |
 | Site de demonstração | `apps/web` | Só a tela de conversa, com dados simulados e sem acesso ao PC |
 
 O modelo pede ferramentas no formato `tool_calls` da OpenAI. O executor confere cada pedido, espera a sua decisão e devolve o resultado. As regras completas estão em [docs/contrato.md](docs/contrato.md).
@@ -32,8 +33,13 @@ No site de demonstração, abra `agent-preview.html` com `?estado=previa`,
 `?estado=previa-codigo`, `?estado=previa-celular`, `?estado=anexos` ou
 `?estado=anexos-sem-imagem`.
 
+## Perguntar aos seus dados
+
+Com o serviço de dados ligado, abra um notebook no Workspace e escreva a pergunta em português. O modelo escreve o SQL, o serviço roda e o bloco mostra a consulta, o que foi contado e o resultado. Confira a consulta: um número errado também parece plausível. Você pode pedir uma mudança, corrigir um erro ou escrever o SQL direto na caixa.
+
 ## Limites de segurança
 
+- No notebook, só um modelo da sua rede responde. Ele recebe a descrição das tabelas e textos que se repetem, como nomes de contas e categorias, mas nunca as linhas nem os resultados.
 - O agente só alcança a pasta que você escolher. Arquivos de segredo, como `.env` e chaves, ficam de fora.
 - Cada mudança mostra o diff antes e pode ser desfeita enquanto a sessão estiver aberta.
 - **Comandos não rodam isolados.** Um comando autorizado tem o mesmo alcance da sua conta do Windows. Libere comandos só em projetos confiáveis.

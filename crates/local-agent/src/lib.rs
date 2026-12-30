@@ -1,6 +1,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+pub mod analyst;
 pub mod attachments;
 pub mod audit;
 pub mod changes;

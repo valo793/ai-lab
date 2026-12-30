@@ -216,3 +216,15 @@ test('recusa nomes vazios, pastas que não existem e blocos inválidos', async (
   assert.equal((await enviar('/v1/notebooks', { titulo: 'X', celulas: [{ id: '1', tipo: 'texto', texto: '' }, { id: '1', tipo: 'texto', texto: '' }] })).status, 400)
   assert.equal((await enviar('/v1/notebooks', { titulo: 'X', celulas: [{ id: '1', tipo: 'texto', texto: 'x'.repeat(1_100_000) }] })).status, 413)
 })
+
+test('o contexto descreve os dados e acha os nomes citados, sem levar linhas', async () => {
+  const { status, corpo } = await enviar('/v1/contexto', { pergunta: 'Quanto gastei com alimentacao no cartão?' })
+  assert.equal(status, 200)
+  assert.match(corpo.catalogo, /^meu\.gastos \(conceito\): Dinheiro que saiu/)
+  assert.match(corpo.catalogo, /Regra: Compra no cartão conta em qual mês\? Mês d[ae] (?:compra|fatura)\./)
+  assert.match(corpo.catalogo, /valor_reais DOUBLE: Quanto custou, já em reais/)
+  assert.match(corpo.catalogo, /situacao VARCHAR: .*\[Em revisão \| No banco \| Parado\]/)
+  assert.ok(corpo.achados.includes("meu.gastos.categoria_principal = 'Alimentação'"))
+  assert.ok(corpo.achados.includes("meu.gastos.conta = 'Cartão'"))
+  assert.equal((await enviar('/v1/contexto', { pergunta: ' ' })).status, 400)
+})

@@ -7,7 +7,7 @@ import { AgentWorkspace } from '../agent/AgentWorkspace'
 import type { AgentPort } from '../agent/contract'
 import type { DataPort } from '../data/contract'
 import { model } from './chartModel'
-import type { Notebook, QueryResult, WorkspacePort } from './contract'
+import type { Answer, Notebook, QueryResult, WorkspacePort } from './contract'
 
 const result: QueryResult = {
   colunas: [{ nome: 'mes', tipo: 'BIGINT' }, { nome: 'total_reais', tipo: 'DOUBLE', formato: 'reais' }],
@@ -35,8 +35,10 @@ function createPort(changes: Partial<WorkspacePort> = {}): WorkspacePort {
 }
 const agent = { subscribe: () => () => {} } as unknown as AgentPort
 const data = { catalog: async () => ({ conceitos: [], fontes: [] }) } as unknown as DataPort
+const local = { id: 'local/Glimmer.gguf', efforts: [], default_effort: null }
+const outside = { ...local, id: 'externo:x/Fora', data_policy: { provider: 'X', trains_on_data: true, notice: '' } }
 async function open(port: WorkspacePort, onSaveQueue?: (wait: () => Promise<void> | undefined) => void) {
-  render(<AgentWorkspace port={agent} models={[]} selectRoot={async () => null} data={data} workspace={port} onSaveQueue={onSaveQueue} />)
+  render(<AgentWorkspace port={agent} models={[outside, local]} selectRoot={async () => null} data={data} workspace={port} onSaveQueue={onSaveQueue} />)
   await userEvent.click(screen.getByRole('button', { name: 'Workspace' }))
 }
 async function openNotebook(port: WorkspacePort, onSaveQueue?: Parameters<typeof open>[1]) {
@@ -165,4 +167,104 @@ it('escolhe o gráfico pelo tipo de resposta', () => {
   expect(model({ ...result, linhas: [[1, -50], [2, 80]] })!.ticks).toEqual([-50, 0, 50, 100])
   expect(model({ ...result, colunas: [{ nome: 'a', tipo: 'VARCHAR' }, { nome: 'b', tipo: 'VARCHAR' }] })).toBeUndefined()
   expect(model({ ...result, linhas: [[1, null]] })).toBeUndefined()
+})
+
+const answer: Answer = { titulo: 'Quanto por mês no cartão?', leitura: 'Soma os gastos no cartão.', sql: 'SELECT cartao', aviso: '', resultado: result, erro: null }
+const question = () => screen.getByRole('textbox', { name: 'Pergunta para a IA' })
+const askFor = (text: string) => userEvent.type(question(), text + '{Enter}')
+
+it('a pergunta vira um bloco com o SQL à vista, o que foi contado e o resultado', async () => {
+  const port = createPort({ ask: vi.fn(async () => answer) })
+  await openNotebook(port)
+  await askFor('e só no cartão?')
+  const cell = await screen.findByRole('article', { name: 'Quanto por mês no cartão?' })
+  expect(within(cell).getByRole('textbox', { name: 'SQL' })).toHaveValue('SELECT cartao')
+  expect(cell).toHaveTextContent('O que foi contado: Soma os gastos no cartão.')
+  expect(within(cell).getByRole('img', { name: /3 valores/ })).toBeVisible()
+  expect(port.query).not.toHaveBeenCalledWith('SELECT cartao')
+  expect(port.ask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pergunta: 'e só no cartão?', anteriores: [{ titulo: 'Quanto por mês?', sql: 'SELECT mes' }] }), local.id)
+  expect(question()).toHaveValue('')
+  fireEvent.change(within(cell).getByRole('textbox', { name: 'SQL' }), { target: { value: 'SELECT outro' } })
+  expect(cell).not.toHaveTextContent('O que foi contado')
+})
+
+it('um modelo de fora da rede nem aparece para escolher', async () => {
+  await openNotebook(createPort({ ask: vi.fn(async () => answer) }))
+  await userEvent.click(screen.getByRole('button', { name: 'Modelo do notebook' }))
+  expect(screen.getAllByRole('menuitemradio')).toHaveLength(1)
+})
+
+it('SQL escrito na caixa roda sem passar pela IA', async () => {
+  const port = createPort({ ask: vi.fn(async () => answer) })
+  await openNotebook(port)
+  await askFor('SELECT 42')
+  await waitFor(() => expect(port.query).toHaveBeenLastCalledWith('SELECT 42'))
+  expect(port.ask).not.toHaveBeenCalled()
+})
+
+it('quando o dado não existe, avisa e não cria bloco', async () => {
+  await openNotebook(createPort({ ask: vi.fn(async () => ({ ...answer, sql: '', aviso: 'Não há dados de sono.', resultado: null })) }))
+  await askFor('Quanto dormi?')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Não há dados de sono.')
+  expect(question()).toHaveValue('Quanto dormi?')
+  expect(screen.getAllByRole('article')).toHaveLength(2)
+})
+
+it('pede uma mudança num bloco e dá para voltar à consulta anterior', async () => {
+  const port = createPort({ ask: vi.fn(async () => answer) })
+  await openNotebook(port)
+  const cell = screen.getByRole('article', { name: 'Quanto por mês?' })
+  await userEvent.click(within(cell).getByRole('button', { name: 'Mais opções do bloco' }))
+  await userEvent.click(await screen.findByRole('menuitemradio', { name: 'Pedir mudança à IA' }))
+  await askFor('só no cartão')
+  expect(port.ask).toHaveBeenCalledWith(expect.objectContaining({ sql: 'SELECT mes', anteriores: [] }), local.id)
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'SQL' })).toHaveValue('SELECT cartao'))
+  await userEvent.click(screen.getByRole('button', { name: 'Voltar à anterior' }))
+  expect(screen.getByRole('textbox', { name: 'SQL' })).toHaveValue('SELECT mes')
+  expect(screen.getByRole('article', { name: 'Quanto por mês?' })).toBeVisible()
+})
+
+it('corrige com a IA uma consulta que não roda', async () => {
+  const port = createPort({ ask: vi.fn(async () => answer), query: vi.fn(async () => { throw { code: 'refused', message: 'coluna errada' } }) })
+  await openNotebook(port)
+  await userEvent.click(await screen.findByRole('button', { name: 'Corrigir com a IA' }))
+  expect(port.ask).toHaveBeenCalledWith(expect.objectContaining({ sql: 'SELECT mes', erro: 'coluna errada' }), local.id)
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'SQL' })).toHaveValue('SELECT cartao'))
+  expect(screen.getByRole('article', { name: 'Quanto por mês?' })).toBeVisible()
+})
+
+it('parar devolve a pergunta, e a resposta atrasada é descartada', async () => {
+  let reply!: (value: Answer) => void
+  const port = createPort({ ask: vi.fn(() => new Promise<Answer>(resolve => { reply = resolve })), stopAsking: vi.fn(async () => {}) })
+  await openNotebook(port)
+  await askFor('Quanto gastei?')
+  expect(screen.getByText('Escrevendo a consulta…')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Parar' }))
+  expect(port.stopAsking).toHaveBeenCalledOnce()
+  expect(port.ask).toHaveBeenCalledOnce()
+  expect(question()).toHaveValue('Quanto gastei?')
+  await act(async () => reply(answer))
+  expect(screen.getAllByRole('article')).toHaveLength(2)
+})
+
+it('trocar de notebook para a IA e não leva a resposta para o outro', async () => {
+  let reply!: (value: Answer) => void
+  const port = createPort({ ask: vi.fn(() => new Promise<Answer>(resolve => { reply = resolve })), stopAsking: vi.fn(async () => {}) })
+  await openNotebook(port)
+  await askFor('Quanto gastei?')
+  await userEvent.click(screen.getByRole('button', { name: 'Outro' }))
+  await waitFor(() => expect(port.stopAsking).toHaveBeenCalledOnce())
+  await act(async () => reply(answer))
+  expect(screen.queryByText('Soma os gastos no cartão.')).toBeNull()
+  expect(screen.getAllByRole('article')).toHaveLength(1)
+})
+
+it('num notebook novo, a resposta ocupa o bloco vazio e dá nome ao notebook', async () => {
+  await open(createPort({ ask: vi.fn(async () => answer) }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Novo notebook' }))
+  await screen.findByRole('textbox', { name: 'Título do notebook' })
+  await askFor('gastos no cartão')
+  await screen.findByRole('article', { name: 'Quanto por mês no cartão?' })
+  expect(screen.getAllByRole('article')).toHaveLength(1)
+  expect(screen.getByRole('textbox', { name: 'Título do notebook' })).toHaveValue('Quanto por mês no cartão')
 })

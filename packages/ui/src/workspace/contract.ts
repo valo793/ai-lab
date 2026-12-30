@@ -17,12 +17,30 @@ export interface SqlCell {
   /** Hides the SQL and leaves only the question and the answer. */
   recolhido: boolean
   grafico?: { x: string; y: string }
+  /** What the query counts, in the words of the AI that wrote it. Gone when a person changes the SQL. */
+  leitura?: string
 }
 export type Cell = TextCell | SqlCell
 export interface NotebookDraft { titulo: string; descricao: string; pasta: string | null; celulas: Cell[] }
 export interface Notebook extends NotebookDraft { id: string; revisao: number; alterado_em: string }
 export type ResultColumn = Pick<DataField, 'nome' | 'tipo' | 'formato'>
 export interface QueryResult { colunas: ResultColumn[]; linhas: DataValue[][]; /** There were more rows than these. */ cortado: boolean; usa: UsedData[] }
+
+export interface Question {
+  pergunta: string
+  hoje: string
+  /** Queries already in the notebook, for questions like "e só no cartão?". */
+  anteriores: { titulo: string; sql: string }[]
+  /** The query to change, and why it did not run. */
+  sql?: string
+  erro?: string
+}
+export interface Answer {
+  titulo: string; leitura: string
+  /** Empty when the data does not exist; `aviso` says so. */
+  sql: string
+  aviso: string; resultado: QueryResult | null; erro: string | null
+}
 
 export interface WorkspacePort {
   list(): Promise<{ pastas: Folder[]; notebooks: NotebookSummary[] }>
@@ -36,4 +54,7 @@ export interface WorkspacePort {
   deleteNotebook(id: string): Promise<unknown>
   /** Only reads; one query at a time. */
   query(sql: string): Promise<QueryResult>
+  /** A local model writes the query and it already runs. Without this the notebook has no question box. */
+  ask?(question: Question, model: string): Promise<Answer>
+  stopAsking?(): Promise<void>
 }

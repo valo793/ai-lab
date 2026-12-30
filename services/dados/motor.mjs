@@ -9,6 +9,10 @@ const TEXTO = 200
 const LINHAS = 1000
 // O aplicativo aceita respostas de até 2 MiB.
 const TAMANHO = 1_500_000
+// Um campo com mais valores que isso é texto livre, não uma lista de nomes.
+const VALORES = 400
+// Cerca de 20 mil tokens: cabe no modelo local de menor contexto, com folga para a resposta.
+const CATALOGO = 60_000
 
 const id = nome => {
   if (!NOME.test(nome)) throw new Error('Nome inválido no catálogo: ' + nome)
@@ -16,6 +20,7 @@ const id = nome => {
 }
 const referencia = tabela => tabela.split('.').map(id).join('.')
 const texto = valor => "'" + valor.replaceAll("'", "''") + "'"
+const simples = valor => valor.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 const INTEIRO = /^(?:U?BIGINT|U?HUGEINT)$/
 
 /** O DuckDB devolve inteiros grandes como texto; volta a número quando cabe sem perder precisão. */
@@ -218,6 +223,39 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
         if (erro instanceof ErroDeDados || /^INTERRUPT/i.test(erro.message)) throw erro
         throw new ErroDeDados(400, 'sql_invalido', erro.message.replace(/^Failed to extract statements: /, '').slice(0, 2000))
       }
+    }),
+
+    /**
+     * O que um modelo precisa saber para escrever o SQL de uma pergunta: tabelas, campos, regras e valores citados.
+     * Nenhuma linha de dados entra aqui, só textos que se repetem, como nomes de categorias.
+     */
+    contexto: pergunta => usar(async consulta => {
+      if (typeof pergunta !== 'string' || !pergunta.trim() || pergunta.length > 4000) throw new ErroDeDados(400, 'invalido', 'Escreva uma pergunta de até 4.000 letras.')
+      const { linhas } = await consulta(`SELECT CASE WHEN database_name = 'memory' THEN schema_name ELSE database_name END || '.' || table_name, column_name, data_type
+        FROM duckdb_columns() WHERE NOT internal ORDER BY column_index`)
+      const colunas = Map.groupBy(linhas, ([chave]) => chave)
+      const palavras = ` ${simples(pergunta)} `
+      const achados = []
+      const partes = []
+      for (const [chave, item] of [...conceitos, ...tabelas]) {
+        if (!colunas.has(chave)) continue
+        const campos = []
+        for (const [, campo, tipo] of colunas.get(chave)) {
+          // Um conceito cuja fonte saiu do ar não pode derrubar a pergunta sobre os outros.
+          const valores = tipo !== 'VARCHAR' ? [] : await consulta(`SELECT DISTINCT ${id(campo)} FROM ${referencia(chave)} WHERE ${id(campo)} IS NOT NULL LIMIT ${VALORES + 1}`)
+            .then(({ linhas: distintos }) => distintos.length > VALORES ? [] : distintos.map(([valor]) => valor).filter(valor => valor.length <= 80), () => [])
+          for (const valor of valores) {
+            if (simples(valor).length > 2 && palavras.includes(` ${simples(valor)} `)) achados.push(`${chave}.${campo} = ${texto(valor)}`)
+          }
+          campos.push(`  ${campo} ${tipo}${item.campos?.[campo] ? ': ' + item.campos[campo] : ''}${valores.length && valores.length <= 10 ? ` [${valores.sort().join(' | ')}]` : ''}`)
+        }
+        const regra = item.decisao && `  Regra: ${item.decisao.pergunta} ${opcaoEmUso(item).nome}.`
+        const contagem = [['Entra', item.entra], ['Fica de fora', item.fora?.map(motivo => motivo.texto)]].filter(([, itens]) => itens?.length).map(([nome, itens]) => `  ${nome}: ${itens.join('; ')}.`)
+        partes.push([`${chave}${conceitos.has(chave) ? ' (conceito)' : ''}: ${item.descricao ?? ''}`, ...contagem, regra, ...campos].filter(Boolean).join('\n'))
+      }
+      const catalogo = partes.join('\n\n')
+      if (catalogo.length > CATALOGO) throw new ErroDeDados(413, 'catalogo_grande', 'Há tabelas demais para a IA ler de uma vez.')
+      return { catalogo, achados: achados.slice(0, 20) }
     }),
 
     async decidir(chave, opcao) {

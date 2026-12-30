@@ -6,6 +6,7 @@ mod simulated;
 mod update;
 
 use local_agent::{
+    analyst::{self, Answer, Question},
     conversations::{Conversations, Draft, Page, Saved},
     data::{Data, Workspace},
     model::{CustomModels, DataPolicy, HttpClient, ModelClient, ModelInfo},
@@ -32,6 +33,8 @@ struct App {
     previews: Mutex<preview::Previews>,
     updates: Mutex<update::Updates>,
     dictation: dictation::Dictation,
+    /// Stops the question being answered in the notebook.
+    asking: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 #[derive(Serialize)]
@@ -478,6 +481,54 @@ async fn workspace(request: Workspace) -> Reply<serde_json::Value> {
     Ok(data()?.workspace(request).await?)
 }
 
+/// Low reasoning got the most right in our tests; no reasoning is next for models without it.
+fn quick_effort(model: &ModelInfo) -> Option<String> {
+    ["low", "none"]
+        .into_iter()
+        .find(|effort| model.efforts.iter().any(|known| known == effort))
+        .map(Into::into)
+}
+
+/// Only models of the user's own network: what the data is about never goes outside from here.
+#[tauri::command]
+async fn ask_data(state: State<'_, App>, question: Question, model: String) -> Reply<Answer> {
+    if simulated() {
+        return Err(Error::new("unavailable", "O modelo simulado não escreve consultas").into());
+    }
+    let data = data()?;
+    let client = http_client()?;
+    if model.starts_with(EXTERNAL) || client.remote() {
+        return Err(Error::new(
+            "data_exposure_not_accepted",
+            "No notebook, só um modelo da sua rede pode ler os dados",
+        )
+        .into());
+    }
+    let work = tauri::async_runtime::spawn(async move {
+        let known = client.models().await?;
+        let info = known
+            .iter()
+            .find(|item| item.id == model)
+            .ok_or_else(|| Error::new("not_found", "Este modelo não está mais disponível"))?;
+        let client = client.with_effort(quick_effort(info));
+        analyst::ask(&data, &client, &model, &question).await
+    });
+    let handle = work.inner().abort_handle();
+    if let Some(stop) = lock(&state.asking).replace(Box::new(move || handle.abort())) {
+        stop();
+    }
+    work.await
+        .map_err(|_| Error::new("cancelled", "Pergunta interrompida"))?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+fn stop_asking(state: State<'_, App>) {
+    if let Some(stop) = lock(&state.asking).take() {
+        stop();
+    }
+}
+
 #[cfg(windows)]
 fn style_title_bar(window: &tauri::WebviewWindow) {
     use std::ffi::c_void;
@@ -566,6 +617,8 @@ fn main() {
             data_item,
             decide_concept,
             workspace,
+            ask_data,
+            stop_asking,
             dictation::dictation_status,
             dictation::prepare_dictation,
             dictation::transcribe,

@@ -36,6 +36,7 @@ function rotas(motor, workspace) {
     '/v1/itens/*': { GET: item },
     '/v1/itens/*/decisao': { PUT: async (id, { opcao }) => { await motor.decidir(id, opcao); return item(id) } },
     '/v1/consulta': { POST: (_, { sql }) => motor.consultar(sql) },
+    '/v1/contexto': { POST: (_, { pergunta }) => motor.contexto(pergunta) },
     '/v1/workspace': { GET: () => {
       const { pastas, notebooks } = workspace.listar()
       return { pastas, notebooks: notebooks.map(({ celulas, ...notebook }) => ({

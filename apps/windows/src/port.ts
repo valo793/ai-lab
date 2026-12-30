@@ -50,6 +50,8 @@ export const workspace: WorkspacePort = {
   saveNotebook: (id, input) => ask('save_notebook', { id, input }),
   deleteNotebook: id => ask('delete_notebook', { id }),
   query: sql => ask('query', { sql }),
+  ask: (question, model) => invoke('ask_data', { question, model }),
+  stopAsking: () => invoke('stop_asking'),
 }
 
 export const customModelsEnabled = () => invoke<boolean>('custom_models_enabled')

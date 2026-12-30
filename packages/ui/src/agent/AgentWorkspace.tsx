@@ -23,6 +23,7 @@ import { useData } from '../data/useData'
 import type { WorkspacePort } from '../workspace/contract'
 import { FolderPane } from '../workspace/FolderPane'
 import { NotebookPane } from '../workspace/NotebookPane'
+import { useAsk } from '../workspace/useAsk'
 import { newSql, useWorkspace } from '../workspace/useWorkspace'
 import { WorkspaceTree } from '../workspace/WorkspaceTree'
 import { isRestored, turns, unpack, useSaved, type WaitForSaves } from './saved'
@@ -236,6 +237,8 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const saved = useSaved(store, open)
   const { waitForSaves: conversationSaves } = saved
   const { waitForSaves: notebookSaves } = workspace
+  // Questions about the person's data stay with models of their own network.
+  const ask = useAsk(workspacePort, workspace, models.filter(item => !item.data_policy).map(item => item.id))
   const waitForSaves = useCallback<WaitForSaves>(() => {
     const waiting = [conversationSaves(), notebookSaves()].filter(item => item !== undefined)
     return waiting.length ? Promise.all(waiting).then(() => {}) : undefined
@@ -632,7 +635,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       </Sidebar>
       {inData && <DataPane data={data} onNotebook={id => { go('workspace'); void workspace.openNotebook(id) }}
         onExplore={workspacePort && (item => { go('workspace'); void workspace.createNotebook({ titulo: item.nome, celulas: [newSql(`SELECT *\nFROM ${item.id}\nLIMIT 100`)] }) })} />}
-      {inWorkspace && (workspace.view.notebook !== undefined && workspace.doc ? <NotebookPane key={workspace.doc.id} workspace={workspace} doc={workspace.doc} onOpenData={id => { go('data'); void data.select(id) }} /> :
+      {inWorkspace && (workspace.view.notebook !== undefined && workspace.doc ? <NotebookPane key={workspace.doc.id} workspace={workspace} ask={ask} doc={workspace.doc} onOpenData={id => { go('data'); void data.select(id) }} /> :
         <FolderPane workspace={workspace} at={workspace.view.notebook === undefined ? workspace.view.folder : null} />)}
       <section className="conversation-pane" aria-label="Conversa do agente" hidden={!inChat} inert={Boolean(panel && smallScreen)}
         data-file-drag={dragging || undefined}

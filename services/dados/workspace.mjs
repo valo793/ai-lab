@@ -28,6 +28,7 @@ function celulas(lista) {
     return {
       id, tipo: 'sql', titulo: texto(celula.titulo, 200, 'O título'), sql: texto(celula.sql, 50_000, 'O SQL'),
       vista: celula.vista === 'grafico' ? 'grafico' : 'tabela', recolhido: celula.recolhido === true,
+      ...(celula.leitura && { leitura: texto(celula.leitura, 2000, 'A explicação') }),
       ...((x || y) && { grafico: { x: texto(x ?? '', 200, 'O gráfico'), y: texto(y ?? '', 200, 'O gráfico') } })
     }
   })

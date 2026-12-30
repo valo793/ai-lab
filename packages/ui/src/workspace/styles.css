@@ -138,3 +138,33 @@
   .ws-item > :nth-child(3) { display: none; }
   .ws-note-tools { opacity: 1; }
 }
+
+/* Pergunta para a IA */
+.ws-pane { display: flex; flex-direction: column; }
+.ws-pane > .data-column { width: 100%; flex: 1 0 auto; padding-bottom: 20px; }
+.ws-dock { position: sticky; bottom: 0; z-index: 5; flex: none; width: 100%; max-width: 868px; margin: 0 auto; padding: 22px 36px 18px; background: linear-gradient(transparent, var(--background) 22px); }
+.ws-askbar { padding: 7px; }
+.ws-askline { display: flex; align-items: flex-end; gap: 4px; }
+.ws-askline textarea { flex: 1; min-width: 0; padding: 7px 10px; min-height: 34px; }
+.ws-askline .popover-anchor { flex: none; max-width: 45%; }
+.ws-askline .pill { height: 34px; }
+.ws-target { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; padding: 0 2px 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.ws-target > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-target svg { width: 14px; height: 14px; }
+.ws-target button { min-height: 26px; height: 26px; width: 26px; }
+.ws-notice { display: flex; gap: 10px; margin: 0 0 8px; padding: 10px 14px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--raised); font-size: 13.5px; }
+.ws-notice svg { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--amber); }
+.ws-writing { margin: 12px 0 2px; color: var(--muted); }
+.ws-writing > span { background: linear-gradient(90deg, var(--muted) 35%, var(--text) 50%, var(--muted) 65%) 100% 0 / 300% 100%; background-clip: text; -webkit-background-clip: text; color: transparent; animation: ws-shine 2.2s linear infinite; }
+.ws-writing small { display: block; margin-top: 2px; font-size: 13px; }
+.ws-counted { margin: 12px 0 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.ws-counted b { font-weight: 600; color: var(--text); }
+.ws-cell, .ws-note { scroll-margin: 20px 0 158px; }
+.ws-cell .ws-removed { margin: 10px 0 0; }
+.ws-error .button-outline { margin-top: 10px; min-height: 30px; }
+@keyframes ws-shine { to { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .ws-writing > span { animation: none; } }
+@media (max-width: 720px) {
+  .ws-dock { padding-inline: 18px; }
+  .ws-askline .pill > span { display: none; }
+}

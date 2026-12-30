@@ -33,6 +33,7 @@ vi.mock('@ai-lab/ui/agent', async () => {
       return <main inert={inert}><button>Nova sessão</button></main>
     },
     AppUpdate: () => null,
+    useAppUpdate: () => ({}),
     Startup: ({ onEnter }: { onEnter: () => void }) => <button onClick={onEnter}>Entrar</button>,
     useStartup: () => {
       const [entered, setEntered] = useState(false)

@@ -10,7 +10,7 @@ pub struct Root(PathBuf);
 fn outside() -> Error {
     Error::new(
         "outside_root",
-        "Caminho fora da raiz ou incompatível com o Windows",
+        "Caminho recusado. Use um caminho relativo à pasta do projeto, como src/app.js",
     )
 }
 

@@ -1317,3 +1317,41 @@ async fn outside_model_actions_reach_their_routes() {
         assert_eq!(error.code, "invalid_arguments");
     }
 }
+
+#[test]
+fn project_folder_has_the_names_models_use() {
+    use local_agent::tools::{list, Tool};
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/app.js"), "1").unwrap();
+    let root = Root::open(dir.path()).unwrap();
+    let listed = |path: &str| {
+        let arguments = json!({ "path": path }).to_string();
+        match Tool::parse("list_files", &arguments).unwrap() {
+            Tool::List(args) => {
+                list(&root, args, || false).map(|found| found["entries"][0]["path"].clone())
+            }
+            _ => unreachable!(),
+        }
+    };
+    for path in ["", ".", "./", "/", "././"] {
+        assert_eq!(listed(path).unwrap(), "src", "{path}");
+    }
+    for path in ["src", "src/", "./src", "./src/"] {
+        assert_eq!(listed(path).unwrap(), "src/app.js", "{path}");
+    }
+    for path in [
+        "..", "../", "./..", "./../x", "/src", "C:/", ".//src", "src/..",
+    ] {
+        assert_eq!(listed(path).unwrap_err().code, "outside_root", "{path}");
+    }
+    let named = |tool: &str, path: &str| {
+        let arguments = json!({ "path": path, "content": "" });
+        let tool = Tool::parse(tool, &arguments.to_string()).unwrap();
+        tool.path().map(str::to_owned)
+    };
+    assert_eq!(named("create_file", "./a.html").as_deref(), Some("a.html"));
+    assert_eq!(named("create_file", "./../a").as_deref(), Some("../a"));
+    let run = json!({ "program": "node", "args": [], "cwd": "." }).to_string();
+    assert_eq!(Tool::parse("run_command", &run).unwrap().path(), None);
+}

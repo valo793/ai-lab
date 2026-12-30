@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AgentWorkspace } from './AgentWorkspace'
+import { modelName } from './models'
 import type { AgentEvent, AgentPort } from './contract'
 import { commandVerified, reduceAgentEvent } from './reducer'
 import { Startup } from './Startup'
@@ -268,6 +269,13 @@ it('a conversa mostra o que foi enviado para fora da rede', async () => {
   await user.type(screen.getByLabelText('Tarefa'), 'Oi')
   await user.click(screen.getByRole('button', { name: 'Enviar tarefa' }))
   expect(screen.getByText('Enviado para fora da sua rede: Nemotron 3 Ultra')).toBeInTheDocument()
+})
+
+it('chama o modelo cadastrado pelo nome, não pelo código', () => {
+  const models = [{ ...outside, id: 'externo:custom/32f8', name: 'Meu Nemotron' }]
+  expect(modelName('custom/32f8', models)).toBe('Meu Nemotron')
+  expect(modelName('externo:custom/32f8', models)).toBe('Meu Nemotron')
+  expect(modelName('custom/32f8', [])).toBe('modelo apagado')
 })
 
 it('fecha uma sessão pela lista', async () => {

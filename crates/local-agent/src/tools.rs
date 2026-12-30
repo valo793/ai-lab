@@ -94,6 +94,24 @@ pub fn known_name(name: &str) -> &str {
     }
 }
 
+/// Models often write `./src/app.js`. `Root` still checks what is left.
+fn relative(path: &mut String) {
+    while let Some(rest) = path.strip_prefix("./") {
+        *path = rest.to_owned();
+    }
+}
+
+/// `.`, `./` and `/` are how models name the project folder, which is `None` here.
+fn folder(path: &mut Option<String>) {
+    if let Some(value) = path {
+        relative(value);
+        value.truncate(value.trim_end_matches('/').len());
+        if matches!(value.as_str(), "" | ".") {
+            *path = None;
+        }
+    }
+}
+
 impl Tool {
     pub fn parse(name: &str, arguments: &str) -> Result<Self> {
         fn decode<T: serde::de::DeserializeOwned>(input: &str) -> Result<T> {
@@ -109,7 +127,7 @@ impl Tool {
             }
             Ok(())
         }
-        Ok(match name {
+        let mut tool = match name {
             "list_files" => {
                 let args: List = decode(arguments)?;
                 if args.depth.is_some_and(|depth| depth > 5) {
@@ -147,7 +165,18 @@ impl Tool {
             }
             "run_command" => Self::Run(decode(arguments)?),
             _ => return Err(invalid("Ferramenta desconhecida")),
-        })
+        };
+        match &mut tool {
+            Self::List(List { path, .. })
+            | Self::Search(Search { path, .. })
+            | Self::Run(Run { cwd: path, .. }) => folder(path),
+            Self::Read(Read { path, .. })
+            | Self::Create(Create { path, .. })
+            | Self::Edit(EditFile { path, .. })
+            | Self::Delete(Delete { path, .. }) => relative(path),
+            Self::GitStatus => {}
+        }
+        Ok(tool)
     }
 
     pub fn path(&self) -> Option<&str> {

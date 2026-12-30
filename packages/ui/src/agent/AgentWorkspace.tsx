@@ -7,7 +7,7 @@ import { LetterStar, Mark } from '../Star'
 import { commandLine, CommandBlock, Diff, Elapsed, fullCommand, toolLabel, ToolRow, type Request } from './Activity'
 import type { AgentEvent, AgentPort, Command, CustomModels, ConversationStore, Dictation, ConversationSummary, ModelInfo, Permissions, Session, TaskStatus, RestartRisk } from './contract'
 import { ModelSettings, type ModelSettingsPreview } from './ModelSettings'
-import { modelOption } from './models'
+import { modelName, modelOption } from './models'
 import { reduceAgentEvent, verifiedCommand, type AgentState } from './reducer'
 import { AttachmentList, isImage, loadAttachment, type DraftAttachment } from './Attachments'
 import { canPreview, Delivery, type DeliveredFile, type DeliveryMode } from './Delivery'
@@ -440,7 +440,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
     switch (event.type) {
       case 'task_started': return <Fragment key={event.seq}><p className="prompt">{event.prompt}</p>
         <AttachmentList files={event.attachments ?? []} />
-        {event.leaves_network && <p className="prompt-away"><Icon name="alert" />Enviado para fora da sua rede: {modelOption(event.model).label}</p>}</Fragment>
+        {event.leaves_network && <p className="prompt-away"><Icon name="alert" />Enviado para fora da sua rede: {modelName(event.model, models)}</p>}</Fragment>
       case 'attachment_notice': return <p className="muted" role="status" key={event.seq}>{event.message}</p>
       case 'assistant_text': return <div className="answer" key={event.seq}><Markdown>{event.text}</Markdown></div>
       case 'tool_requested': {
@@ -628,7 +628,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
               }, 'Não foi possível registrar a decisão.')}>{decision === 'approve' ? 'Permitir' : 'Recusar'}</button>)}</div>
           </section>)}</div>}
           {failure && <Notice onClose={() => setFailure('')}>{failure}</Notice>}
-          {awayModel && <Notice>O {modelOption(awayModel).label} não está disponível agora. Escolha outro modelo ou espere.</Notice>}
+          {awayModel && <Notice>O {modelName(awayModel, models)} não está disponível agora. Escolha outro modelo ou espere.</Notice>}
           {!session?.saved && policy && needsConsent && !running && <section className="approval-card approval-wide" aria-label="Aviso de privacidade">
             <span className="approval-icon"><Icon name="alert" /></span>
             <div className="approval-body">
@@ -686,7 +686,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
               <span className="composer-space" />
               <Select label="Modelo" icon="model" options={models.map(item => modelOption(item.id, item.data_policy, item.name))} value={currentModel} onChange={chooseModel}
                 action={customModels && { label: 'Adicionar modelo…', onClick: origin => openSettings(origin, true) }}
-                disabled={busy || running} empty={awayModel ? modelOption(awayModel).label : models.length ? 'Escolher modelo' : 'Sem modelo'} />
+                disabled={busy || running} empty={awayModel ? modelName(awayModel, models) : models.length ? 'Escolher modelo' : 'Sem modelo'} />
               {effortLevels.length > 1 && effortAt >= 0 && <Popover label="Raciocínio" title={`Raciocínio: ${effortLevels[effortAt].label}`} align="end" className="pill pill-effort" panelClass="effort-panel" value={effort}
                 open={menu === 'effort'} onOpenChange={open => setMenu(open ? 'effort' : null)} disabled={busy || running}
                 trigger={<><LevelBars at={effortAt} of={effortLevels.length} /><span data-full={fullEffort || undefined}>{effortLevels[effortAt].label}</span></>}>

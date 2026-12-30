@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { AgentEvent, AgentPort, AppUpdater, ConversationStore, CustomModels, DataPort, Dictation, ModelInfo } from '@ai-lab/ui/agent'
+import type { AgentEvent, AgentPort, AppUpdater, ConversationStore, CustomModels, DataPort, Dictation, ModelInfo, WorkspacePort } from '@ai-lab/ui/agent'
 
 export const selectRoot = (start?: string) => invoke<string | null>('select_root', { start })
 export const listModels = () => invoke<ModelInfo[]>('list_models')
@@ -37,6 +37,19 @@ export const data: DataPort = {
   catalog: () => invoke('data_catalog'),
   item: id => invoke('data_item', { id }),
   decide: (id, option) => invoke('decide_concept', { id, option }),
+}
+
+const ask = <T>(action: string, rest: object = {}) => invoke<T>('workspace', { request: { action, ...rest } })
+export const workspace: WorkspacePort = {
+  list: () => ask('list'),
+  createFolder: input => ask('create_folder', { input }),
+  updateFolder: (id, input) => ask('update_folder', { id, input }),
+  deleteFolder: id => ask('delete_folder', { id }),
+  createNotebook: input => ask('create_notebook', { input }),
+  openNotebook: id => ask('open_notebook', { id }),
+  saveNotebook: (id, input) => ask('save_notebook', { id, input }),
+  deleteNotebook: id => ask('delete_notebook', { id }),
+  query: sql => ask('query', { sql }),
 }
 
 export const customModelsEnabled = () => invoke<boolean>('custom_models_enabled')

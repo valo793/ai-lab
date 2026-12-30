@@ -11,6 +11,8 @@ interface DataContent extends DataSummary {
   periodo?: { de: string; ate: string }
   campos: DataField[]
   amostra: DataValue[][]
+  /** Notebooks that read from it. */
+  notebooks?: DataSummary[]
 }
 export interface DataDecision {
   pergunta: string; em_uso: string; decidida: boolean

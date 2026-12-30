@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,22 +7,25 @@ import { after, before, test } from 'node:test'
 import { gerarExemplo } from '../exemplo/gerar.mjs'
 import { abrirMotor } from '../motor.mjs'
 import { criarServidor } from '../server.mjs'
+import { abrirWorkspace } from '../workspace.mjs'
 
 const raiz = mkdtempSync(join(tmpdir(), 'ai-lab-dados-'))
 const pasta = join(raiz, 'exemplo')
-const estado = join(raiz, 'decisoes.json')
-let motor, servidor, porta
+const estado = pasta + '-estado'
+let motor, workspace, servidor, porta
 
 before(async () => {
   await gerarExemplo(pasta)
   motor = await abrirMotor({ pasta, estado, log() {} })
-  servidor = criarServidor(motor).listen(0, '127.0.0.1')
+  workspace = abrirWorkspace(estado)
+  servidor = criarServidor(motor, workspace).listen(0, '127.0.0.1')
   await new Promise(pronto => servidor.once('listening', pronto))
   porta = servidor.address().port
 })
 after(async () => {
   await new Promise(pronto => servidor.close(pronto))
   motor.fechar()
+  workspace.fechar()
   rmSync(raiz, { recursive: true, force: true })
 })
 
@@ -79,8 +82,9 @@ test('a decisão muda o conceito, fica guardada e sobrevive a reabrir', async ()
 })
 
 test('uma escolha que saiu do catálogo volta a ser pergunta', async () => {
-  const antigo = join(raiz, 'antigo.json')
-  writeFileSync(antigo, JSON.stringify({ gastos: 'opcao_que_nao_existe_mais' }))
+  const antigo = join(raiz, 'antigo')
+  mkdirSync(antigo)
+  writeFileSync(join(antigo, 'decisoes.json'), JSON.stringify({ gastos: 'opcao_que_nao_existe_mais' }))
   const outro = await abrirMotor({ pasta, estado: antigo, log() {} })
   const { decisao } = await outro.item('meu.gastos')
   assert.deepEqual([decisao.em_uso, decisao.decidida], ['fatura', false])
@@ -135,4 +139,80 @@ test('os arquivos das fontes não mudam depois de tanta leitura', async () => {
   const antes = readFileSync(banco)
   for (const { id } of motor.catalogo().conceitos) await motor.item(id)
   assert.deepEqual(readFileSync(banco), antes)
+})
+
+const enviar = (path, corpo, method = 'POST') => chamar(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) })
+const consultar = sql => enviar('/v1/consulta', { sql })
+
+test('a consulta devolve colunas com formato e diz quais dados usou', async () => {
+  const { status, corpo } = await consultar("SELECT mes, sum(valor_reais) AS total_reais FROM meu.gastos -- meu.receitas\nWHERE estabelecimento <> 'meu.carteira' GROUP BY mes ORDER BY mes")
+  assert.equal(status, 200)
+  assert.deepEqual(corpo.colunas.map(coluna => coluna.formato), [undefined, 'reais'])
+  assert.equal(corpo.linhas.length, 12)
+  assert.equal(corpo.cortado, false)
+  assert.deepEqual(corpo.usa.map(item => item.id), ['meu.gastos'])
+  assert.deepEqual(corpo.usa[0].fontes, [{ nome: 'Finanças de exemplo', camada: 'Banco', tabelas: 3 }])
+  assert.equal(corpo.usa[0].regra.pergunta, 'Compra no cartão conta em qual mês?')
+})
+
+test('o notebook só consulta: nada grava, muda ou alcança outros arquivos', async () => {
+  const saida = join(pasta, 'saida.csv').replaceAll('\\', '/')
+  for (const sql of [
+    `COPY meu.gastos TO '${saida}'`, `SELECT * FROM query('COPY meu.gastos TO ''${saida}''')`, 'SELECT 1; DROP VIEW meu.gastos', 'DROP VIEW meu.gastos',
+    'CREATE TABLE t (a INT)', 'DELETE FROM banco.transactions', 'WITH x AS (DELETE FROM banco.transactions RETURNING *) SELECT * FROM x',
+    'SET enable_external_access = true', "ATTACH 'outro.duckdb'", 'EXPLAIN ANALYZE SELECT 1', "SELECT * FROM read_text('../package.json')", '', '  '
+  ]) assert.equal((await consultar(sql)).status, 400, sql)
+  assert.equal(existsSync(saida), false)
+  assert.equal((await motor.item('banco.transactions')).linhas, 450)
+})
+
+test('o erro de SQL chega inteiro, e o resultado grande chega cortado', async () => {
+  const erro = await consultar('SELECT valo FROM meu.gastos')
+  assert.equal(erro.status, 400)
+  assert.match(erro.corpo.erro.mensagem, /valo/)
+  const { corpo } = await consultar('SELECT * FROM range(5000)')
+  assert.equal(corpo.linhas.length, 1000)
+  assert.equal(corpo.cortado, true)
+  const largo = await consultar(`SELECT ${Array.from({ length: 30 }, (_, i) => `repeat('é', 200) AS c${i}`)} FROM range(900)`)
+  assert.ok(Buffer.byteLength(JSON.stringify(largo.corpo)) < 2_000_000)
+  assert.equal(largo.corpo.cortado, true)
+})
+
+test('todas as consultas dos notebooks de exemplo rodam', async () => {
+  const { corpo } = await chamar('/v1/workspace')
+  assert.deepEqual(corpo.notebooks.map(item => item.titulo).sort(), ['Carteira hoje', 'Fechamento do mês', 'Para onde foi o dinheiro', 'Saúde das cargas'])
+  for (const { id, usa, perguntas } of corpo.notebooks) {
+    assert.ok(usa.length && perguntas.length)
+    for (const celula of (await chamar('/v1/notebooks/' + id)).corpo.celulas.filter(item => item.tipo === 'sql')) {
+      const resposta = await consultar(celula.sql)
+      assert.equal(resposta.status, 200, celula.titulo)
+      assert.ok(resposta.corpo.linhas.length, celula.titulo)
+    }
+  }
+  const gastos = (await chamar('/v1/itens/meu.gastos')).corpo
+  assert.deepEqual(gastos.notebooks.map(item => item.nome).sort(), ['Fechamento do mês', 'Para onde foi o dinheiro'])
+})
+
+test('cria, guarda, move e apaga; e uma janela antiga não passa por cima da nova', async () => {
+  const { corpo: pastaNova } = await enviar('/v1/pastas', { nome: ' Testes ' })
+  const { corpo: livre } = await enviar('/v1/notebooks', { titulo: 'Sem título' })
+  const celulas = [{ id: 'a', tipo: 'texto', texto: 'Olá' }, { id: 'b', tipo: 'sql', titulo: '', sql: 'SELECT 1', vista: 'grafico', extra: 'x' }]
+  const mudado = { ...livre, titulo: 'Meu teste', pasta: pastaNova.id, celulas }
+  assert.equal((await enviar('/v1/notebooks/' + livre.id, mudado, 'PUT')).corpo.revisao, 2)
+  assert.equal((await enviar('/v1/notebooks/' + livre.id, mudado, 'PUT')).status, 409)
+  const lido = (await chamar('/v1/notebooks/' + livre.id)).corpo
+  assert.equal(lido.pasta, pastaNova.id)
+  assert.deepEqual(lido.celulas[1], { id: 'b', tipo: 'sql', titulo: '', sql: 'SELECT 1', vista: 'grafico', recolhido: false })
+  assert.equal((await chamar('/v1/pastas/' + pastaNova.id, { method: 'DELETE' })).status, 409)
+  assert.equal((await chamar('/v1/notebooks/' + livre.id, { method: 'DELETE' })).status, 200)
+  assert.equal((await chamar('/v1/pastas/' + pastaNova.id, { method: 'DELETE' })).status, 200)
+  assert.equal((await chamar('/v1/notebooks/' + livre.id)).status, 404)
+})
+
+test('recusa nomes vazios, pastas que não existem e blocos inválidos', async () => {
+  assert.equal((await enviar('/v1/pastas', { nome: '  ' })).status, 400)
+  assert.equal((await enviar('/v1/notebooks', { titulo: 'X', pasta: 'nao-existe' })).status, 404)
+  assert.equal((await enviar('/v1/notebooks', { titulo: 'X', celulas: [{ id: '1', tipo: 'python' }] })).status, 400)
+  assert.equal((await enviar('/v1/notebooks', { titulo: 'X', celulas: [{ id: '1', tipo: 'texto', texto: '' }, { id: '1', tipo: 'texto', texto: '' }] })).status, 400)
+  assert.equal((await enviar('/v1/notebooks', { titulo: 'X', celulas: [{ id: '1', tipo: 'texto', texto: 'x'.repeat(1_100_000) }] })).status, 413)
 })

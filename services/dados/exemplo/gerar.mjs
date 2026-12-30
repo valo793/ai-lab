@@ -1,8 +1,9 @@
 // Cria uma pasta de dados inventados. A mesma semente gera sempre os mesmos números.
 import { DuckDBInstance } from '@duckdb/node-api'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { abrirWorkspace } from '../workspace.mjs'
 
 function sorteio(semente) {
   const proximo = () => {
@@ -94,8 +95,23 @@ function inventar() {
 
 const literal = valor => valor === null ? 'NULL' : typeof valor === 'string' ? "'" + valor.replaceAll("'", "''") + "'" : String(valor)
 
-export async function gerarExemplo(pasta) {
-  if (existsSync(pasta) && readdirSync(pasta).length) throw new Error('A pasta precisa estar vazia: ' + pasta)
+function criarNotebooks(estado) {
+  const workspace = abrirWorkspace(estado)
+  const criar = ({ pastas = [], notebooks, ...dados }, pai) => {
+    const { id } = workspace.criarPasta({ ...dados, pai })
+    for (const pasta of pastas) criar(pasta, id)
+    for (const { celulas, ...notebook } of notebooks) {
+      workspace.criarNotebook({ ...notebook, pasta: id, celulas: celulas.map((celula, i) => ({ id: String(i + 1), ...celula })) })
+    }
+  }
+  for (const pasta of JSON.parse(readFileSync(new URL('workspace.json', import.meta.url), 'utf8'))) criar(pasta)
+  workspace.fechar()
+}
+
+export async function gerarExemplo(pasta, estado = pasta + '-estado') {
+  for (const alvo of [pasta, estado]) {
+    if (existsSync(alvo) && readdirSync(alvo).length) throw new Error('A pasta precisa estar vazia: ' + alvo)
+  }
   for (const nome of ['silver', 'gold']) mkdirSync(join(pasta, nome), { recursive: true })
   const { dados, lotes } = inventar()
   const camadas = { 'banco.duckdb': ['accounts', 'categories', 'transactions', 'investments', 'prices', 'imports'], 'bronze.duckdb': ['files', 'runs'], ':memory:': ['lines'] }
@@ -112,6 +128,7 @@ export async function gerarExemplo(pasta) {
   }
   for (const lote of lotes) writeFileSync(join(pasta, 'gold', lote.file_id + '.json'), JSON.stringify(lote))
   copyFileSync(new URL('catalogo.json', import.meta.url), join(pasta, 'catalogo.json'))
+  criarNotebooks(estado)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

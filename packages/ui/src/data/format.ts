@@ -6,7 +6,8 @@ const whole = new Intl.NumberFormat('pt-BR')
 const longDay = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 
 export const count = (total: number, one: string, many: string) => `${whole.format(total)} ${total === 1 ? one : many}`
-export const isNumber = (field: DataField) => /INT|DOUBLE|FLOAT|DECIMAL/.test(field.tipo)
+type Kind = Pick<DataField, 'tipo' | 'formato'>
+export const isNumber = (field: Kind) => /INT|DOUBLE|FLOAT|DECIMAL/.test(field.tipo)
 
 export function period({ de, ate }: { de: string; ate: string }) {
   const [first, last] = [de, ate].map(day => longDay.format(new Date(day)).replace(/^1 /, '1º '))
@@ -14,7 +15,7 @@ export function period({ de, ate }: { de: string; ate: string }) {
 }
 
 /** Whole numbers keep no separator: most are years, months and identifiers. */
-export function show(value: DataValue, field: DataField) {
+export function show(value: DataValue, field: Kind) {
   if (value === null) return null
   if (typeof value === 'boolean') return value ? 'Sim' : 'Não'
   if (field.formato === 'reais') return money.format(Number(value))
@@ -29,5 +30,5 @@ export function typeName({ tipo }: DataField) {
   if (tipo === 'DATE') return 'Data'
   if (tipo === 'BOOLEAN') return 'Sim ou não'
   if (tipo === 'VARCHAR') return 'Texto'
-  return /INT|DOUBLE|FLOAT|DECIMAL/.test(tipo) ? 'Número' : tipo
+  return isNumber({ tipo }) ? 'Número' : tipo
 }

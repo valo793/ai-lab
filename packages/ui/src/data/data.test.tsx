@@ -90,7 +90,7 @@ it('vai do conceito para a tabela e volta', async () => {
   await userEvent.click(within(pane()).getByRole('button', { name: /transactions/ }))
   expect(await screen.findByRole('heading', { name: 'transactions', level: 1 })).toBeVisible()
   await userEvent.click(screen.getByRole('tab', { name: 'Onde é usada' }))
-  await userEvent.click(within(pane()).getByRole('button', { name: 'Gastos' }))
+  await userEvent.click(within(pane()).getByRole('button', { name: /^Gastos/ }))
   expect(await screen.findByRole('heading', { name: 'Gastos', level: 1 })).toBeVisible()
 })
 

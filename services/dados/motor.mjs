@@ -1,18 +1,14 @@
-import { DuckDBInstance } from '@duckdb/node-api'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { DuckDBInstance, StatementType } from '@duckdb/node-api'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { ErroDeDados } from './erro.mjs'
 
 const NOME = /^[a-z_][a-z0-9_]*$/i
 const AMOSTRA = 20
 const TEXTO = 200
-
-export class ErroDeDados extends Error {
-  constructor(status, codigo, mensagem) {
-    super(mensagem)
-    this.status = status
-    this.codigo = codigo
-  }
-}
+const LINHAS = 1000
+// O aplicativo aceita respostas de até 2 MiB.
+const TAMANHO = 1_500_000
 
 const id = nome => {
   if (!NOME.test(nome)) throw new Error('Nome inválido no catálogo: ' + nome)
@@ -33,10 +29,12 @@ function legivel(valor, tipo) {
  * Lê uma pasta de dados: os arquivos e o `catalogo.json` que os descreve.
  * As fontes abrem só para leitura e o DuckDB não alcança nenhum arquivo fora da pasta.
  */
-export async function abrirMotor({ pasta: caminho, estado = join(caminho, 'decisoes.json'), prazoMs = 15_000, log = console.error }) {
+export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado', prazoMs = 15_000, log = console.error }) {
   const pasta = resolve(caminho)
   const definicao = JSON.parse(readFileSync(join(pasta, 'catalogo.json'), 'utf8'))
-  const escolhas = existsSync(estado) ? JSON.parse(readFileSync(estado, 'utf8')) : {}
+  mkdirSync(estado, { recursive: true })
+  const decisoes = join(estado, 'decisoes.json')
+  const escolhas = existsSync(decisoes) ? JSON.parse(readFileSync(decisoes, 'utf8')) : {}
   const conceitos = new Map(definicao.conceitos.map(conceito => ['meu.' + conceito.id, conceito]))
   const banco = await DuckDBInstance.create(':memory:', {
     autoinstall_known_extensions: 'false', autoload_known_extensions: 'false', memory_limit: '512MB', threads: '2'
@@ -54,7 +52,7 @@ export async function abrirMotor({ pasta: caminho, estado = join(caminho, 'decis
         const leitor = await conexao.runAndReadAll(sql)
         const tipos = leitor.columnTypes().map(String)
         return { colunas: leitor.columnNames(), tipos, linhas: leitor.getRowsJson().map(linha => linha.map((valor, i) => legivel(valor, tipos[i]))) }
-      })
+      }, conexao)
     } catch (erro) {
       if (erro instanceof ErroDeDados) throw erro
       log(erro.message)
@@ -111,9 +109,26 @@ export async function abrirMotor({ pasta: caminho, estado = join(caminho, 'decis
     await consulta('SET lock_configuration = true')
   })
 
-  /** As tabelas citadas na regra, para mostrar de onde o conceito vem sem alguém ter de escrever isso à mão. */
-  const origem = conceito => [...tabelas].filter(([chave]) =>
-    new RegExp(`\\b${chave.replace('.', '\\.')}\\b`, 'i').test(sqlDo(conceito)))
+  /** Os itens que um SQL cita, para mostrar de onde os dados vêm sem alguém ter de escrever isso à mão. */
+  function citados(itens, sql) {
+    const limpo = sql.replace(/--.*|\/\*[^]*?\*\/|'(?:[^']|'')*'/g, ' ').replaceAll('"', '')
+    return [...itens].filter(([chave]) => new RegExp(`(?<![\\w.])${chave.replace('.', '\\s*\\.\\s*')}(?!\\w)`, 'i').test(limpo))
+  }
+  const origem = conceito => citados(tabelas, sqlDo(conceito))
+
+  /** Conceitos e tabelas de um SQL, com a fonte de cada um. */
+  function usados(sql) {
+    const fontes = itens => [...Map.groupBy(itens, ([, { camada }]) => camada)].map(([camada, lista]) => ({
+      nome: definicao.fontes.find(fonte => fonte.camadas.includes(camada)).nome, camada: camada.nome, tabelas: lista.length
+    }))
+    return [
+      ...citados(conceitos, sql).map(([chave, conceito]) => ({
+        id: chave, nome: conceito.nome, tipo: 'conceito', fontes: fontes(origem(conceito)),
+        ...(conceito.decisao && { regra: { pergunta: conceito.decisao.pergunta, resposta: opcaoEmUso(conceito).nome, pendente: pendente(conceito) } })
+      })),
+      ...citados(tabelas, sql).map(([chave, tabela]) => ({ id: chave, nome: tabela.nome, tipo: 'tabela', fontes: fontes([[chave, tabela]]) }))
+    ]
+  }
 
   const resumo = ([chave, { nome, descricao = '' }]) => ({ id: chave, nome, descricao })
   const pendente = conceito => Boolean(conceito.decisao) && !escolhida(conceito)
@@ -171,6 +186,40 @@ export async function abrirMotor({ pasta: caminho, estado = join(caminho, 'decis
       }
     }),
 
+    usados,
+
+    /** Aceita uma única consulta de leitura. O erro do DuckDB volta inteiro: quem escreveu o SQL precisa dele para corrigir. */
+    consultar: sql => usar(async (_, conexao) => {
+      if (typeof sql !== 'string' || !sql.trim()) throw new ErroDeDados(400, 'sql_invalido', 'Escreva uma consulta para rodar.')
+      try {
+        const comandos = await conexao.extractStatements(sql)
+        if (comandos.count !== 1) throw new ErroDeDados(400, 'sql_invalido', 'Rode uma consulta por bloco.')
+        const preparado = await comandos.prepare(0)
+        if (preparado.statementType !== StatementType.SELECT) {
+          throw new ErroDeDados(400, 'so_leitura', 'Aqui só dá para consultar. Este comando mudaria alguma coisa.')
+        }
+        const leitor = await preparado.streamAndReadUntil(LINHAS + 1)
+        const tipos = leitor.columnTypes().map(String)
+        const linhas = []
+        let tamanho = 0
+        for (const linha of leitor.getRowsJson().slice(0, LINHAS)) {
+          const pronta = linha.map((valor, i) => legivel(valor, tipos[i]))
+          tamanho += Buffer.byteLength(JSON.stringify(pronta))
+          if (tamanho > TAMANHO) break
+          linhas.push(pronta)
+        }
+        const usa = usados(sql)
+        const formatos = Object.assign({}, ...usa.map(({ id: chave }) => conceitos.get(chave)?.formatos))
+        return {
+          colunas: leitor.columnNames().map((nome, i) => ({ nome, tipo: tipos[i], ...((formatos[nome] || /_reais$/i.test(nome)) && { formato: 'reais' }) })),
+          linhas, cortado: linhas.length < leitor.currentRowCount, usa
+        }
+      } catch (erro) {
+        if (erro instanceof ErroDeDados || /^INTERRUPT/i.test(erro.message)) throw erro
+        throw new ErroDeDados(400, 'sql_invalido', erro.message.replace(/^Failed to extract statements: /, '').slice(0, 2000))
+      }
+    }),
+
     async decidir(chave, opcao) {
       const conceito = conceitos.get(chave)
       if (!conceito?.decisao) throw new ErroDeDados(404, 'nao_encontrado', 'Este conceito não tem decisão a tomar.')
@@ -178,8 +227,8 @@ export async function abrirMotor({ pasta: caminho, estado = join(caminho, 'decis
       const anterior = { ...escolhas }
       escolhas[conceito.id] = opcao
       try {
-        writeFileSync(estado + '.novo', JSON.stringify(escolhas, null, 2))
-        renameSync(estado + '.novo', estado)
+        writeFileSync(decisoes + '.novo', JSON.stringify(escolhas, null, 2))
+        renameSync(decisoes + '.novo', decisoes)
       } catch (erro) {
         delete escolhas[conceito.id]
         Object.assign(escolhas, anterior)

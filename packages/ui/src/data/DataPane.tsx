@@ -1,13 +1,10 @@
 import { useId, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Notice } from '../controls'
-import type { DataConcept, DataField, DataItem, DataSummary, DataValue } from './contract'
-import { count, isNumber, period, show, typeName } from './format'
+import { Icon } from '../conversation'
+import type { DataConcept, DataItem, DataSummary } from './contract'
+import { count, period, typeName } from './format'
+import { Rows, Value } from './Rows'
 import type { DataState } from './useData'
-
-function Value({ value, field }: { value: DataValue; field: DataField }) {
-  const text = show(value, field)
-  return text === null || text === '' ? <span className="data-blank">vazio</span> : <>{text}</>
-}
 
 function Fields({ item }: { item: DataItem }) {
   return <table className="data-fields"><thead><tr><th scope="col">Campo</th><th scope="col">O que significa</th><th scope="col">Exemplo</th></tr></thead>
@@ -18,11 +15,7 @@ function Fields({ item }: { item: DataItem }) {
 
 function Sample({ item }: { item: DataItem }) {
   if (!item.amostra.length) return <p className="muted">Ainda não há linhas aqui.</p>
-  return <><div className="data-scroll" role="region" aria-label="Amostra das linhas" tabIndex={0}><table>
-    <thead><tr>{item.campos.map(field => <th scope="col" key={field.nome} data-number={isNumber(field) || undefined}><code>{field.nome}</code></th>)}</tr></thead>
-    <tbody>{item.amostra.map((row, at) => <tr key={at}>{item.campos.map((field, column) =>
-      <td key={field.nome} data-number={isNumber(field) || undefined}><Value value={row[column]} field={field} /></td>)}</tr>)}</tbody>
-  </table></div>
+  return <><Rows fields={item.campos} rows={item.amostra} />
   {item.linhas > item.amostra.length && <p className="data-note">Mostrando {item.amostra.length} de {count(item.linhas, 'linha', 'linhas')}.</p>}</>
 }
 
@@ -72,7 +65,15 @@ function Rules({ item }: { item: DataConcept }) {
   </div>
 }
 
-export function DataPane({ data }: { data: DataState }) {
+function Uses({ item, onSelect, onNotebook }: { item: DataItem; onSelect: (id: string) => void; onNotebook: (id: string) => void }) {
+  const concepts = item.tipo === 'tabela' ? item.usado_em : []
+  const notebooks = item.notebooks ?? []
+  if (!concepts.length && !notebooks.length) return <p className="muted">{item.tipo === 'tabela' ? 'Nenhum conceito ou notebook usa esta tabela.' : 'Nenhum notebook usa este conceito ainda.'}</p>
+  return <>{concepts.length > 0 && <Links items={concepts.map(concept => ({ ...concept, onde: 'Conceito' }))} empty="" onSelect={onSelect} />}
+    {notebooks.length > 0 && <Links items={notebooks.map(notebook => ({ ...notebook, onde: 'Notebook' }))} empty="" onSelect={onNotebook} />}</>
+}
+
+export function DataPane({ data, onNotebook, onExplore }: { data: DataState; onNotebook: (id: string) => void; onExplore?: (item: DataItem) => void }) {
   const { item, catalog, failure } = data
   const open = (id: string) => void data.select(id)
   const nothing = catalog && !data.selected
@@ -84,7 +85,8 @@ export function DataPane({ data }: { data: DataState }) {
       {!item && !failure && !nothing && <p className="muted data-loading" role="status">Abrindo…</p>}
       {item && <>
         {item.tipo === 'tabela' && <p className="data-place">{item.onde}</p>}
-        <h1>{item.nome}</h1>
+        <div className="data-title"><h1>{item.nome}</h1>
+          {onExplore && <button type="button" className="button-outline" onClick={() => onExplore(item)}><Icon name="notebook" />Abrir no notebook</button>}</div>
         <p className="data-lead">{item.descricao || 'Esta tabela ainda não tem descrição.'}</p>
         <p className="muted">{count(item.linhas, 'linha', 'linhas')}{item.periodo && ` ${period(item.periodo)}`}</p>
         {item.tipo === 'conceito' && <><Decision item={item} data={data} /><Rules item={item} /></>}
@@ -93,8 +95,9 @@ export function DataPane({ data }: { data: DataState }) {
           { name: 'Amostra', content: <Sample item={item} /> },
           ...item.tipo === 'conceito' ? [
             { name: 'De onde vem', content: <Links items={item.origem} empty="Este conceito não usa nenhuma tabela conhecida." onSelect={open} /> },
+            { name: 'Onde é usado', content: <Uses item={item} onSelect={open} onNotebook={onNotebook} /> },
             { name: 'SQL', content: <pre className="data-sql">{item.sql}</pre> },
-          ] : [{ name: 'Onde é usada', content: <Links items={item.usado_em} empty="Nenhum conceito usa esta tabela." onSelect={open} /> }],
+          ] : [{ name: 'Onde é usada', content: <Uses item={item} onSelect={open} onNotebook={onNotebook} /> }],
         ]} />
       </>}
     </div>

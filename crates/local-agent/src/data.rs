@@ -6,6 +6,21 @@ use serde_json::{json, Value};
 
 const LIMIT: usize = 2 * 1024 * 1024;
 
+/// What the app can ask of the folders and notebooks.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Workspace {
+    List,
+    CreateFolder { input: Value },
+    UpdateFolder { id: String, input: Value },
+    DeleteFolder { id: String },
+    CreateNotebook { input: Value },
+    OpenNotebook { id: String },
+    SaveNotebook { id: String, input: Value },
+    DeleteNotebook { id: String },
+    Query { sql: String },
+}
+
 pub struct Data {
     client: reqwest::Client,
     base: Url,
@@ -22,14 +37,37 @@ impl Data {
     }
 
     pub async fn item(&self, id: &str) -> Result<Value> {
-        self.ask(Method::GET, &item_path(id)?, None).await
+        self.ask(Method::GET, &path("itens", id)?, None).await
     }
 
     /// Returns the concept as it reads after the choice.
     pub async fn decide(&self, id: &str, option: &str) -> Result<Value> {
-        let path = format!("{}/decisao", item_path(id)?);
+        let path = format!("{}/decisao", path("itens", id)?);
         self.ask(Method::PUT, &path, Some(json!({ "opcao": option })))
             .await
+    }
+
+    pub async fn workspace(&self, action: Workspace) -> Result<Value> {
+        let folder = |id: String| path("pastas", &id);
+        let notebook = |id: String| path("notebooks", &id);
+        let (method, path, body) = match action {
+            Workspace::List => (Method::GET, "/v1/workspace".into(), None),
+            Workspace::CreateFolder { input } => (Method::POST, "/v1/pastas".into(), Some(input)),
+            Workspace::UpdateFolder { id, input } => (Method::PUT, folder(id)?, Some(input)),
+            Workspace::DeleteFolder { id } => (Method::DELETE, folder(id)?, None),
+            Workspace::CreateNotebook { input } => {
+                (Method::POST, "/v1/notebooks".into(), Some(input))
+            }
+            Workspace::OpenNotebook { id } => (Method::GET, notebook(id)?, None),
+            Workspace::SaveNotebook { id, input } => (Method::PUT, notebook(id)?, Some(input)),
+            Workspace::DeleteNotebook { id } => (Method::DELETE, notebook(id)?, None),
+            Workspace::Query { sql } => (
+                Method::POST,
+                "/v1/consulta".into(),
+                Some(json!({ "sql": sql })),
+            ),
+        };
+        self.ask(method, &path, body).await
     }
 
     async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
@@ -39,6 +77,7 @@ impl Data {
         }
         #[derive(Deserialize)]
         struct Reason {
+            codigo: String,
             mensagem: String,
         }
         let mut url = self.base.clone();
@@ -64,23 +103,33 @@ impl Data {
         }
         Err(serde_json::from_slice::<Refusal>(&bytes).map_or_else(
             |_| unavailable(),
-            |refusal| Error::new("refused", refusal.erro.mensagem),
+            |refusal| {
+                let code = match refusal.erro.codigo.as_str() {
+                    "conflito" => "conflict",
+                    "nao_encontrado" => "not_found",
+                    _ => "refused",
+                };
+                Error::new(code, refusal.erro.mensagem)
+            },
         ))
     }
 }
 
-fn item_path(id: &str) -> Result<String> {
+fn path(kind: &str, id: &str) -> Result<String> {
     let valid = !id.is_empty()
         && !id.starts_with('.')
         && id
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'));
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'));
     if !valid {
         return Err(Error::new("invalid_arguments", "Item de dados inválido"));
     }
-    Ok(format!("/v1/itens/{id}"))
+    Ok(format!("/v1/{kind}/{id}"))
 }
 
 fn unavailable() -> Error {
-    Error::new("unavailable", "O serviço de dados não respondeu. Veja se ele está ligado e tente de novo.")
+    Error::new(
+        "unavailable",
+        "O serviço de dados não respondeu. Veja se ele está ligado e tente de novo.",
+    )
 }

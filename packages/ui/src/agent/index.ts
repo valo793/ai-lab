@@ -3,6 +3,7 @@
 import '../styles.css'
 import './styles.css'
 import '../data/styles.css'
+import '../workspace/styles.css'
 
 export { AgentWorkspace } from './AgentWorkspace'
 export { AppUpdate } from './AppUpdate'
@@ -16,3 +17,4 @@ export type { Recorder } from './record'
 export type { WaitForSaves } from './saved'
 export type * from './contract'
 export type * from '../data/contract'
+export type * from '../workspace/contract'

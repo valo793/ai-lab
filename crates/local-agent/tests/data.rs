@@ -1,4 +1,4 @@
-use local_agent::data::Data;
+use local_agent::data::{Data, Workspace};
 use serde_json::json;
 use std::{
     io::{Read, Write},
@@ -53,6 +53,24 @@ async fn shows_the_reason_given_by_the_service() {
     let error = Data::new(&address).unwrap().catalog().await.unwrap_err();
     assert_eq!(error.message, "A leitura demorou demais.");
     server.join().unwrap();
+}
+
+#[tokio::test]
+async fn tells_a_conflict_apart_from_other_refusals() {
+    let (address, server) = answer(
+        "409 Conflict",
+        r#"{"erro":{"codigo":"conflito","mensagem":"Mudou em outra janela."}}"#,
+    );
+    let save = serde_json::from_value::<Workspace>(
+        json!({"action": "save_notebook", "id": "a-1", "input": {"revisao": 1}}),
+    );
+    let error = Data::new(&address)
+        .unwrap()
+        .workspace(save.unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "conflict");
+    assert!(server.join().unwrap().starts_with("PUT /v1/notebooks/a-1 "));
 }
 
 #[tokio::test]

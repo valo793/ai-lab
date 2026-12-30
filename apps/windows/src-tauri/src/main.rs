@@ -7,7 +7,7 @@ mod update;
 
 use local_agent::{
     conversations::{Conversations, Draft, Page, Saved},
-    data::Data,
+    data::{Data, Workspace},
     model::{CustomModels, DataPolicy, HttpClient, ModelClient, ModelInfo},
     session::{Access, Decision, Session},
     Error, Turn,
@@ -473,6 +473,11 @@ async fn decide_concept(id: String, option: String) -> Reply<serde_json::Value> 
     Ok(data()?.decide(&id, &option).await?)
 }
 
+#[tauri::command]
+async fn workspace(request: Workspace) -> Reply<serde_json::Value> {
+    Ok(data()?.workspace(request).await?)
+}
+
 #[cfg(windows)]
 fn style_title_bar(window: &tauri::WebviewWindow) {
     use std::ffi::c_void;
@@ -560,6 +565,7 @@ fn main() {
             data_catalog,
             data_item,
             decide_concept,
+            workspace,
             dictation::dictation_status,
             dictation::prepare_dictation,
             dictation::transcribe,

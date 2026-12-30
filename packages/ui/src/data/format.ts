@@ -6,6 +6,18 @@ const whole = new Intl.NumberFormat('pt-BR')
 const longDay = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 
 export const count = (total: number, one: string, many: string) => `${whole.format(total)} ${total === 1 ? one : many}`
+
+const HOUR = 3_600_000
+const clock = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' })
+const shortDay = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long' })
+/** Copies arrive every few minutes, so an hour without one means that they stopped. */
+export function copied(at: string, now = new Date()) {
+  const when = new Date(at)
+  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(when).setHours(0, 0, 0, 0)) / (24 * HOUR))
+  const day = days === 0 ? 'hoje' : days === 1 ? 'ontem' : shortDay.format(when)
+  return { late: now.getTime() - when.getTime() > HOUR, when: `${day}, ${clock.format(when)}` }
+}
+
 type Kind = Pick<DataField, 'tipo' | 'formato'>
 export const isNumber = (field: Kind) => /INT|DOUBLE|FLOAT|DECIMAL/.test(field.tipo)
 

@@ -139,6 +139,9 @@
   .ws-note-tools { opacity: 1; }
 }
 
+.ws-late { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; font-size: 13.5px; color: var(--amber); }
+.ws-late svg { flex: none; width: 15px; height: 15px; }
+
 /* Pergunta para a IA */
 .ws-pane { display: flex; flex-direction: column; }
 .ws-pane > .data-column { width: 100%; flex: 1 0 auto; padding-bottom: 20px; }

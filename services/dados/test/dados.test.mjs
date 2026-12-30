@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { gerarExemplo } from '../exemplo/gerar.mjs'
 import { abrirMotor } from '../motor.mjs'
-import { criarServidor } from '../server.mjs'
+import { criarServidor, fixo } from '../server.mjs'
 import { abrirWorkspace } from '../workspace.mjs'
 
 const raiz = mkdtempSync(join(tmpdir(), 'ai-lab-dados-'))
@@ -18,13 +18,13 @@ before(async () => {
   await gerarExemplo(pasta)
   motor = await abrirMotor({ pasta, estado, log() {} })
   workspace = abrirWorkspace(estado)
-  servidor = criarServidor(motor, workspace).listen(0, '127.0.0.1')
+  servidor = criarServidor(fixo(motor), workspace).listen(0, '127.0.0.1')
   await new Promise(pronto => servidor.once('listening', pronto))
   porta = servidor.address().port
 })
 after(async () => {
   await new Promise(pronto => servidor.close(pronto))
-  motor.fechar()
+  await motor.fechar()
   workspace.fechar()
   rmSync(raiz, { recursive: true, force: true })
 })

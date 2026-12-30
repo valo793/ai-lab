@@ -1,6 +1,12 @@
 import { useState } from 'react'
 import { Icon } from '../conversation'
+import { copied } from './format'
 import type { DataState } from './useData'
+
+function Copied({ at }: { at: string }) {
+  const { late, when } = copied(at)
+  return <p className="data-copied" data-late={late || undefined}>{late ? `Parada desde ${when}` : `Atualizada ${when}`}</p>
+}
 
 export function DataTree({ data, onSelect }: { data: DataState; onSelect: (id: string) => void }) {
   const [query, setQuery] = useState('')
@@ -21,6 +27,7 @@ export function DataTree({ data, onSelect }: { data: DataState; onSelect: (id: s
         <ul>{concepts.map(item => <li key={item.id}><button type="button" className="session" aria-current={item.id === selected ? 'true' : undefined}
           onClick={() => onSelect(item.id)}>{item.nome}{item.pendente && <span className="dot" data-state="waiting" role="img" aria-label="Espera uma decisão sua" title="Espera uma decisão sua" />}</button></li>)}</ul></>}
       {sources.map(source => <section key={source.id} aria-label={source.nome}><p className="sidebar-label">{source.nome}</p>
+        {source.atualizado_em && <Copied at={source.atualizado_em} />}
         <ul>{source.camadas.map(layer => {
           const shown = Boolean(wanted) || open.includes(layer.id)
           return <li key={layer.id}>
@@ -33,7 +40,7 @@ export function DataTree({ data, onSelect }: { data: DataState; onSelect: (id: s
                 onClick={() => onSelect(table.id)}>{table.nome}</button></li>)}</ul>)}
           </li>
         })}</ul></section>)}
-      {catalog && !concepts.length && !sources.length && <p className="sidebar-empty data-none">Nada encontrado.</p>}
+      {wanted && catalog && !concepts.length && !sources.length && <p className="sidebar-empty data-none">Nada encontrado.</p>}
     </div>
   </>
 }

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join, resolve } from 'node:path'
 import { ErroDeDados } from './erro.mjs'
 
-const NOME = /^[a-z_][a-z0-9_]*$/i
+export const NOME = /^[a-z_][a-z0-9_]*$/i
 const AMOSTRA = 20
 const TEXTO = 200
 const LINHAS = 1000
@@ -14,18 +14,22 @@ const VALORES = 400
 // Cerca de 20 mil tokens: cabe no modelo local de menor contexto, com folga para a resposta.
 const CATALOGO = 60_000
 
-const id = nome => {
+export const id = nome => {
   if (!NOME.test(nome)) throw new Error('Nome inválido no catálogo: ' + nome)
   return '"' + nome + '"'
 }
 const referencia = tabela => tabela.split('.').map(id).join('.')
-const texto = valor => "'" + valor.replaceAll("'", "''") + "'"
+export const texto = valor => "'" + valor.replaceAll("'", "''") + "'"
 const simples = valor => valor.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 const INTEIRO = /^(?:U?BIGINT|U?HUGEINT)$/
 
-/** O DuckDB devolve inteiros grandes como texto; volta a número quando cabe sem perder precisão. */
+/** Uma coluna que termina assim é dinheiro, sem precisar dizer no catálogo. */
+const EM_REAIS = /_reais$/i
+
+/** O DuckDB devolve inteiros grandes e decimais como texto; volta a número quando cabe sem perder precisão. */
 function legivel(valor, tipo) {
   if (typeof valor === 'string' && INTEIRO.test(tipo) && Number.isSafeInteger(Number(valor))) return Number(valor)
+  if (typeof valor === 'string' && tipo.startsWith('DECIMAL') && valor.replace(/^-?[0.]*|\.?0*$|\./g, '').length <= 15) return Number(valor)
   if (valor !== null && typeof valor === 'object') valor = JSON.stringify(valor)
   return typeof valor === 'string' && valor.length > TEXTO ? valor.slice(0, TEXTO) + '…' : valor
 }
@@ -33,22 +37,27 @@ function legivel(valor, tipo) {
 /**
  * Lê uma pasta de dados: os arquivos e o `catalogo.json` que os descreve.
  * As fontes abrem só para leitura e o DuckDB não alcança nenhum arquivo fora da pasta.
+ * Sem pasta, o motor abre vazio: é o serviço à espera da primeira cópia.
  */
-export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado', prazoMs = 15_000, log = console.error }) {
-  const pasta = resolve(caminho)
-  const definicao = JSON.parse(readFileSync(join(pasta, 'catalogo.json'), 'utf8'))
+export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado', prazoMs = 15_000, memoria = '512MB', log = console.error }) {
+  const pasta = caminho && resolve(caminho)
+  const definicao = pasta ? JSON.parse(readFileSync(join(pasta, 'catalogo.json'), 'utf8')) : { fontes: [], conceitos: [] }
   mkdirSync(estado, { recursive: true })
   const decisoes = join(estado, 'decisoes.json')
   const escolhas = existsSync(decisoes) ? JSON.parse(readFileSync(decisoes, 'utf8')) : {}
   const conceitos = new Map(definicao.conceitos.map(conceito => ['meu.' + conceito.id, conceito]))
   const banco = await DuckDBInstance.create(':memory:', {
-    autoinstall_known_extensions: 'false', autoload_known_extensions: 'false', memory_limit: '512MB', threads: '2'
+    autoinstall_known_extensions: 'false', autoload_known_extensions: 'false', memory_limit: memoria, threads: '2'
   })
   const camadas = definicao.fontes.flatMap(fonte => fonte.camadas)
   if (new Set(camadas.map(camada => camada.id)).size !== camadas.length) throw new Error('Há camadas com o mesmo id no catálogo.')
   const tabelas = new Map()
+  const falhas = []
+  let emUso = 0
+  let aoSoltar
 
   async function usar(acao) {
+    emUso++
     const conexao = await banco.connect()
     let venceu = false
     const relogio = setTimeout(() => { venceu = true; conexao.interrupt() }, prazoMs)
@@ -66,6 +75,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
     } finally {
       clearTimeout(relogio)
       conexao.closeSync()
+      if (!--emUso) aoSoltar?.()
     }
   }
 
@@ -102,16 +112,18 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
       try {
         for (const [nome, tabela] of await abrirCamada(consulta, camada)) tabelas.set(`${camada.id}.${nome}`, { nome, camada, ...tabela })
       } catch (erro) {
-        log(`Camada ${camada.id}: ${erro.message}`)
+        falhas.push(`Camada ${camada.id}: ${erro.message}`)
+        log(falhas.at(-1))
         camada.erro = 'Não foi possível abrir esta camada.'
       }
     }
-    for (const conceito of conceitos.values()) {
-      await montar(consulta, conceito).catch(erro => log(`Conceito ${conceito.id}: ${erro.message}`))
-    }
-    await consulta(`SET allowed_directories = [${texto(pasta)}]`)
+    // A trava vem antes dos conceitos: o SQL deles também não pode alcançar nada fora da pasta.
+    if (pasta) await consulta(`SET allowed_directories = [${texto(pasta)}]`)
     await consulta('SET enable_external_access = false')
     await consulta('SET lock_configuration = true')
+    for (const conceito of conceitos.values()) {
+      await montar(consulta, conceito).catch(erro => { falhas.push(`Conceito ${conceito.id}: ${erro.message}`); log(falhas.at(-1)) })
+    }
   })
 
   /** Os itens que um SQL cita, para mostrar de onde os dados vêm sem alguém ter de escrever isso à mão. */
@@ -145,6 +157,10 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
   }
 
   return {
+    definicao,
+    /** O que não abriu. O serviço segue com o resto. */
+    falhas,
+
     catalogo: () => ({
       conceitos: [...conceitos].map(([chave, conceito]) => ({ ...resumo([chave, conceito]), pendente: pendente(conceito) })),
       fontes: definicao.fontes.map(fonte => ({
@@ -168,7 +184,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
         ...resumo([chave, item]), linhas, ...(de && { periodo: { de, ate } }),
         campos: amostra.colunas.map((nome, i) => ({
           nome, tipo: amostra.tipos[i], descricao: item.campos?.[nome] ?? '',
-          ...(item.formatos?.[nome] && { formato: item.formatos[nome] }),
+          ...((item.formatos?.[nome] || EM_REAIS.test(nome)) && { formato: 'reais' }),
           exemplo: amostra.linhas.find(linha => linha[i] !== null)?.[i] ?? null
         })),
         amostra: amostra.linhas
@@ -216,7 +232,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
         const usa = usados(sql)
         const formatos = Object.assign({}, ...usa.map(({ id: chave }) => conceitos.get(chave)?.formatos))
         return {
-          colunas: leitor.columnNames().map((nome, i) => ({ nome, tipo: tipos[i], ...((formatos[nome] || /_reais$/i.test(nome)) && { formato: 'reais' }) })),
+          colunas: leitor.columnNames().map((nome, i) => ({ nome, tipo: tipos[i], ...((formatos[nome] || EM_REAIS.test(nome)) && { formato: 'reais' }) })),
           linhas, cortado: linhas.length < leitor.currentRowCount, usa
         }
       } catch (erro) {
@@ -276,6 +292,10 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
       await usar(consulta => montar(consulta, conceito))
     },
 
-    fechar: () => banco.closeSync()
+    /** Espera as leituras em andamento. */
+    async fechar() {
+      if (emUso) await new Promise(pronto => { aoSoltar = pronto })
+      banco.closeSync()
+    }
   }
 }

@@ -3,7 +3,7 @@ export interface DataSummary { id: string; nome: string; descricao: string }
 export interface DataLayer { id: string; nome: string; descricao: string; erro?: string; tabelas: DataSummary[] }
 export interface DataCatalog {
   conceitos: (DataSummary & { /** A choice only the person can make is still open. */ pendente: boolean })[]
-  fontes: { id: string; nome: string; camadas: DataLayer[] }[]
+  fontes: { id: string; nome: string; camadas: DataLayer[]; /** Last time a copied source was checked. Absent when the service reads the source itself. */ atualizado_em?: string }[]
 }
 export interface DataField { nome: string; tipo: string; descricao: string; formato?: 'reais'; exemplo: DataValue }
 interface DataContent extends DataSummary {

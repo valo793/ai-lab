@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AgentWorkspace } from '../agent/AgentWorkspace'
 import type { AgentPort } from '../agent/contract'
+import { copied } from './format'
 import type { DataCatalog, DataConcept, DataPort, DataTable } from './contract'
 
 const catalog: DataCatalog = {
@@ -132,4 +133,39 @@ it('o rascunho da conversa continua lá depois de olhar os dados', async () => {
   expect(screen.queryByRole('textbox', { name: 'Tarefa' })).toBeNull()
   await userEvent.click(screen.getByRole('button', { name: 'Conversas' }))
   expect(screen.getByRole('textbox', { name: 'Tarefa' })).toHaveValue('meu rascunho')
+})
+
+it('diz de quando é a cópia e avisa quando ela para', async () => {
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+  const [source] = catalog.fontes
+  open(createPort({ catalog: vi.fn(async () => ({ ...catalog, fontes: [{ ...source, atualizado_em: ago(5) }, { id: 'g', nome: 'Casa', camadas: source.camadas.map(layer => ({ ...layer, id: 'g' + layer.id })), atualizado_em: ago(3000) }] })) }))
+  await userEvent.click(screen.getByRole('button', { name: 'Dados' }))
+  expect(within(await screen.findByRole('region', { name: 'Finanças' })).getByText(/^Atualizada /)).toBeVisible()
+  expect(within(screen.getByRole('region', { name: 'Casa' })).getByText(/^Parada desde /)).toBeVisible()
+})
+
+it('escreve o dia da cópia como se fala', () => {
+  const now = new Date(2026, 11, 30, 0, 20)
+  expect(copied(new Date(2026, 11, 30, 0, 10).toISOString(), now)).toEqual({ late: false, when: 'hoje, 00:10' })
+  expect(copied(new Date(2026, 11, 29, 23, 50).toISOString(), now)).toEqual({ late: false, when: 'ontem, 23:50' })
+  expect(copied(new Date(2026, 11, 2, 9, 5).toISOString(), now)).toEqual({ late: true, when: '2 de dezembro, 09:05' })
+})
+
+it('sem nenhuma fonte, explica e deixa conferir de novo', async () => {
+  const port = createPort({ catalog: vi.fn(async () => ({ conceitos: [], fontes: [] })) })
+  open(port)
+  await userEvent.click(screen.getByRole('button', { name: 'Dados' }))
+  expect(await screen.findByRole('heading', { name: 'Nenhum dado chegou ainda' })).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Ver de novo' }))
+  expect(port.catalog).toHaveBeenCalledTimes(2)
+})
+
+it('voltar à área lê os dados de novo', async () => {
+  const port = createPort()
+  open(port)
+  await userEvent.click(screen.getByRole('button', { name: 'Dados' }))
+  await screen.findByText(/1\.381 linhas/)
+  await userEvent.click(screen.getByRole('button', { name: 'Conversas' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Dados' }))
+  expect(port.catalog).toHaveBeenCalledTimes(2)
 })

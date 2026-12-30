@@ -1,6 +1,6 @@
 use local_agent::{
     model::{Call, HttpClient, ModelClient, Reply},
-    session::{Decision, Permissions, Session},
+    session::{Access, Decision, Session},
     Error, Result,
 };
 use serde_json::{json, Value};
@@ -185,15 +185,9 @@ async fn demo() -> Result<()> {
             "--yes exige um arquivo .ai-lab-descartavel na raiz",
         ));
     }
-    let edit = automatic || ask("Permitir propostas de mudanças nesta sessão?");
-    let execute = automatic || ask("Permitir solicitações de execução nesta sessão?");
-    let trusted_project = execute
-        && (automatic || ask("Você confia neste projeto? Processos têm o alcance da sua conta."));
-    session.set_permissions(Permissions {
-        edit,
-        execute,
-        trusted_project,
-    })?;
+    if !automatic && !ask("Deixar o agente pedir mudanças e comandos nesta sessão?") {
+        session.set_access(Access::ReadOnly)?;
+    }
     let task_id = session.start_task(task, model, client)?;
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);

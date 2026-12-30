@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { createPortal } from 'react-dom'
 import { Icon } from '../conversation'
 import { modelOption, readableName } from './models'
 import type { CustomModels, ModelInfo, ModelPolicy, ModelProvider, SavedModelKey } from './contract'
@@ -84,17 +83,15 @@ function failure(error: unknown, field: Field): Feedback & { code: string } {
   return { code: normalized, ...responses[normalized] ?? { field, text: safeMessages.has(message) ? message : fallback } }
 }
 
-export function ModelSettings({ settings, models, onClose, selected, startAdding, preview }: {
+export function ModelSettings({ settings, models, selected, startAdding, preview }: {
   settings: CustomModels
   models: ModelInfo[]
-  onClose: () => void
   selected: string
   startAdding?: boolean
   preview?: ModelSettingsPreview
 }) {
   const id = useId()
   const panel = useRef<HTMLElement>(null)
-  const body = useRef<HTMLDivElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const keyInput = useRef<HTMLInputElement>(null)
   const modelInput = useRef<HTMLInputElement>(null)
@@ -166,7 +163,8 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
   const focused = choices[active]
 
   useLayoutEffect(() => {
-    if (body.current) body.current.scrollTop = 0
+    const scroller = panel.current?.closest('.settings-content')
+    if (scroller) scroller.scrollTop = 0
     if (screen === 'key' && keyInput.current) keyInput.current.focus()
     else if (screen === 'model') modelInput.current?.focus()
     else heading.current?.focus()
@@ -195,19 +193,10 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
     }
   }, [])
 
-  useLayoutEffect(() => {
-    function keepFocus(event: FocusEvent) {
-      if (event.target instanceof Node && !panel.current?.contains(event.target)) heading.current?.focus()
-    }
-    document.addEventListener('focusin', keepFocus)
-    return () => {
-      document.removeEventListener('focusin', keepFocus)
-      request.current += 1
-    }
-  }, [])
+  useLayoutEffect(() => () => { request.current += 1 }, [])
 
   useLayoutEffect(() => {
-    if (fresh) body.current?.querySelector('[data-fresh]')?.scrollIntoView?.({ block: 'nearest' })
+    if (fresh) panel.current?.querySelector('[data-fresh]')?.scrollIntoView?.({ block: 'nearest' })
   }, [fresh])
 
   useEffect(() => {
@@ -222,12 +211,6 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
     setVisible(false)
   }
 
-  function close() {
-    request.current += 1
-    clearKey()
-    onClose()
-  }
-
   function back() {
     if (busy && busy !== 'discover') return
     request.current += 1
@@ -238,7 +221,6 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
     else if (screen === 'model') setStep('key')
     else if (screen === 'key' || screen === 'edit') setStep('list')
     else if (removing) cancelRemoval()
-    else close()
   }
 
   function start() {
@@ -461,25 +443,12 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
     document.getElementById(`${id}-option-${next}`)?.scrollIntoView?.({ block: 'nearest' })
   }
 
-  function dialogKeys(event: KeyboardEvent) {
-    if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
-      event.preventDefault()
-      back()
-    }
-    if (event.key !== 'Tab') return
-    const radios = new Set([...panel.current?.querySelectorAll<HTMLInputElement>('input[type="radio"]:checked') ?? []]
-      .map(input => input.name))
-    const items = [...panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)') ?? []]
-      .filter(item => !item.closest('[hidden]') && (!(item instanceof HTMLInputElement) || item.type !== 'radio' ||
-        item.checked || !radios.has(item.name)))
-    const first = items[0]
-    const last = items.at(-1)
-    if ((event.shiftKey && (document.activeElement === first || document.activeElement === heading.current)) ||
-      (!event.shiftKey && document.activeElement === last)) {
-      event.preventDefault()
-      const target = event.shiftKey ? last : first
-      target?.focus()
-    }
+  /** Esc steps back here first; from the list it closes the whole screen. */
+  function stepBack(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.nativeEvent.isComposing || (screen === 'list' && !removing)) return
+    event.preventDefault()
+    event.stopPropagation()
+    back()
   }
 
   function errorAt(field: Field) {
@@ -546,181 +515,171 @@ export function ModelSettings({ settings, models, onClose, selected, startAdding
   const number = { key: 1, model: 2, data: 3 }
   const title = { key: 'Escolha o provedor', model: 'Escolha o modelo', data: 'O que o provedor faz com o que você envia?', edit: editing?.label }
 
-  return createPortal(<div className="settings-overlay">
-    <section className="model-settings" data-step={screen} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}
-      ref={panel} onKeyDown={dialogKeys}>
-      <header>
-        <div>
-          <h2 id={`${id}-title`}>Configurações</h2>
-          {screen !== 'list' && <p className="settings-progress">{screen === 'edit' ? 'Editar modelo' : `Adicionar modelo · ${number[screen]} de 3`}</p>}
-        </div>
-        <button type="button" className="icon-button" aria-label="Fechar configurações" title="Fechar"
-          onClick={close}><Icon name="close" /></button>
-      </header>
-      <form onSubmit={event => { event.preventDefault(); if (screen !== 'list') void submit() }} noValidate>
-        <div className="settings-body" ref={body}>
-          <h3 tabIndex={-1} ref={heading} id={`${id}-step`}>{screen === 'list' ? 'Modelos de fora' : title[screen]}</h3>
-          {screen === 'list' && (!settings.enabled || !models.length) && <div className="settings-empty">
-            <span><Icon name="model" /></span>
-            <div>
-              <p>{settings.enabled ? 'Nenhum modelo de fora cadastrado.' : 'O serviço de modelos ainda não está disponível.'}</p>
-              <p className="settings-hint">{settings.enabled ? 'Use Adicionar modelo para começar.' : 'Confira se o seu servidor está ligado e atualizado.'}</p>
-            </div>
-          </div>}
-          {screen === 'list' && settings.enabled && models.length > 0 && <ul className="settings-models">
-            {models.map(item => {
-              const level = item.policy ?? (item.data_policy?.trains_on_data ? 'trains' : 'unknown')
-              const name = modelOption(item.id, item.data_policy, item.name).label
-              const confirming = removing === item.id
-              return <li key={item.id} data-fresh={fresh === item.id || undefined}>
-                <div className="settings-model-row">
-                  <div className="settings-model-title">
-                    <strong title={name}>{name}</strong>
-                    <span className="settings-model-meta">
-                      {item.data_policy?.provider ?? 'Local'}
-                      <span className="settings-level" data-policy={level}><Icon name={LEVELS[level].icon} />{LEVELS[level].label}</span>
-                    </span>
-                  </div>
-                  {!item.custom && !confirming && <span className="settings-included">Incluído</span>}
-                  {item.custom && !confirming && <button type="button" className="icon-button" aria-label={`Editar ${name}`} title="Editar"
-                    disabled={Boolean(busy)} onClick={() => edit(item, name)}><Icon name="edit" /></button>}
-                  {confirming ?
-                    <button type="button" ref={confirmation} className="button-quiet settings-confirm"
-                      aria-describedby={selected === item.id || !item.custom ? `${id}-in-use` : undefined}
-                      aria-disabled={busy === 'remove'} onClick={() => void remove(item.id)}>
-                      {busy === 'remove' ? 'Apagando…' : 'Apagar?'}</button> :
-                    <button type="button" className="icon-button" aria-label={`Apagar ${name}`} title="Apagar"
-                      data-remove={item.id} disabled={Boolean(busy)} onClick={() => {
-                        setFeedback(null)
-                        setRemoving(item.id)
-                      }}><Icon name="trash" /></button>}
+  return <section className="model-settings" aria-labelledby={`${id}-step`} ref={panel} onKeyDown={stepBack}>
+    <form onSubmit={event => { event.preventDefault(); if (screen !== 'list') void submit() }} noValidate>
+      <div className="settings-body">
+        {screen !== 'list' && <p className="settings-progress">{screen === 'edit' ? 'Editar modelo' : `Adicionar modelo · ${number[screen]} de 3`}</p>}
+        <h3 tabIndex={-1} ref={heading} id={`${id}-step`}>{screen === 'list' ? 'Modelos de fora' : title[screen]}</h3>
+        {screen === 'list' && settings.enabled && models.length > 0 && <p className="settings-lead">O que você envia para eles sai da sua rede.</p>}
+        {screen === 'list' && (!settings.enabled || !models.length) && <div className="settings-empty">
+          <span><Icon name="model" /></span>
+          <div>
+            <p>{settings.enabled ? 'Nenhum modelo de fora cadastrado.' : 'O serviço de modelos ainda não está disponível.'}</p>
+            <p className="settings-hint">{settings.enabled ? 'Use Adicionar modelo para começar.' : 'Confira se o seu servidor está ligado e atualizado.'}</p>
+          </div>
+        </div>}
+        {screen === 'list' && settings.enabled && models.length > 0 && <ul className="settings-models">
+          {models.map(item => {
+            const level = item.policy ?? (item.data_policy?.trains_on_data ? 'trains' : 'unknown')
+            const name = modelOption(item.id, item.data_policy, item.name).label
+            const confirming = removing === item.id
+            return <li key={item.id} data-fresh={fresh === item.id || undefined}>
+              <div className="settings-model-row">
+                <div className="settings-model-title">
+                  <strong title={name}>{name}</strong>
+                  <span className="settings-model-meta">
+                    {item.data_policy?.provider ?? 'Local'}
+                    <span className="settings-level" data-policy={level}><Icon name={LEVELS[level].icon} />{LEVELS[level].label}</span>
+                  </span>
                 </div>
-                {confirming && <div className="settings-removal">
-                  {selected === item.id && <p id={`${id}-in-use`}>Você está usando este modelo. Depois de apagar, escolha outro para continuar.</p>}
-                  {selected !== item.id && !item.custom && <p className="settings-hint" id={`${id}-in-use`}>Você pode trazer de volta quando quiser.</p>}
-                  {errorAt('remove')}
-                  <button type="button" className="button-quiet" disabled={busy === 'remove'} onClick={cancelRemoval}>Cancelar</button>
-                </div>}
-              </li>
-            })}
-          </ul>}
-          {screen === 'list' && settings.enabled && removed > 0 && <div className="settings-restore">
-            <button type="button" className="button-quiet" disabled={Boolean(busy)} onClick={() => void restore()}>
-              <Icon name="undo" />{busy === 'restore' ? 'Trazendo…' : removed === 1 ? 'Trazer de volta o modelo incluído' : `Trazer de volta os ${removed} modelos incluídos`}</button>
-            {errorAt('restore')}
-          </div>}
-          {screen === 'edit' && editing && <div className="settings-fields">
-            <div>
-              <label htmlFor={`${id}-name`}>Nome</label>
-              <input id={`${id}-name`} className="settings-input" autoComplete="off" spellCheck={false} maxLength={512}
-                value={editing.name} readOnly={Boolean(busy)} onChange={event => setEditing({ ...editing, name: event.target.value })} />
-            </div>
-            {policyField()}
-            <div>
-              {keyField()}
-              <p className="settings-hint settings-key-hint">A nova chave vale para todos os modelos que usam a atual.</p>
-            </div>
-            {errorAt('edit')}
-          </div>}
-          {screen === 'key' && <div className="settings-fields">
-            <div role="radiogroup" aria-labelledby={`${id}-step`} {...fieldError('provider')}>
-              <div className="settings-providers">
-                {PROVIDERS.map(([value, name]) => <label className="settings-card" key={value} data-provider={value}>
-                  <input type="radio" name={`${id}-provider`} checked={provider === value} disabled={Boolean(busy)}
-                    aria-labelledby={`${id}-provider-${value}`}
-                    aria-describedby={value === 'other' || savedKeys.some(item => item.provider === value)
-                      ? `${id}-${value}-hint` : undefined}
-                    onChange={() => {
-                      editedProvider.current = true
-                      clearKey()
-                      setProvider(value)
-                      setOtherKey(false)
-                      setDefaultKey(false)
-                      setRefused(false)
+                {!item.custom && !confirming && <span className="settings-included">Incluído</span>}
+                {item.custom && !confirming && <button type="button" className="icon-button" aria-label={`Editar ${name}`} title="Editar"
+                  disabled={Boolean(busy)} onClick={() => edit(item, name)}><Icon name="edit" /></button>}
+                {confirming ?
+                  <button type="button" ref={confirmation} className="button-quiet settings-confirm"
+                    aria-describedby={selected === item.id || !item.custom ? `${id}-in-use` : undefined}
+                    aria-disabled={busy === 'remove'} onClick={() => void remove(item.id)}>
+                    {busy === 'remove' ? 'Apagando…' : 'Apagar?'}</button> :
+                  <button type="button" className="icon-button" aria-label={`Apagar ${name}`} title="Apagar"
+                    data-remove={item.id} disabled={Boolean(busy)} onClick={() => {
                       setFeedback(null)
-                    }} /><span id={`${id}-provider-${value}`}>{name}</span>
-                  {value === 'other'
-                    ? <small id={`${id}-other-hint`}>{savedKey && provider === 'other' ? 'Chave guardada' : 'Informe o endereço'}</small>
-                    : savedKeys.some(item => item.provider === value) && <span className="settings-saved" id={`${id}-${value}-hint`}
-                      role="img" aria-label="Chave guardada"><Icon name="shieldCheck" /></span>}
-                </label>)}
+                      setRemoving(item.id)
+                    }}><Icon name="trash" /></button>}
               </div>
-              {errorAt('provider')}
-            </div>
-            {provider === 'other' && <div>
-              <label htmlFor={`${id}-base`}>Endereço do provedor</label>
-              <input id={`${id}-base`} className="settings-input" type="url" placeholder="https://" autoComplete="off"
-                value={base} readOnly={Boolean(busy)} {...fieldError('base')} onChange={event => {
-                  const address = event.target.value
-                  if (normalizedBase(address.trim()) !== baseUrl) {
-                    setDefaultKey(false)
-                    setOtherKey(hasKey)
-                  }
-                  setFeedback(null)
-                  setBase(address)
-                }} />
-              {errorAt('base')}
-            </div>}
-            {usingSaved ? <div className="settings-in-use">
-              <p className="settings-source" role="status"><Icon name="shieldCheck" />
-                {savedKey?.ending ? 'Usando a chave final ' + savedKey.ending : 'Usando a chave guardada'}
-              </p>
-              <button type="button" className="button-quiet" disabled={Boolean(busy)}
-                onClick={() => replaceKey()}>Usar outra chave</button>
-            </div> : <>
-              {keyField()}
-              {savedKey && <div className="settings-sources">
-                <label className="settings-source">
-                  <input type="checkbox" checked={defaultKey} disabled={Boolean(busy)}
-                    aria-describedby={id + '-default-hint'} onChange={event => setDefaultKey(event.target.checked)} />
-                  Usar como padrão para {label} daqui em diante
-                </label>
-                <p className="settings-hint" id={id + '-default-hint'}>Os modelos já adicionados continuam com a chave atual.</p>
+              {confirming && <div className="settings-removal">
+                {selected === item.id && <p id={`${id}-in-use`}>Você está usando este modelo. Depois de apagar, escolha outro para continuar.</p>}
+                {selected !== item.id && !item.custom && <p className="settings-hint" id={`${id}-in-use`}>Você pode trazer de volta quando quiser.</p>}
+                {errorAt('remove')}
+                <button type="button" className="button-quiet" disabled={busy === 'remove'} onClick={cancelRemoval}>Cancelar</button>
               </div>}
-            </>}
-          </div>}
-          {screen === 'model' && <div>
-            {!listed && !feedback && <p className="settings-hint" id={`${id}-manual`}>Digite o nome do modelo como aparece no provedor.</p>}
-            <div className={listed ? 'settings-search' : undefined}>
-              {listed && <Icon name="search" />}
-              <input id={`${id}-model`} ref={modelInput} className="settings-input" autoComplete="off" spellCheck={false}
-                aria-label={listed ? 'Buscar modelo' : 'Nome do modelo'}
-                maxLength={512} value={query} onChange={event => { setQuery(event.target.value); setActive(-1) }}
-                onKeyDown={modelKeys} {...fieldError('model')}
-                aria-describedby={feedback?.field === 'model' ? `${id}-model-error` : listed ? undefined : `${id}-manual`}
-                role={listed ? 'combobox' : undefined} aria-expanded={listed ? true : undefined}
-                aria-autocomplete={listed ? 'list' : undefined} aria-controls={listed ? `${id}-catalog` : undefined}
-                aria-activedescendant={listed && focused ? `${id}-option-${active}` : undefined} />
+            </li>
+          })}
+        </ul>}
+        {screen === 'list' && settings.enabled && removed > 0 && <div className="settings-restore">
+          <button type="button" className="button-quiet" disabled={Boolean(busy)} onClick={() => void restore()}>
+            <Icon name="undo" />{busy === 'restore' ? 'Trazendo…' : removed === 1 ? 'Trazer de volta o modelo incluído' : `Trazer de volta os ${removed} modelos incluídos`}</button>
+          {errorAt('restore')}
+        </div>}
+        {screen === 'edit' && editing && <div className="settings-fields">
+          <div>
+            <label htmlFor={`${id}-name`}>Nome</label>
+            <input id={`${id}-name`} className="settings-input" autoComplete="off" spellCheck={false} maxLength={512}
+              value={editing.name} readOnly={Boolean(busy)} onChange={event => setEditing({ ...editing, name: event.target.value })} />
+          </div>
+          {policyField()}
+          <div>
+            {keyField()}
+            <p className="settings-hint settings-key-hint">A nova chave vale para todos os modelos que usam a atual.</p>
+          </div>
+          {errorAt('edit')}
+        </div>}
+        {screen === 'key' && <div className="settings-fields">
+          <div role="radiogroup" aria-labelledby={`${id}-step`} {...fieldError('provider')}>
+            <div className="settings-providers">
+              {PROVIDERS.map(([value, name]) => <label className="settings-card" key={value} data-provider={value}>
+                <input type="radio" name={`${id}-provider`} checked={provider === value} disabled={Boolean(busy)}
+                  aria-labelledby={`${id}-provider-${value}`}
+                  aria-describedby={value === 'other' || savedKeys.some(item => item.provider === value)
+                    ? `${id}-${value}-hint` : undefined}
+                  onChange={() => {
+                    editedProvider.current = true
+                    clearKey()
+                    setProvider(value)
+                    setOtherKey(false)
+                    setDefaultKey(false)
+                    setRefused(false)
+                    setFeedback(null)
+                  }} /><span id={`${id}-provider-${value}`}>{name}</span>
+                {value === 'other'
+                  ? <small id={`${id}-other-hint`}>{savedKey && provider === 'other' ? 'Chave guardada' : 'Informe o endereço'}</small>
+                  : savedKeys.some(item => item.provider === value) && <span className="settings-saved" id={`${id}-${value}-hint`}
+                    role="img" aria-label="Chave guardada"><Icon name="shieldCheck" /></span>}
+              </label>)}
             </div>
-            {errorAt('model')}
-            {listed && <ul className="settings-catalog" role="listbox" id={`${id}-catalog`} aria-label="Modelos encontrados">
-              {choices.map((item, index) => <li key={item.id} id={`${id}-option-${index}`} role="option"
-                aria-selected={item.id === model} data-active={index === active || undefined}
-                onMouseDown={event => event.preventDefault()} onClick={() => pick(item.id)}>
-                {'manual' in item ? <span>Usar “{item.id}”</span> : <><span>{item.name}</span><small>{item.id}</small></>}
-              </li>)}
-            </ul>}
+            {errorAt('provider')}
+          </div>
+          {provider === 'other' && <div>
+            <label htmlFor={`${id}-base`}>Endereço do provedor</label>
+            <input id={`${id}-base`} className="settings-input" type="url" placeholder="https://" autoComplete="off"
+              value={base} readOnly={Boolean(busy)} {...fieldError('base')} onChange={event => {
+                const address = event.target.value
+                if (normalizedBase(address.trim()) !== baseUrl) {
+                  setDefaultKey(false)
+                  setOtherKey(hasKey)
+                }
+                setFeedback(null)
+                setBase(address)
+              }} />
+            {errorAt('base')}
           </div>}
-          {screen === 'data' && <div className="settings-fields">
-            {policyField()}
-            {needsKey && keyField()}
-            <p className="settings-notice"><Icon name="alert" /><span>Os dados saem da sua rede em qualquer opção. O provedor pode cobrar pelo uso.</span></p>
-          </div>}
-        </div>
-        <footer>
-          {screen !== 'list' && <button type="button" className="button-outline" disabled={busy === 'save'} onClick={back}>Voltar</button>}
-          {screen === 'list' && settings.enabled && <button type="button" className="primary" disabled={Boolean(busy)} onClick={start}>
-            <Icon name="plus" />Adicionar modelo</button>}
-          {screen !== 'list' && <button type="submit" className="primary settings-next"
-            disabled={Boolean(busy) || (screen === 'key' && (!provider || (provider === 'other' && !baseUrl) || (!hasKey && !usingSaved))) ||
-              (screen === 'model' && !term && !focused) || (screen === 'edit' && !editing?.name.trim())} data-loading={Boolean(busy) || undefined}>
-            {busy && <span className="settings-spinner" aria-hidden="true" />}
-            <span role={busy ? 'status' : undefined}>{busy === 'discover' ? 'Buscando…' : busy === 'save' ? (screen === 'edit' ? 'Salvando…' : 'Adicionando…') :
-              screen === 'edit' ? 'Salvar' :              screen === 'data' ? 'Adicionar modelo' : 'Continuar'}</span>
-          </button>}
-          {screen === 'list' && !settings.enabled && <button type="button" className="button-outline" onClick={close}>Fechar</button>}
-        </footer>
-      </form>
-    </section>
-  </div>, document.body)
+          {usingSaved ? <div className="settings-in-use">
+            <p className="settings-source" role="status"><Icon name="shieldCheck" />
+              {savedKey?.ending ? 'Usando a chave final ' + savedKey.ending : 'Usando a chave guardada'}
+            </p>
+            <button type="button" className="button-quiet" disabled={Boolean(busy)}
+              onClick={() => replaceKey()}>Usar outra chave</button>
+          </div> : <>
+            {keyField()}
+            {savedKey && <div className="settings-sources">
+              <label className="settings-source">
+                <input type="checkbox" checked={defaultKey} disabled={Boolean(busy)}
+                  aria-describedby={id + '-default-hint'} onChange={event => setDefaultKey(event.target.checked)} />
+                Usar como padrão para {label} daqui em diante
+              </label>
+              <p className="settings-hint" id={id + '-default-hint'}>Os modelos já adicionados continuam com a chave atual.</p>
+            </div>}
+          </>}
+        </div>}
+        {screen === 'model' && <div>
+          {!listed && !feedback && <p className="settings-hint" id={`${id}-manual`}>Digite o nome do modelo como aparece no provedor.</p>}
+          <div className={listed ? 'settings-search' : undefined}>
+            {listed && <Icon name="search" />}
+            <input id={`${id}-model`} ref={modelInput} className="settings-input" autoComplete="off" spellCheck={false}
+              aria-label={listed ? 'Buscar modelo' : 'Nome do modelo'}
+              maxLength={512} value={query} onChange={event => { setQuery(event.target.value); setActive(-1) }}
+              onKeyDown={modelKeys} {...fieldError('model')}
+              aria-describedby={feedback?.field === 'model' ? `${id}-model-error` : listed ? undefined : `${id}-manual`}
+              role={listed ? 'combobox' : undefined} aria-expanded={listed ? true : undefined}
+              aria-autocomplete={listed ? 'list' : undefined} aria-controls={listed ? `${id}-catalog` : undefined}
+              aria-activedescendant={listed && focused ? `${id}-option-${active}` : undefined} />
+          </div>
+          {errorAt('model')}
+          {listed && <ul className="settings-catalog" role="listbox" id={`${id}-catalog`} aria-label="Modelos encontrados">
+            {choices.map((item, index) => <li key={item.id} id={`${id}-option-${index}`} role="option"
+              aria-selected={item.id === model} data-active={index === active || undefined}
+              onMouseDown={event => event.preventDefault()} onClick={() => pick(item.id)}>
+              {'manual' in item ? <span>Usar “{item.id}”</span> : <><span>{item.name}</span><small>{item.id}</small></>}
+            </li>)}
+          </ul>}
+        </div>}
+        {screen === 'data' && <div className="settings-fields">
+          {policyField()}
+          {needsKey && keyField()}
+          <p className="settings-notice"><Icon name="alert" /><span>Os dados saem da sua rede em qualquer opção. O provedor pode cobrar pelo uso.</span></p>
+        </div>}
+      </div>
+      <footer>
+        {screen !== 'list' && <button type="button" className="button-outline" disabled={busy === 'save'} onClick={back}>Voltar</button>}
+        {screen === 'list' && settings.enabled && <button type="button" className="primary" disabled={Boolean(busy)} onClick={start}>
+          <Icon name="plus" />Adicionar modelo</button>}
+        {screen !== 'list' && <button type="submit" className="primary settings-next"
+          disabled={Boolean(busy) || (screen === 'key' && (!provider || (provider === 'other' && !baseUrl) || (!hasKey && !usingSaved))) ||
+            (screen === 'model' && !term && !focused) || (screen === 'edit' && !editing?.name.trim())} data-loading={Boolean(busy) || undefined}>
+          {busy && <span className="settings-spinner" aria-hidden="true" />}
+          <span role={busy ? 'status' : undefined}>{busy === 'discover' ? 'Buscando…' : busy === 'save' ? (screen === 'edit' ? 'Salvando…' : 'Adicionando…') :
+            screen === 'edit' ? 'Salvar' :              screen === 'data' ? 'Adicionar modelo' : 'Continuar'}</span>
+        </button>}
+      </footer>
+    </form>
+  </section>
 }

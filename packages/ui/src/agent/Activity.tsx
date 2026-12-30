@@ -8,7 +8,7 @@ export type Tool = Extract<AgentEvent, { type: 'tool_requested' }>
 export type State = 'running' | 'waiting' | 'ok' | 'failed' | 'idle'
 
 const errorText: Record<string, string> = {
-  denied: 'Você recusou.', stale_file: 'O arquivo mudou desde a leitura.', not_found: 'Não encontrado.', no_match: 'O trecho a trocar não foi encontrado.',
+  denied: 'Não permitido.', read_only: 'Esta conversa está em Só leitura.', stale_file: 'O arquivo mudou desde a leitura.', not_found: 'Não encontrado.', no_match: 'O trecho a trocar não foi encontrado.',
   ambiguous_match: 'O trecho a trocar aparece mais de uma vez.', outside_root: 'Fora da pasta do projeto.', secret_blocked: 'Arquivo protegido por conter segredos.',
   command_not_allowed: 'Comando não permitido.', timeout: 'Passou do tempo limite.', cancelled: 'Interrompido.', not_text: 'Não é um arquivo de texto.',
   too_large: 'Arquivo grande demais.', invalid_arguments: 'Pedido inválido do modelo.',

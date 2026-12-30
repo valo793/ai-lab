@@ -30,11 +30,11 @@ function fakeStore(over: Partial<ConversationStore> = {}): ConversationStore {
 function open(store: ConversationStore, open_session?: AgentPort['open_session'], models = [{ id: 'Modelo', efforts: [], default_effort: null }] as ModelInfo[]) {
   let listener: (event: AgentEvent) => void
   let task = 6
-  const permissions = { edit: false, execute: false, trusted_project: false }
+  const access = 'ask' as const
   const port: AgentPort = {
     subscribe(callback) { listener = callback; return () => {} },
-    open_session: vi.fn(open_session ?? (async ({ root = null }) => ({ root, session_id: 'nova', permissions }))),
-    attach_root: vi.fn(async ({ session_id, root }) => ({ session_id, root, permissions })),
+    open_session: vi.fn(open_session ?? (async ({ root = null }) => ({ root, session_id: 'nova', access }))),
+    attach_root: vi.fn(async ({ session_id, root }) => ({ session_id, root, access })),
     start_task: vi.fn(async ({ prompt, session_id }) => {
       const identity = { session_id, task_id: String(++task) }
       const seq = (task - 6) * 10
@@ -43,7 +43,7 @@ function open(store: ConversationStore, open_session?: AgentPort['open_session']
       listener({ ...identity, seq: seq + 2, type: 'task_finished', status: 'completed', message: 'fim' })
       return { task_id: identity.task_id }
     }),
-    set_permissions: vi.fn(), resolve_approval: vi.fn(), cancel_task: vi.fn(), revert_change: vi.fn(), close_session: vi.fn(),
+    set_access: vi.fn(), resolve_approval: vi.fn(), cancel_task: vi.fn(), revert_change: vi.fn(), close_session: vi.fn(),
   }
   const selectRoot = vi.fn(async () => 'C:/loja')
   render(<AgentWorkspace port={port} store={store} models={models} selectRoot={selectRoot} />)
@@ -111,7 +111,7 @@ it('preserva o rascunho da sessão selecionada enquanto outra fecha', async () =
   const close = deferred<void>()
   let opened = 0
   const { port } = open(fakeStore(), async ({ root = null }) => ({
-    session_id: String(++opened), root, permissions: { edit: false, execute: false, trusted_project: false },
+    session_id: String(++opened), root, access: 'ask',
   }))
   vi.mocked(port.close_session).mockReturnValue(close.promise)
   await userEvent.click(screen.getByRole('button', { name: 'Escolher pasta' }))
@@ -175,7 +175,7 @@ it('abre uma conversa guardada só para leitura e continua nela depois de confir
   let picked = false
   const { port, selectRoot } = open(store, async ({ root = null }) => {
     if (!picked) { picked = true; throw new Error('fora do seletor') }
-    return { root, session_id: 'nova', permissions: { edit: false, execute: false, trusted_project: false } }
+    return { root, session_id: 'nova', access: 'ask' }
   })
   await userEvent.click(await screen.findByRole('button', { name: 'Arrume o desconto' }))
   expect(await screen.findByText('Arrumei o limite.')).toBeInTheDocument()
@@ -185,7 +185,7 @@ it('abre uma conversa guardada só para leitura e continua nela depois de confir
   await userEvent.click(screen.getByRole('button', { name: 'Continuar' }))
   await screen.findByRole('textbox', { name: 'Tarefa' })
   expect(selectRoot).toHaveBeenCalledWith('C:/loja')
-  expect(port.open_session).toHaveBeenLastCalledWith({ root: 'C:/loja',
+  expect(port.open_session).toHaveBeenLastCalledWith({ root: 'C:/loja', access: 'ask',
     history: [{ prompt: 'Arrume o desconto', reply: 'Arrumei o limite.\n(Arquivos alterados: src/a.js)' }] })
   await send('Mais uma')
   await waitFor(() => expect(store.save).toHaveBeenCalledTimes(1))
@@ -275,11 +275,11 @@ it('adiciona pasta à mesma conversa e pede outro aceite para o modelo externo',
   expect(vi.mocked(store.save).mock.calls[0][1].conteudo).toMatchObject({ raiz: '' })
 
   await user.click(screen.getByRole('button', { name: 'Sem pasta' }))
-  expect(port.attach_root).toHaveBeenCalledExactlyOnceWith({ session_id: 'nova', root: 'C:/loja' })
+  expect(port.attach_root).toHaveBeenCalledExactlyOnceWith({ session_id: 'nova', root: 'C:/loja', access: 'ask' })
   expect(port.open_session).toHaveBeenCalledTimes(1)
   expect(screen.getAllByRole('button', { name: 'Primeira pergunta' })).toHaveLength(1)
   expect(screen.getByText('Feito.')).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Permissões' })).toHaveTextContent('Só leitura')
+  expect(screen.getByRole('button', { name: 'Permissões' })).toHaveTextContent('Perguntar antes')
 
   await user.type(screen.getByRole('textbox', { name: 'Tarefa' }), 'Segunda pergunta{Enter}')
   expect(port.start_task).toHaveBeenCalledTimes(1)

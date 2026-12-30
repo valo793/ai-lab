@@ -11,8 +11,8 @@ use crate::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
-    path::Path,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, MutexGuard, OnceLock,
@@ -26,17 +26,42 @@ pub(crate) fn id() -> String {
     NEXT_ID.fetch_add(1, Ordering::Relaxed).to_string()
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize)]
-pub struct Permissions {
-    pub edit: bool,
-    pub execute: bool,
-    pub trusted_project: bool,
+/// What the agent may do in a conversation, from the most restricted to the least.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    /// Refuses every change and command without bothering the user.
+    ReadOnly,
+    /// Asks before each change and command.
+    #[default]
+    Ask,
+    /// Creates and edits files without asking. Deleting and running still ask.
+    Edit,
+}
+
+/// What an approval opens when the user allows it for the whole conversation.
+pub(crate) enum Grant {
+    Edit,
+    /// Always asked again.
+    Delete,
+    Command(CommandKey),
+}
+
+/// The exact program, arguments and folder: a different command asks again.
+pub(crate) type CommandKey = (PathBuf, Vec<String>, PathBuf);
+
+struct Approval {
+    sender: oneshot::Sender<Decision>,
+    grant: Grant,
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
     Approve,
+    ApproveSession,
     Deny,
 }
 
@@ -58,15 +83,39 @@ pub(crate) struct Active {
 
 pub(crate) struct State {
     pub(crate) closed: bool,
-    pub permissions: Permissions,
+    pub access: Access,
+    commands: HashSet<CommandKey>,
     pub active: Option<Active>,
-    pub approvals: HashMap<String, oneshot::Sender<Decision>>,
+    approvals: HashMap<String, Approval>,
     pub changes: HashMap<String, (String, Change)>,
     pub programs: Programs,
     pub history: Vec<Turn>,
 }
 
 impl State {
+    pub fn drop_approvals(&mut self) {
+        self.approvals.clear();
+    }
+
+    /// Fails when the user turned changes and commands off.
+    pub fn may_ask(&self) -> Result<()> {
+        if self.access == Access::ReadOnly {
+            return Err(Error::new(
+                "read_only",
+                "Esta conversa está em Só leitura. Explique o que faria, sem tentar de novo",
+            ));
+        }
+        Ok(())
+    }
+
+    fn granted(&self, grant: &Grant) -> bool {
+        match grant {
+            Grant::Edit => self.access == Access::Edit,
+            Grant::Delete => false,
+            Grant::Command(key) => self.commands.contains(key),
+        }
+    }
+
     pub fn changed_by(&self, task_id: &str) -> Vec<&str> {
         let mut paths: Vec<_> = self
             .changes
@@ -125,7 +174,8 @@ impl Session {
                 events: Mutex::new((0, sender)),
                 state: Mutex::new(State {
                     closed: false,
-                    permissions: Permissions::default(),
+                    access: Access::default(),
+                    commands: HashSet::new(),
                     active: None,
                     approvals: HashMap::new(),
                     changes: HashMap::new(),
@@ -155,7 +205,7 @@ impl Session {
             .ok_or_else(|| Error::new("denied", "Escolha uma pasta para usar ferramentas"))
     }
 
-    pub fn attach_root(&self, path: &Path) -> Result<Permissions> {
+    pub fn attach_root(&self, path: &Path, access: Access) -> Result<()> {
         let mut state = self.open_state()?;
         if state.active.is_some() || self.root().is_some() {
             return Err(Error::new(
@@ -171,11 +221,12 @@ impl Session {
             .set(root)
             .map_err(|_| Error::new("denied", "A sessão já tem pasta"))?;
         state.programs = programs;
-        state.permissions = Permissions::default();
-        Ok(state.permissions)
+        state.access = access;
+        state.commands.clear();
+        Ok(())
     }
-    pub fn permissions(&self) -> Result<Permissions> {
-        Ok(self.open_state()?.permissions)
+    pub fn access(&self) -> Result<Access> {
+        Ok(self.open_state()?.access)
     }
     pub(crate) fn audit(&self) -> &Audit {
         &self.0.audit
@@ -212,22 +263,17 @@ impl Session {
         });
     }
 
-    pub fn set_permissions(&self, permissions: Permissions) -> Result<()> {
+    /// Less access stops the running task. Choosing a level forgets the commands allowed so far.
+    pub fn set_access(&self, access: Access) -> Result<()> {
         let mut state = self.open_state()?;
-        if permissions.edit || permissions.execute || permissions.trusted_project {
-            self.require_root()?;
-        }
-        let old = state.permissions;
-        if (old.edit && !permissions.edit)
-            || (old.execute && !permissions.execute)
-            || (old.trusted_project && !permissions.trusted_project)
-        {
+        if access < state.access {
             if let Some(active) = &state.active {
                 active.cancel.cancel();
             }
             state.approvals.clear();
         }
-        state.permissions = permissions;
+        state.commands.clear();
+        state.access = access;
         Ok(())
     }
 
@@ -301,13 +347,24 @@ impl Session {
 
     pub fn resolve_approval(&self, approval_id: &str, decision: Decision) -> Result<()> {
         let mut state = self.open_state()?;
-        let sender = state
-            .approvals
-            .remove(approval_id)
-            .ok_or_else(|| Error::new("not_found", "Aprovação indisponível"))?;
+        let missing = || Error::new("not_found", "Aprovação indisponível");
+        let approval = state.approvals.get(approval_id).ok_or_else(missing)?;
+        let lasting = matches!(decision, Decision::ApproveSession);
+        if lasting && matches!(approval.grant, Grant::Delete) {
+            return Err(Error::new("denied", "Cada exclusão pede a sua permissão"));
+        }
+        let Approval { sender, grant } = state.approvals.remove(approval_id).ok_or_else(missing)?;
         sender
             .send(decision)
-            .map_err(|_| Error::new("not_found", "Aprovação expirada"))
+            .map_err(|_| Error::new("not_found", "Aprovação expirada"))?;
+        if lasting {
+            match grant {
+                Grant::Edit => state.access = Access::Edit,
+                Grant::Command(key) => _ = state.commands.insert(key),
+                Grant::Delete => {}
+            }
+        }
+        Ok(())
     }
 
     pub(crate) async fn approve(
@@ -316,26 +373,38 @@ impl Session {
         call: &str,
         kind: &str,
         preview: Value,
+        grant: Grant,
         cancel: &Cancellation,
-    ) -> Result<()> {
+    ) -> Result<&'static str> {
         let approval_id = id();
         let (sender, receiver) = oneshot::channel();
         {
             let mut state = self.open_state()?;
-            state.approvals.insert(approval_id.clone(), sender);
+            state.may_ask()?;
+            let granted = state.granted(&grant);
+            if !granted {
+                let approval = Approval { sender, grant };
+                state.approvals.insert(approval_id.clone(), approval);
+            }
             let mut data = json!({"approval_id": approval_id, "call_id": call, "kind": kind});
             data[if kind == "command" {
                 "command"
             } else {
                 "change"
             }] = preview;
+            if granted {
+                data["granted"] = json!(true);
+            }
             self.emit(task, "approval_requested", data);
+            if granted {
+                return Ok("granted");
+            }
         }
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(Error::new("cancelled", "Tarefa cancelada")),
             result = receiver => match result {
-                Ok(Decision::Approve) => Ok(()),
+                Ok(Decision::Approve | Decision::ApproveSession) => Ok("approved"),
                 _ => Err(Error::new("denied", "O usuário recusou. Não repita este pedido")),
             },
         };
@@ -358,9 +427,7 @@ impl Session {
     pub fn revert_change(&self, change_id: &str) -> Result<()> {
         let start = Instant::now();
         let mut state = self.open_state()?;
-        if !state.permissions.edit {
-            return Err(Error::new("denied", "Edição desabilitada"));
-        }
+        state.may_ask()?;
         let (task, change) = state
             .changes
             .get(change_id)
@@ -386,7 +453,8 @@ impl Session {
     pub fn close_session(&self) -> Result<()> {
         let mut state = self.state();
         state.closed = true;
-        state.permissions = Permissions::default();
+        state.access = Access::ReadOnly;
+        state.commands.clear();
         if let Some(active) = state.active.take() {
             active.cancel.cancel();
         }

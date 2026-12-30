@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AgentWorkspace, AppUpdate, type AppUpdater, type Dictation, type Recorder, type AgentEvent, type AgentPort, type ConversationStore, type CustomModels, type ModelInfo, type ModelProvider, type ModelSettingsPreview, type EventPayloads, type Permissions } from '@ai-lab/ui/agent'
+import { AgentWorkspace, AppUpdate, type AppUpdater, type Dictation, type Recorder, type AgentEvent, type AgentPort, type ConversationStore, type CustomModels, type ModelInfo, type ModelProvider, type ModelSettingsPreview, type EventPayloads, type Access } from '@ai-lab/ui/agent'
 
 import discountSource from '../../../fixtures/projeto-demo/src/desconto.js?raw'
 
@@ -33,7 +33,6 @@ const models = [{ id: 'Modelo de demonstração', efforts: ['none', 'low', 'medi
     notice: 'Os dados saem da sua rede. O OpenRouter recebe e repassa o pedido. A NVIDIA guarda e usa para treinar modelos. Não envie senhas, dados pessoais nem código confidencial.' } }]
 const visionModels = models.map((model, index) => index === 0 ? { ...model, images: true } : model)
 const prompt = 'Corrija o desconto no limite mínimo e rode os testes.'
-const permissions: Permissions = { edit: true, execute: true, trusted_project: true }
 
 function hasScenario(scenario: string | null) {
   return ['autorizacao', 'comando', 'final', 'erro'].includes(scenario ?? '')
@@ -41,7 +40,7 @@ function hasScenario(scenario: string | null) {
 
 function createMockPort(scenario: string | null): AgentPort {
   const listeners = new Set<(event: AgentEvent) => void>()
-  type DemoSession = { id: string; root: string | null; seq: number; task: string; permissions: Permissions; pending?: string; change?: string; timer?: ReturnType<typeof setTimeout> }
+  type DemoSession = { id: string; root: string | null; seq: number; task: string; access: Access; allowed: boolean; pending?: string; change?: string; timer?: ReturnType<typeof setTimeout> }
   const sessions = new Map<string, DemoSession>()
   const showDelivery = scenario !== null && Object.hasOwn(deliveryScenarios, scenario)
   let seed = hasScenario(scenario) || showDelivery
@@ -63,13 +62,15 @@ function createMockPort(scenario: string | null): AgentPort {
   }
 
   function requestCommand(session: DemoSession, call_id: string) {
-    if (!session.permissions.execute || !session.permissions.trusted_project) return false
+    if (session.access === 'read_only') return false
     session.pending = call_id
     emit(session, 'tool_requested', { call_id, tool: 'run_command', summary: 'Rodar os testes' })
     emit(session, 'approval_requested', {
       approval_id: session.task + ':' + call_id, call_id, kind: 'command',
       command: { program: 'node', args: ['--test'], cwd: demoRoot, timeout_s: 60, isolated: false },
+      ...session.allowed && { granted: true },
     })
+    if (session.allowed) resolve(session, call_id, 'approve')
     return true
   }
 
@@ -81,7 +82,7 @@ function createMockPort(scenario: string | null): AgentPort {
       emit(session, 'tool_finished', { call_id, ok: true, duration_ms: 3 })
     }
     emit(session, 'assistant_text', { text: 'A comparação exclui o próprio limite. A mudança faz o desconto valer a partir de **R$ 100,00**.' })
-    if (!session.permissions.edit) {
+    if (session.access === 'read_only') {
       finish(session, 'completed')
       return
     }
@@ -93,7 +94,9 @@ function createMockPort(scenario: string | null): AgentPort {
         path: file, action: 'edit', added: 1, removed: 1,
         diff,
       },
+      ...session.access === 'edit' && { granted: true },
     })
+    if (session.access === 'edit') resolve(session, 'change', 'approve')
   }
 
   function resolve(session: DemoSession, call_id: string, decision: 'approve' | 'deny', instant = false) {
@@ -141,20 +144,17 @@ function createMockPort(scenario: string | null): AgentPort {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    async open_session({ root = null }) {
+    async open_session({ root = null, access = 'ask' }) {
       const id = crypto.randomUUID()
-      const readOnly = { edit: false, execute: false, trusted_project: false }
-      sessions.set(id, { id, root, seq: 0, task: '', permissions: readOnly })
-      return { session_id: id, root, permissions: readOnly }
+      sessions.set(id, { id, root, seq: 0, task: '', access, allowed: false })
+      return { session_id: id, root, access }
     },
-    async attach_root({ session_id, root }) {
-      const session = sessions.get(session_id)!
-      session.root = root
-      session.permissions = { edit: false, execute: false, trusted_project: false }
-      return { session_id, root, permissions: session.permissions }
+    async attach_root({ session_id, root, access = 'ask' }) {
+      Object.assign(sessions.get(session_id)!, { root, access, allowed: false })
+      return { session_id, root, access }
     },
-    async set_permissions({ session_id, ...next }) {
-      sessions.get(session_id)!.permissions = next
+    async set_access({ session_id, access }) {
+      Object.assign(sessions.get(session_id)!, { access, allowed: false })
     },
     async start_task({ session_id, prompt: taskPrompt, model, data_exposure_accepted, attachments }) {
       const session = sessions.get(session_id)!
@@ -188,7 +188,8 @@ function createMockPort(scenario: string | null): AgentPort {
     async resolve_approval({ approval_id, decision }) {
       const session = [...sessions.values()].find(item => approval_id === item.task + ':' + item.pending)
       if (!session?.pending) throw new Error('Pedido encerrado')
-      resolve(session, session.pending, decision)
+      if (decision === 'approve_session') Object.assign(session, session.pending === 'change' ? { access: 'edit' } : { allowed: true })
+      resolve(session, session.pending, decision === 'deny' ? 'deny' : 'approve')
     },
     async cancel_task({ task_id }) {
       const session = [...sessions.values()].find(item => item.task === task_id)
@@ -256,6 +257,7 @@ const demoCatalog = {
   discovery_token: 'demo'
 }
 const configurations: Record<string, ModelSettingsPreview | null> = {
+  'configuracoes-permissoes': null,
   configuracoes: null,
   'configuracoes-vazia': null,
   'configuracoes-adicionar': { step: 'key' },
@@ -400,9 +402,9 @@ export function AgentPreview({ scenario }: { scenario: string | null }) {
   const deepLink = hasScenario(scenario) || Boolean(delivery)
   const [catalog] = useState(() => scenario === 'anexos' ? visionModels : models)
   return <AgentWorkspace port={port} store={store} selectRoot={async () => demoRoot} simulated {...speech} models={configuration ? [...models.slice(0, 2), ...custom] : catalog}
-    customModels={configuration ? settings : undefined} settingsOpen={settingsOpen} settingsPreview={settingsPreview}
+    customModels={configuration ? settings : undefined} settingsOpen={settingsOpen} settingsPreview={settingsPreview} settingsSection={scenario === 'configuracoes-permissoes' ? 'permissoes' : 'modelos'}
     onSettingsOpenChange={open => { if (!open) setSettingsPreview(undefined); setSettingsOpen(open) }}
-    initialRoot={deepLink || stagedFiles ? demoRoot : undefined} initialPermissions={deepLink ? permissions : undefined}
+    initialRoot={deepLink || stagedFiles ? demoRoot : undefined}
     initialPrompt={deepLink ? delivery ? 'Crie uma página com o resumo do pedido.' : prompt : undefined}
     initialDelivery={delivery} initialAttachments={stagedFiles} />
 }

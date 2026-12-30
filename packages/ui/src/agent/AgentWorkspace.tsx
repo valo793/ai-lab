@@ -1,12 +1,14 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { LevelBars, LevelSlider, Notice, OptionList, Popover, Select, Sidebar, type Option } from '../controls'
+import { LevelBars, LevelSlider, Notice, OptionList, Popover, Select, Sidebar } from '../controls'
 import { Icon, narrowLayout, submitOnEnter, useConversationScroll, type IconName } from '../conversation'
 import { Markdown } from '../Markdown'
 import { LetterStar, Mark } from '../Star'
 import { commandLine, CommandBlock, Diff, Elapsed, fullCommand, toolLabel, ToolRow, type Request } from './Activity'
-import type { AgentEvent, AgentPort, Command, CustomModels, ConversationStore, Dictation, ConversationSummary, ModelInfo, Permissions, Session, TaskStatus, RestartRisk } from './contract'
-import { ModelSettings, type ModelSettingsPreview } from './ModelSettings'
+import type { AgentEvent, AgentPort, Command, CustomModels, ConversationStore, Dictation, ConversationSummary, ModelInfo, Access, Session, TaskStatus, RestartRisk } from './contract'
+import { accessLevel, accessLevels, defaultAccess } from './access'
+import type { ModelSettingsPreview } from './ModelSettings'
+import { Settings, type SettingsSection } from './Settings'
 import { modelOption } from './models'
 import { reduceAgentEvent, verifiedCommand, type AgentState } from './reducer'
 import { AttachmentList, isImage, loadAttachment, type DraftAttachment } from './Attachments'
@@ -19,13 +21,14 @@ type Update = AgentEvent | { type: 'open'; id: string; events?: AgentEvent[] }
   | { type: 'retire'; id: string; root: string | null } | { type: 'close'; id: string }
 type SessionState = AgentState & { closedRoot?: string | null }
 /** A saved conversation is read-only until resumed. */
-type Entry = Session & { saved?: boolean }
+type Entry = Session & { saved?: boolean; /** Commands that no longer ask here. */ allowed?: string[] }
 type Decision = 'approve' | 'deny'
-const permissionLevels: (Option & { short: string; icon: IconName })[] = [
-  { value: '0', short: 'Só leitura', label: 'Só leitura', hint: 'Lê e explica, sem mudar nada.', icon: 'eye' },
-  { value: '1', short: 'Pode editar', label: 'Pode editar', hint: 'Propõe mudanças e espera você permitir.', icon: 'edit' },
-  { value: '2', short: 'Editar e rodar', label: 'Pode editar e rodar comandos', hint: 'Também pede para rodar testes e comandos.', icon: 'tool' },
-]
+type Answer = Parameters<AgentPort['resolve_approval']>[0]['decision']
+const approvalText = {
+  change: { icon: 'edit', title: 'Aplicar esta mudança?', once: 'Permitir só esta', lasting: 'Permitir todas nesta conversa' },
+  delete: { icon: 'trash', title: 'Excluir este arquivo?', once: 'Permitir', lasting: '' },
+  command: { icon: 'tool', title: 'Rodar este comando no seu PC?', once: 'Permitir só agora', lasting: 'Permitir este comando nesta conversa' },
+} as const
 const statusText: Record<TaskStatus, string> = {
   completed: 'Tarefa encerrada', cancelled: 'Tarefa interrompida',
   failed: 'Tarefa com erro', limit_reached: 'Limite da tarefa atingido',
@@ -85,7 +88,7 @@ function without<T>(items: Record<string, T>, id: string) {
   return next
 }
 
-export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPermissions, initialPrompt, initialDelivery, initialAttachments, customModels, settingsOpen, onSettingsOpenChange, settingsPreview, inert, onSaveQueue, onRestartRisk, dictation: speech, recorder }: {
+export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPrompt, initialDelivery, initialAttachments, customModels, settingsOpen, onSettingsOpenChange, settingsPreview, settingsSection = 'permissoes', inert, onSaveQueue, onRestartRisk, dictation: speech, recorder }: {
   port: AgentPort
   store?: ConversationStore
   inert?: boolean
@@ -99,10 +102,10 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   settingsOpen?: boolean
   onSettingsOpenChange?: (open: boolean) => void
   settingsPreview?: ModelSettingsPreview
+  settingsSection?: SettingsSection
   selectRoot: (start?: string) => Promise<string | null>
   simulated?: boolean
   initialRoot?: string
-  initialPermissions?: Permissions
   initialPrompt?: string
   initialDelivery?: { path: string; mode: DeliveryMode; viewport?: string }
   initialAttachments?: DraftAttachment[]
@@ -132,14 +135,16 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const [smallScreen, setSmallScreen] = useState(() => window.matchMedia(narrowLayout).matches)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
-  const [menu, setMenu] = useState<'effort' | 'permissions' | 'trust' | 'changes' | null>(null)
+  const [menu, setMenu] = useState<'effort' | 'access' | 'changes' | null>(null)
   const [starts, setStarts] = useState<Record<string, number>>({})
   const composer = useRef<HTMLTextAreaElement>(null)
   const settingsOrigin = useRef<HTMLButtonElement | null>(null)
   const settingsGear = useRef<HTMLButtonElement>(null)
+  const accessPill = useRef<HTMLButtonElement>(null)
   const sidebarToggle = useRef<HTMLButtonElement>(null)
   const [addingModel, setAddingModel] = useState(false)
-  const showSettings = Boolean(customModels && settingsOpen)
+  const [section, setSection] = useState(settingsSection)
+  const showSettings = Boolean(settingsOpen)
   useLayoutEffect(() => {
     if (showSettings || !settingsOrigin.current) return
     const origin = settingsOrigin.current
@@ -148,8 +153,9 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
     if (document.activeElement !== origin) (sidebar ? settingsGear.current : sidebarToggle.current)?.focus()
   }, [showSettings, sidebar])
 
-  function openSettings(origin: HTMLButtonElement | null, adding = false) {
+  function openSettings(origin: HTMLButtonElement | null, to: SettingsSection = 'permissoes', adding = false) {
     settingsOrigin.current = origin
+    setSection(to)
     setAddingModel(adding)
     setMenu(null)
     onSettingsOpenChange?.(true)
@@ -167,7 +173,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const taskId = selected ? tasks[selected] : undefined
   const finished = events.some(event => event.type === 'task_finished' && event.task_id === taskId)
   const running = Boolean(taskId && !finished)
-  const level = session?.permissions.execute ? 2 : session?.permissions.edit ? 1 : 0
+  const level = accessLevel(session?.access ?? 'ask')
   const latestTool = events.filter(event => event.type === 'tool_requested').findLast(event => event.task_id === taskId)
   // Only the user picks a model that sends data outside: neither the default nor a replacement ever is one.
   const local = models.find(item => !item.data_policy)
@@ -196,7 +202,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const panel = canInspect && delivery?.session === selected ? delivery : undefined
   const panelPath = panel && (delivered.has(panel.path) ? panel.path : delivered.keys().next().value ?? '')
   const pending = events.filter((event): event is Request => event.type === 'approval_requested' &&
-    event.task_id === taskId && running && !decisions[event.session_id]?.[event.approval_id] && !events.some(later =>
+    event.task_id === taskId && running && !event.granted && !decisions[event.session_id]?.[event.approval_id] && !events.some(later =>
       later.type === 'tool_finished' && later.task_id === event.task_id && later.call_id === event.call_id))
   const title = (item: Session) => conversationTitle(states[item.session_id]?.events ?? emptyEvents)
   const open = useMemo(() => [...sessions, ...Object.values(states).flatMap(state =>
@@ -250,9 +256,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
         const opened = await port.open_session({ root: initialRoot })
         if (!active) return
         dispatch({ type: 'open', id: opened.session_id })
-        if (initialPermissions) await port.set_permissions({ session_id: opened.session_id, ...initialPermissions })
-        if (!active) return
-        setSessions([{ ...opened, permissions: initialPermissions ?? opened.permissions }])
+        setSessions([opened])
         setSelected(opened.session_id)
         if (initialDelivery) setDelivery({ session: opened.session_id, ...initialDelivery })
         if (initialAttachments) setDraftFiles({ [opened.session_id]: initialAttachments })
@@ -265,13 +269,13 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       }
     })()
     return () => { active = false }
-  }, [port, initialRoot, initialPermissions, initialPrompt, initialDelivery, initialAttachments, models, setSelected])
+  }, [port, initialRoot, initialPrompt, initialDelivery, initialAttachments, models, setSelected])
 
   const sessionState = (item: Session) => {
     const task = tasks[item.session_id]
     const own = states[item.session_id]?.events.filter(event => event.task_id === task) ?? []
     if (!task || own.some(event => event.type === 'task_finished')) return 'idle'
-    return own.some(event => event.type === 'approval_requested' && !decisions[event.session_id]?.[event.approval_id] && !own.some(later =>
+    return own.some(event => event.type === 'approval_requested' && !event.granted && !decisions[event.session_id]?.[event.approval_id] && !own.some(later =>
       later.type === 'tool_finished' && later.call_id === event.call_id)) ? 'waiting' : 'running'
   }
 
@@ -299,12 +303,12 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       const root = await selectRoot()
       if (!root) return
       if (session && !session.saved && !session.root) {
-        const updated = await port.attach_root({ session_id: session.session_id, root })
+        const updated = await port.attach_root({ session_id: session.session_id, root, access: defaultAccess() })
         setSessions(items => items.map(item => item.session_id === updated.session_id ? updated : item))
         composer.current?.focus()
         return
       }
-      const opened = await port.open_session({ root })
+      const opened = await port.open_session({ root, access: defaultAccess() })
       setDraft(draft, opened.session_id)
       updateFiles(() => files, opened.session_id)
       setDraft('')
@@ -335,7 +339,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       const { root, events: earlier } = unpack(found.conteudo, id)
       saved.adopt(id, item.id, found.revisao, earlier.length)
       dispatch({ type: 'open', id, events: earlier })
-      setSessions(items => [{ session_id: id, root, permissions: { edit: false, execute: false, trusted_project: false }, saved: true }, ...items])
+      setSessions(items => [{ session_id: id, root, access: 'read_only', saved: true }, ...items])
       setSelected(id)
       setMenu(null)
       scroll.jump()
@@ -347,9 +351,9 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       const history = turns(events)
       // Works right away when the folder was already picked since the app opened.
       const opened = entry.root
-        ? await port.open_session({ root: entry.root, history }).catch(async () => {
+        ? await port.open_session({ root: entry.root, history, access: defaultAccess() }).catch(async () => {
           const root = await selectRoot(entry.root ?? undefined)
-          return root ? port.open_session({ root, history }) : null
+          return root ? port.open_session({ root, history, access: defaultAccess() }) : null
         })
         : await port.open_session({ history })
       if (!opened) return
@@ -364,14 +368,27 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
     }, 'Não foi possível continuar a conversa.')
   }
 
-  function setLevel(level: number) {
+  const updateSession = (id: string, change: (item: Entry) => Partial<Entry>) =>
+    setSessions(items => items.map(item => item.session_id === id ? { ...item, ...change(item) } : item))
+
+  function setAccess(access: Access) {
     if (!session) return
-    const permissions = { edit: level > 0, execute: level === 2, trusted_project: level === 2 }
+    const { session_id } = session
     void act(async () => {
-      await port.set_permissions({ session_id: session.session_id, ...permissions })
-      setSessions(items => items.map(item => item === session ? { ...item, permissions } : item))
+      await port.set_access({ session_id, access })
+      updateSession(session_id, () => ({ access, allowed: undefined }))
       setMenu(null)
-    }, 'Não foi possível atualizar permissões.')
+    }, 'Não foi possível trocar a permissão.')
+  }
+
+  function answer(request: Request, decision: Answer) {
+    const { approval_id, session_id, command } = request
+    void act(async () => {
+      await port.resolve_approval({ approval_id, decision })
+      setDecisions(items => ({ ...items, [session_id]: { ...items[session_id], [approval_id]: decision === 'deny' ? 'deny' : 'approve' } }))
+      if (decision === 'approve_session') updateSession(session_id, item => command ?
+        { allowed: [...new Set(item.allowed).add(commandLine(command))] } : { access: 'edit' })
+    }, 'Não foi possível registrar a decisão.')
   }
 
   function inspect(path: string, mode: DeliveryMode) {
@@ -466,7 +483,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       case 'approval_requested': {
         const result = related.filter(item => item.type === 'tool_finished').findLast(item => item.call_id === event.call_id)
         const commandRan = related.some(item => (item.type === 'command_finished' || item.type === 'command_output') && item.call_id === event.call_id)
-        const decision = decisions[event.session_id]?.[event.approval_id] ?? (result?.ok || commandRan ? 'approve' : result?.error_code === 'denied' ? 'deny' : undefined)
+        const decision = decisions[event.session_id]?.[event.approval_id] ?? (event.granted || result?.ok || commandRan ? 'approve' : result?.error_code === 'denied' ? 'deny' : undefined)
         const waiting = pending.includes(event)
         if (event.command) return <CommandBlock key={event.seq} request={event as Request & { command: Command }} events={related}
           decision={decision} waiting={waiting} active={active} />
@@ -550,7 +567,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
           {saved.more && !query && <button type="button" className="button-quiet saved-more" onClick={() => void saved.showMore()}>Mostrar mais</button>}
         </>}
         footer={<><span className="dot" data-state={local ? 'ok' : 'idle'} />{local ? 'Modelo conectado' : 'Procurando o modelo…'}
-          {customModels && <button type="button" className="icon-button sidebar-settings" ref={settingsGear}
+          {onSettingsOpenChange && <button type="button" className="icon-button sidebar-settings" ref={settingsGear}
             aria-label="Configurações" title="Configurações" onClick={event => openSettings(event.currentTarget)}>
             <Icon name="settings" />
           </button>}
@@ -598,7 +615,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
             {!events.length && <div className="welcome">
               <LetterStar />
               <h2>{session ? 'Em que posso ajudar?' : 'Vamos começar?'}</h2>
-              <p>{session?.root ? <>Trabalhando em <strong>{projectName(session.root)}</strong>. Nada muda sem a sua permissão.</> : 'Converse direto com a IA ou escolha uma pasta para trabalhar nos arquivos dela.'}</p>
+              <p>{session?.root ? <>Trabalhando em <strong>{projectName(session.root)}</strong>. {{ read_only: 'Aqui o agente só lê.', ask: 'Nada muda sem a sua permissão.', edit: 'O agente edita direto, e você pode desfazer.' }[level.value]}</> : 'Converse direto com a IA ou escolha uma pasta para trabalhar nos arquivos dela.'}</p>
               <div className="suggestions">{(session?.root ? suggestions : chatSuggestions).map(item => <button type="button" key={item.title}
                 onClick={() => { setDraft(item.prompt); composer.current?.focus() }}><Icon name={item.icon} /><strong>{item.title}</strong><span>{item.prompt}</span></button>)}</div>
               {!session?.root && <button className="button-quiet" disabled={busy || readingFiles > 0} onClick={chooseFolder}><Icon name="folder" />Escolher pasta</button>}
@@ -612,21 +629,24 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
         </div>
         <div className="composer-dock">
           {scroll.away && <button className="jump-button" onClick={scroll.jump}><Icon name="arrow" /> Ir para o fim</button>}
-          {pending.length > 0 && <div className="pending-list">{pending.map(request => <section className="approval-card" key={request.seq} aria-label="Autorização pendente">
-            <span className="approval-icon"><Icon name={request.command ? 'tool' : request.kind === 'delete' ? 'trash' : 'edit'} /></span>
-            <div className="approval-body">
-              <strong>{request.command ? 'Rodar este comando no seu PC?' : request.kind === 'delete' ? 'Excluir este arquivo?' : 'Aplicar esta mudança?'}</strong>
-              {request.command ? <><code className="command-line">{commandLine(request.command)}</code>
-                {fullCommand(request.command) !== commandLine(request.command) && <details><summary>Comando completo<Icon name="chevron" /></summary>
-                  <code className="command-line">{fullCommand(request.command)}</code></details>}
-                {!request.command.isolated && <p>Roda com o alcance da sua conta, sem isolamento.</p>}</> : <p><code>{request.change?.path}</code></p>}
-            </div>
-            <div className="actions">{(['deny', 'approve'] as const).map(decision => <button key={decision} type="button" disabled={busy}
-              className={decision === 'approve' ? 'primary' : 'button-outline'} onClick={() => void act(async () => {
-                await port.resolve_approval({ approval_id: request.approval_id, decision })
-                setDecisions(items => ({ ...items, [request.session_id]: { ...items[request.session_id], [request.approval_id]: decision } }))
-              }, 'Não foi possível registrar a decisão.')}>{decision === 'approve' ? 'Permitir' : 'Recusar'}</button>)}</div>
-          </section>)}</div>}
+          {pending.length > 0 && <div className="pending-list">{pending.map(request => {
+            const text = approvalText[request.kind]
+            return <section className="approval-card approval-wide" key={request.seq} aria-label="Autorização pendente">
+              <span className="approval-icon"><Icon name={text.icon} /></span>
+              <div className="approval-body">
+                <strong>{text.title}</strong>
+                {request.command ? <><code className="command-line">{commandLine(request.command)}</code>
+                  {fullCommand(request.command) !== commandLine(request.command) && <details><summary>Comando completo<Icon name="chevron" /></summary>
+                    <code className="command-line">{fullCommand(request.command)}</code></details>}
+                  {!request.command.isolated && <p>Roda com o alcance da sua conta, sem isolamento.</p>}</> : <p><code>{request.change?.path}</code></p>}
+              </div>
+              <div className="actions">
+                <button type="button" className="button-quiet" disabled={busy} onClick={() => answer(request, 'deny')}>Recusar</button>
+                {text.lasting && <button type="button" className="button-outline" disabled={busy} onClick={() => answer(request, 'approve_session')}>{text.lasting}</button>}
+                <button type="button" className="primary" disabled={busy} onClick={() => answer(request, 'approve')}>{text.once}</button>
+              </div>
+            </section>
+          })}</div>}
           {failure && <Notice onClose={() => setFailure('')}>{failure}</Notice>}
           {awayModel && <Notice>O {modelOption(awayModel).label} não está disponível agora. Escolha outro modelo ou espere.</Notice>}
           {!session?.saved && policy && needsConsent && !running && <section className="approval-card approval-wide" aria-label="Aviso de privacidade">
@@ -671,21 +691,22 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
               <button className="icon-button attachment-picker" aria-label="Anexar arquivos" title="Anexar arquivos" type="button"
                 disabled={busy || running} onClick={() => filePicker.current?.click()}><Icon name="clip" /></button>
               {speech && <DictateButton dictation={dictation} disabled={busy || running} />}
-              {session?.root && <Popover label="Permissões" role={menu === 'trust' ? 'dialog' : 'menu'} title={`Permissões: ${permissionLevels[level].short}`} className={`pill pill-permissions ${level === 2 ? 'pill-alert' : ''}`}
-                open={menu === 'permissions' || menu === 'trust'} onOpenChange={open => setMenu(open ? 'permissions' : null)} disabled={!session || busy || running}
-                trigger={<><Icon name={permissionLevels[level].icon} /><span>{permissionLevels[level].short}</span><Icon name="chevron" /></>}>
-                {menu === 'trust' ? <div className="trust">
-                  <strong>Você confia neste projeto?</strong>
-                  <p>Comandos rodam com o alcance da sua conta, sem isolamento de arquivos ou rede. Cada mudança e cada comando ainda pede autorização.</p>
-                  <div className="actions"><button type="button" className="button-outline" onClick={() => setMenu('permissions')}>Voltar</button>
-                    <button type="button" className="primary" disabled={busy} onClick={() => setLevel(2)}>Confirmar confiança</button></div>
-                </div> : <><p className="menu-title">O que o agente pode fazer</p>
-                  <OptionList options={permissionLevels} value={String(level)} disabled={busy}
-                    onChoose={value => value === String(level) ? setMenu(null) : value === '2' ? setMenu('trust') : setLevel(Number(value))} /></>}
+              {session?.root && <Popover label="Permissões" title={`Permissões: ${level.label}`} className="pill pill-access" triggerRef={accessPill}
+                open={menu === 'access'} onOpenChange={open => setMenu(open ? 'access' : null)} disabled={busy || running}
+                trigger={<><Icon name={level.icon} /><span>{level.label}</span><Icon name="chevron" /></>}>
+                <p className="menu-title">O que o agente pode fazer nesta conversa</p>
+                <OptionList options={accessLevels} value={level.value} disabled={busy}
+                  onChoose={value => value === level.value ? setMenu(null) : setAccess(accessLevel(value as Access).value)}
+                  action={onSettingsOpenChange && { label: 'Mudar o padrão…', icon: 'settings', onClick: () => openSettings(accessPill.current) }} />
+                {session.allowed && <div className="allowed-commands">
+                  <p className="menu-title">Rodam sem perguntar nesta conversa</p>
+                  <ul>{session.allowed.map(command => <li key={command}><code title={command}>{command}</code></li>)}</ul>
+                  <button type="button" className="button-quiet" disabled={busy} onClick={() => setAccess(level.value)}>Voltar a perguntar</button>
+                </div>}
               </Popover>}
               <span className="composer-space" />
               <Select label="Modelo" icon="model" options={models.map(item => modelOption(item.id, item.data_policy, item.name))} value={currentModel} onChange={chooseModel}
-                action={customModels && { label: 'Adicionar modelo…', onClick: origin => openSettings(origin, true) }}
+                action={customModels && { label: 'Adicionar modelo…', onClick: origin => openSettings(origin, 'modelos', true) }}
                 disabled={busy || running} empty={awayModel ? modelOption(awayModel).label : models.length ? 'Escolher modelo' : 'Sem modelo'} />
               {effortLevels.length > 1 && effortAt >= 0 && <Popover label="Raciocínio" title={`Raciocínio: ${effortLevels[effortAt].label}`} align="end" className="pill pill-effort" panelClass="effort-panel" value={effort}
                 open={menu === 'effort'} onOpenChange={open => setMenu(open ? 'effort' : null)} disabled={busy || running}
@@ -703,7 +724,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       {panel && panelPath !== undefined && <Delivery key={panel.session} port={port} session={panel.session} files={[...delivered.values()]}
         path={panelPath} mode={panel.mode} viewport={panel.viewport} onSelect={inspect} onClose={() => setDelivery(undefined)} />}
     </div>
-    {customModels && showSettings && <ModelSettings settings={customModels} models={models.filter(item => item.custom || item.data_policy)}
-      onClose={() => onSettingsOpenChange?.(false)} selected={currentModel} startAdding={addingModel} preview={settingsPreview} />}
+    {showSettings && <Settings initial={section} customModels={customModels} models={models.filter(item => item.custom || item.data_policy)}
+      selected={currentModel} startAdding={addingModel} preview={settingsPreview} onClose={() => onSettingsOpenChange?.(false)} />}
   </main>
 }

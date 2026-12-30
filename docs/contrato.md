@@ -15,25 +15,25 @@ Caminhos relativos à raiz, com `/`. Argumentos desconhecidos são recusados.
 | `list_files` | `path?`, `depth?` (máx. 5) | não |
 | `search_files` | `query`, `kind`: `name` ou `content`, `path?` | não |
 | `read_file` | `path`, `start_line?`, `end_line?` (máx. 400 linhas) | não |
-| `create_file` | `path`, `content` | sim (mudança) |
-| `edit_file` | `path`, `base_sha256`, `edits: [{old_text, new_text}]` (cada `old_text` ocorre uma única vez) | sim (mudança) |
+| `create_file` | `path`, `content` | sim (mudança), salvo em `edit` |
+| `edit_file` | `path`, `base_sha256`, `edits: [{old_text, new_text}]` (cada `old_text` ocorre uma única vez) | sim (mudança), salvo em `edit` |
 | `delete_file` | `path`, `base_sha256` | sim, sempre individual |
 | `git_status` | nenhum | não |
-| `run_command` | `program`, `args[]`, `cwd?`, `timeout_s?` (padrão 60, máx. 300) | sim, por execução |
+| `run_command` | `program`, `args[]`, `cwd?`, `timeout_s?` (padrão 60, máx. 300) | sim, salvo se este comando exato já foi liberado na conversa |
 
 Resultado: `{"ok": true, ...}` ou `{"ok": false, "error": {"code", "message"}}`. `read_file` devolve `sha256` do arquivo inteiro.
-Códigos: `outside_root`, `secret_blocked`, `not_found`, `not_text`, `too_large`, `stale_file`, `no_match`, `ambiguous_match`, `denied`, `command_not_allowed`, `timeout`, `cancelled`, `invalid_arguments`, `limit_reached`, `session_closed`, `io`. `reply_cut` é interno: a resposta cortada é pedida de novo uma vez antes de falhar.
+Códigos: `outside_root`, `secret_blocked`, `not_found`, `not_text`, `too_large`, `stale_file`, `no_match`, `ambiguous_match`, `denied`, `read_only`, `command_not_allowed`, `timeout`, `cancelled`, `invalid_arguments`, `limit_reached`, `session_closed`, `io`. `reply_cut` é interno: a resposta cortada é pedida de novo uma vez antes de falhar.
 
 Duas recusas seguidas do usuário encerram a tarefa com `status: cancelled`, para o modelo não insistir.
 
 ## Regras do executor
 1. **Raiz**: caminho canônico conferido no momento da operação, inclusive o pai na criação. Recusar absoluto, `..`, UNC, `\\?\`, `\\.\`, fluxos alternativos (`:`), nomes reservados do Windows e qualquer link simbólico, junção ou reparse point que saia da raiz.
 2. **Segredos**: `.env*`, `*.pem`, `*.key`, `*.pfx`, `id_*`, `.ssh`, `.aws`, `.npmrc`, `.git/config` e similares: não listar conteúdo, não ler, não buscar, não editar. A lista mostra só que foram omitidos.
-3. **Permissões da sessão**: começa em leitura. Edição e execução são ligadas pelo usuário, separadas, e somem ao fechar.
+3. **Acesso da conversa**: `read_only` recusa mudanças e comandos sem perguntar; `ask` (padrão) pergunta por cada um; `edit` cria e edita sem perguntar. Excluir sempre pergunta. A resposta `approve_session` passa a conversa para `edit` ou libera aquele comando exato (programa, argumentos e pasta). Só o usuário muda o acesso; `set_access` esquece os comandos liberados, reduzir o acesso para a tarefa, e tudo some ao fechar. Com `edit`, um comando já liberado roda também o código que o agente acabou de mudar.
 4. **Edição**: comparar `base_sha256` antes de propor e de novo antes de gravar. Gravação atômica, preservando fim de linha e BOM. Guardar o original para reverter.
 5. **Reversão**: só o que o agente mudou, e só se o arquivo ainda estiver como o agente deixou. Senão, `stale_file`.
 6. **Processos**: sem shell; `program` resolvido para caminho absoluto fora da raiz, na lista permitida da sessão (padrão: `node`, `npm`, `cargo`, `python`, `git`). `.cmd`/`.bat` só com argumentos seguros. Recusar programa elevado. Job Object com `KILL_ON_JOB_CLOSE`, sem janela, ambiente mínimo sem segredos, saída limitada a 64 KiB por fluxo.
-7. **Alcance real**: não há isolamento de rede nem de disco nesta versão. Todo pedido de execução leva `isolated: false`, e a interface avisa que o processo tem o alcance da conta do usuário. Sem a confirmação `trusted_project` da sessão, `run_command` é recusado.
+7. **Alcance real**: não há isolamento de rede nem de disco nesta versão. Todo pedido de execução leva `isolated: false`, e a interface avisa que o processo tem o alcance da conta do usuário. O aviso aparece em cada pedido.
 8. **Limites**: 40 chamadas e 45 min por tarefa; o tempo à espera da autorização do usuário não conta e não tem limite. Cancelar encerra modelo, ferramentas e processos filhos.
 9. **Dados não confiáveis**: conteúdo de arquivo e saída de processo vão ao modelo só como mensagem `tool`. Nunca mudam permissão.
 10. **Contexto**: cada resultado vai ao modelo com até 16 mil bytes (`shortened` avisa). Acima de 48 mil bytes de conversa, os resultados mais antigos dão lugar a `omitted`; a tarefa, as mudanças e os dois últimos resultados ficam. O usuário continua vendo tudo.
@@ -48,7 +48,7 @@ Todos com `session_id`, `task_id`, `seq` crescente e `type`:
 - `assistant_text` `{text}`
 - `tool_requested` `{call_id, tool, summary}`
 - `tool_finished` `{call_id, ok, error_code?, duration_ms}`
-- `approval_requested` `{approval_id, call_id, kind: "change"|"delete"|"command", change?, command?}`
+- `approval_requested` `{approval_id, call_id, kind: "change"|"delete"|"command", change?, command?, granted?}`. `granted: true` só informa: a conversa já tinha liberado e ninguém foi consultado.
   - `change`: `{path, action: "create"|"edit"|"delete", diff, added, removed}` (`diff` unificado)
   - `command`: `{program, args, cwd, timeout_s, isolated}`
 - `command_output` `{call_id, stream: "stdout"|"stderr", chunk}`
@@ -62,8 +62,8 @@ Todos com `session_id`, `task_id`, `seq` crescente e `type`:
 
 A pasta é opcional. O primeiro envio abre a sessão se nenhuma estiver aberta. Sem pasta, o modelo recebe uma instrução de assistente geral e nenhuma ferramenta. O executor recusa chamadas inventadas antes de acessar arquivos ou executar comandos.
 
-Um caminho só pode vir do seletor. Adicionar uma pasta a uma conversa em andamento mantém o identificador e o histórico da sessão. Isso exige que a tarefa anterior tenha terminado, começa em só leitura e pede novo aceite para modelos de fora da rede.
-`open_session {root?: string | null, history?: [{prompt, reply}]}` → `{session_id, root, permissions}` · `attach_root {session_id, root}` → `{session_id, root, permissions}` · `set_permissions {session_id, edit, execute, trusted_project}` · `start_task {session_id, prompt, model, effort?, data_exposure_accepted?}` → `{task_id}` · `resolve_approval {approval_id, decision: "approve"|"deny"}` · `cancel_task {task_id}` · `revert_change {change_id}` · `close_session {session_id}`
+Um caminho só pode vir do seletor. Adicionar uma pasta a uma conversa em andamento mantém o identificador e o histórico da sessão. Isso exige que a tarefa anterior tenha terminado, usa o acesso recebido (padrão `ask`) e pede novo aceite para modelos de fora da rede.
+`open_session {root?: string | null, history?: [{prompt, reply}], access?}` → `{session_id, root, access}` · `attach_root {session_id, root, access?}` → `{session_id, root, access}` · `set_access {session_id, access: "read_only"|"ask"|"edit"}` · `start_task {session_id, prompt, model, effort?, data_exposure_accepted?}` → `{task_id}` · `resolve_approval {approval_id, decision: "approve"|"approve_session"|"deny"}` · `cancel_task {task_id}` · `revert_change {change_id}` · `close_session {session_id}`
 
 Em JSON e TypeScript, os nomes são exatamente estes, em `snake_case`.
 

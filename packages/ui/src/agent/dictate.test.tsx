@@ -15,7 +15,7 @@ function setup(over: Partial<Dictation> = {}, failure?: unknown) {
   const dictation = { status: vi.fn(async () => ({ ready: true, megabytes: 199 })), prepare: vi.fn(async () => {}), transcribe: vi.fn(async () => 'abre o arquivo'), ...over }
   const start = vi.fn(async () => ({ task_id: 't' }))
   const risk = vi.fn()
-  const port = { subscribe: () => () => {}, start_task: start, open_session: async () => ({ session_id: 's', root: null, permissions: { edit: false, execute: false, trusted_project: false } }) } as unknown as AgentPort
+  const port = { subscribe: () => () => {}, start_task: start, open_session: async () => ({ session_id: 's', root: null, access: 'ask' }) } as unknown as AgentPort
   render(<AgentWorkspace port={port} models={[{ id: 'm', efforts: [], default_effort: null }]} selectRoot={async () => null} dictation={dictation} recorder={recorder} onRestartRisk={risk} />)
   return { dictation, recorder, recording, start, risk, unplug: () => unplug(), field: screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Tarefa' }) }
 }

@@ -83,10 +83,13 @@ export function containsKey(body, key) {
   return Boolean(key) && (JSON.stringify(body) ?? '').includes(JSON.stringify(key).slice(1, -1))
 }
 
+// Nenhum provedor informa isso de forma padronizada. Os demais ficam liberados e o provedor decide.
+const TEXT_ONLY = /(^|\/)nemotron-3-ultra-/
+
 export function modelInfo(entry) {
   const { id, name, provider, policy } = entry
   return {
-    id, name, custom: true, images: true, provider, policy, object: 'model',
+    id, name, custom: true, images: !TEXT_ONLY.test(entry.model), provider, policy, object: 'model',
     reasoning: { supported_efforts: [], default_effort: null },
     data_policy: {
       leaves_network: true,

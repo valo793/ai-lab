@@ -85,6 +85,10 @@ async function readJson(chunks, limit = LIMIT) {
   return body
 }
 
+function hasImages({ messages }) {
+  return messages.some(message => Array.isArray(message?.content) && message.content.some(part => part?.type === 'image_url'))
+}
+
 function buildPayload(body, model) {
   if (body.stream === true) fail(400, 'stream_not_supported', 'O serviço não aceita respostas em fluxo.')
   if (['models', 'plugins', 'provider'].some(field => Object.hasOwn(body, field))) {
@@ -93,8 +97,7 @@ function buildPayload(body, model) {
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
     fail(400, 'invalid_messages', 'Envie ao menos uma mensagem no campo messages.')
   }
-  if (!model.images && body.messages.some(message =>
-    Array.isArray(message?.content) && message.content.some(part => part?.type === 'image_url'))) {
+  if (!model.images && hasImages(body)) {
     fail(400, 'images_not_supported', 'Este modelo não aceita imagens.')
   }
   if (Object.hasOwn(body, 'tools') &&
@@ -394,6 +397,9 @@ async function forwardCustom(res, entry, payload, timeoutMs, disconnected, reque
       reply.destroy()
       const retry = reply.headers?.['retry-after']
       if (/^[0-9]{1,6}$/.test(retry ?? '')) res.setHeader('Retry-After', retry)
+      if (reply.statusCode === 400 && hasImages(payload)) {
+        return sendError(res, 502, 'upstream_refused', 'O provedor recusou o pedido com imagem. Tire a imagem ou escolha um modelo que leia imagens.')
+      }
       return sendError(res, ...(CUSTOM_ERRORS.get(reply.statusCode) ?? [502, 'model_unavailable', 'O provedor não respondeu ao pedido.']))
     }
     const body = await readJson(reply)
@@ -487,7 +493,7 @@ export function createApp({
         if (!entry) fail(400, 'model_not_allowed', 'Escolha um modelo listado em /v1/models.')
         modelId = entry.id
         setDataPolicyHeader(res, entry.policy)
-        const payload = buildPayload(body, { custom: true, images: true, efforts: [], defaultEffort: null })
+        const payload = buildPayload(body, { custom: true, images: modelInfo(entry).images, efforts: [], defaultEffort: null })
         payload.model = entry.model
         if (entry.policy === 'no_retention' && new URL(entry.url).hostname === 'openrouter.ai') {
           payload.provider = { data_collection: 'deny' }

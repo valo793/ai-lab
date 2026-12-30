@@ -206,6 +206,15 @@ test('explica a recusa do provedor e adapta o limite de resposta da OpenAI', asy
   await post('chat/completions', chat)
   assert.equal(sent.stream, false)
   assert.equal(sent.max_tokens, 16)
+  statusCode = 400
+  const picture = { model: entry.id, messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }] }] }
+  const refusal = async body => (await (await post('chat/completions', body)).json()).error
+  assert.match((await refusal(picture)).message, /com imagem/)
+  assert.doesNotMatch((await refusal(chat)).message, /com imagem/)
+  entry.model = 'nvidia/nemotron-3-ultra-550b-a55b'
+  assert.equal((await refusal(picture)).code, 'images_not_supported')
+  const listed = (await (await fetch(root + '/v1/models')).json()).data.find(item => item.id === entry.id)
+  assert.equal(listed.images, false)
 })
 
 test('chaves guardadas respeitam o padrão, o endereço e a exclusão', async t => {

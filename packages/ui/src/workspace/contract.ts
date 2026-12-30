@@ -1,0 +1,39 @@
+import type { DataField, DataValue } from '../data/contract'
+
+export interface Folder { id: string; nome: string; descricao: string; pai: string | null }
+export interface UsedData {
+  id: string; nome: string; tipo: 'conceito' | 'tabela'
+  fontes: { nome: string; camada: string; tabelas: number }[]
+  /** The person's choice that shapes this concept. */
+  regra?: { pergunta: string; resposta: string; pendente: boolean }
+}
+export interface NotebookSummary {
+  id: string; pasta: string | null; titulo: string; descricao: string; alterado_em: string
+  usa: UsedData[]; perguntas: string[]
+}
+export interface TextCell { id: string; tipo: 'texto'; texto: string }
+export interface SqlCell {
+  id: string; tipo: 'sql'; titulo: string; sql: string; vista: 'tabela' | 'grafico'
+  /** Hides the SQL and leaves only the question and the answer. */
+  recolhido: boolean
+  grafico?: { x: string; y: string }
+}
+export type Cell = TextCell | SqlCell
+export interface NotebookDraft { titulo: string; descricao: string; pasta: string | null; celulas: Cell[] }
+export interface Notebook extends NotebookDraft { id: string; revisao: number; alterado_em: string }
+export type ResultColumn = Pick<DataField, 'nome' | 'tipo' | 'formato'>
+export interface QueryResult { colunas: ResultColumn[]; linhas: DataValue[][]; /** There were more rows than these. */ cortado: boolean; usa: UsedData[] }
+
+export interface WorkspacePort {
+  list(): Promise<{ pastas: Folder[]; notebooks: NotebookSummary[] }>
+  createFolder(input: { nome: string; pai: string | null }): Promise<{ id: string }>
+  updateFolder(id: string, input: { nome: string; descricao: string }): Promise<unknown>
+  deleteFolder(id: string): Promise<unknown>
+  createNotebook(input: Partial<NotebookDraft> & { titulo: string }): Promise<Notebook>
+  openNotebook(id: string): Promise<Notebook>
+  /** Fails with the code `conflict` when another window saved first. */
+  saveNotebook(id: string, input: NotebookDraft & { revisao: number }): Promise<{ revisao: number; alterado_em: string }>
+  deleteNotebook(id: string): Promise<unknown>
+  /** Only reads; one query at a time. */
+  query(sql: string): Promise<QueryResult>
+}

@@ -1,0 +1,12 @@
+{
+  "name": "@ai-lab/dados",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "exemplo": "node exemplo/gerar.mjs",
+    "start": "node server.mjs",
+    "test": "node --test --test-isolation=none"
+  },
+  "dependencies": { "@duckdb/node-api": "2.0.1-r.2" }
+}

@@ -7,6 +7,7 @@ mod update;
 
 use local_agent::{
     conversations::{Conversations, Draft, Page, Saved},
+    data::{Data, Workspace},
     model::{CustomModels, DataPolicy, HttpClient, ModelClient, ModelInfo},
     session::{Access, Decision, Session},
     Error, Turn,
@@ -445,6 +446,38 @@ async fn delete_conversation(id: String) -> Reply<()> {
     Ok(conversations()?.delete(&id).await?)
 }
 
+/// Without the address the app does not show the data area.
+fn data() -> Reply<Data> {
+    let address = std::env::var("AI_LAB_DADOS_URL")
+        .map_err(|_| Error::new("unavailable", "Serviço de dados não configurado"))?;
+    Ok(Data::new(&address)?)
+}
+
+#[tauri::command]
+fn data_enabled() -> bool {
+    std::env::var_os("AI_LAB_DADOS_URL").is_some()
+}
+
+#[tauri::command]
+async fn data_catalog() -> Reply<serde_json::Value> {
+    Ok(data()?.catalog().await?)
+}
+
+#[tauri::command]
+async fn data_item(id: String) -> Reply<serde_json::Value> {
+    Ok(data()?.item(&id).await?)
+}
+
+#[tauri::command]
+async fn decide_concept(id: String, option: String) -> Reply<serde_json::Value> {
+    Ok(data()?.decide(&id, &option).await?)
+}
+
+#[tauri::command]
+async fn workspace(request: Workspace) -> Reply<serde_json::Value> {
+    Ok(data()?.workspace(request).await?)
+}
+
 #[cfg(windows)]
 fn style_title_bar(window: &tauri::WebviewWindow) {
     use std::ffi::c_void;
@@ -528,6 +561,11 @@ fn main() {
             load_conversation,
             save_conversation,
             delete_conversation,
+            data_enabled,
+            data_catalog,
+            data_item,
+            decide_concept,
+            workspace,
             dictation::dictation_status,
             dictation::prepare_dictation,
             dictation::transcribe,

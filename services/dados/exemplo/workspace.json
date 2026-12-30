@@ -1,0 +1,97 @@
+[
+  {
+    "nome": "Finanças",
+    "descricao": "Para onde vai o dinheiro, quanto sobra e como estão os investimentos.",
+    "pastas": [
+      {
+        "nome": "Investimentos",
+        "descricao": "O que você tem hoje e como os preços andaram.",
+        "notebooks": [
+          {
+            "titulo": "Carteira hoje",
+            "descricao": "Quanto cada ativo vale e se deu lucro.",
+            "celulas": [
+              {
+                "tipo": "sql",
+                "titulo": "Quanto vale cada ativo?",
+                "sql": "SELECT ativo, tipo, investido_reais, valor_reais, resultado_reais\nFROM meu.carteira\nORDER BY valor_reais DESC",
+                "vista": "tabela"
+              },
+              {
+                "tipo": "sql",
+                "titulo": "Como andou o preço da AAAA3?",
+                "sql": "SELECT date AS dia, close AS preco_reais\nFROM banco.prices\nWHERE ticker = 'AAAA3'\nORDER BY dia",
+                "vista": "grafico"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "notebooks": [
+      {
+        "titulo": "Para onde foi o dinheiro",
+        "descricao": "Mostra os meses mais caros de 2026 e o que pesou em cada um.",
+        "celulas": [
+          {
+            "tipo": "sql",
+            "titulo": "Quanto gastei por mês em 2026?",
+            "sql": "SELECT mes, sum(valor_reais) AS total_reais\nFROM meu.gastos\nWHERE ano = 2026\nGROUP BY mes\nORDER BY mes",
+            "vista": "grafico"
+          },
+          {
+            "tipo": "texto",
+            "texto": "O aluguel é igual todo mês. A diferença vem do **mercado** e das compras no cartão."
+          },
+          {
+            "tipo": "sql",
+            "titulo": "O que mais pesou no ano?",
+            "sql": "SELECT coalesce(categoria_principal, 'Sem categoria') AS categoria,\n  sum(valor_reais) AS total_reais,\n  count(*) AS gastos\nFROM meu.gastos\nWHERE ano = 2026\nGROUP BY ALL\nORDER BY total_reais DESC",
+            "vista": "grafico",
+            "recolhido": true
+          }
+        ]
+      },
+      {
+        "titulo": "Fechamento do mês",
+        "descricao": "Compara o que entrou com o que saiu.",
+        "celulas": [
+          {
+            "tipo": "sql",
+            "titulo": "Quanto sobrou em cada mês?",
+            "sql": "WITH entrou AS (\n  SELECT mes, sum(valor_reais) AS total\n  FROM meu.receitas WHERE ano = 2026 GROUP BY mes\n), saiu AS (\n  SELECT mes, sum(valor_reais) AS total\n  FROM meu.gastos WHERE ano = 2026 GROUP BY mes\n)\nSELECT mes, entrou.total AS entrou_reais, saiu.total AS saiu_reais,\n  entrou.total - saiu.total AS sobrou_reais\nFROM entrou JOIN saiu USING (mes)\nORDER BY mes",
+            "vista": "tabela",
+            "grafico": {
+              "x": "mes",
+              "y": "sobrou_reais"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "nome": "Importação",
+    "descricao": "Se os extratos e faturas estão chegando direito.",
+    "notebooks": [
+      {
+        "titulo": "Saúde das cargas",
+        "descricao": "Mostra o que parou e com que frequência a importação falha.",
+        "celulas": [
+          {
+            "tipo": "sql",
+            "titulo": "Quais arquivos precisam de atenção?",
+            "sql": "SELECT arquivo, recebido_em, situacao, motivo\nFROM meu.arquivos\nWHERE situacao <> 'No banco'\nORDER BY recebido_em DESC",
+            "vista": "tabela"
+          },
+          {
+            "tipo": "sql",
+            "titulo": "Quantas vezes falhou por dia?",
+            "sql": "SELECT inicio::DATE AS dia, count(*) FILTER (NOT deu_certo) AS falhas\nFROM meu.execucoes\nGROUP BY dia\nORDER BY dia",
+            "vista": "grafico"
+          }
+        ]
+      }
+    ]
+  }
+]

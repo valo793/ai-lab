@@ -22,8 +22,8 @@ vi.mock('react-dom/client', async importOriginal => {
   }) }
 })
 vi.mock('../src/port', () => ({
-  conversationsEnabled: async () => true, customModelsEnabled: async () => false, dictation: {},
-  listModels: vi.fn(), modelSettings: {}, port: {}, prepareModel: vi.fn(), selectRoot: vi.fn(), store: {}, updater: {},
+  conversationsEnabled: async () => true, customModelsEnabled: async () => false, data: {}, dataEnabled: async () => false, dictation: {},
+  listModels: vi.fn(), modelSettings: {}, port: {}, prepareModel: vi.fn(), selectRoot: vi.fn(), store: {}, updater: {}, workspace: {},
 }))
 vi.mock('@ai-lab/ui/agent', async () => {
   const { useLayoutEffect } = await import('react')

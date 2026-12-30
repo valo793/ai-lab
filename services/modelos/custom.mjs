@@ -9,6 +9,7 @@ const PROVIDERS = new Map([
   ['gemini', ['Google Gemini', 'https://generativelanguage.googleapis.com/v1beta/openai']],
   ['groq', ['Groq', 'https://api.groq.com/openai/v1']],
   ['mistral', ['Mistral', 'https://api.mistral.ai/v1']],
+  ['nvidia', ['NVIDIA', 'https://integrate.api.nvidia.com/v1']],
   ['other', ['Outro']]
 ])
 

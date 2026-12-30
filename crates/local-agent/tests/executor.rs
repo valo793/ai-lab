@@ -1,6 +1,6 @@
 use local_agent::{
     changes::{read_bytes, sha256, Action, Change, Edit},
-    model::{Call, HttpClient, ModelClient, Reply},
+    model::{Call, CustomModels, HttpClient, ModelClient, Reply},
     paths::Root,
     session::{Decision, Event, Permissions, Session},
     Error, Result, Turn,
@@ -1284,4 +1284,36 @@ async fn invented_tool_in_folderless_chat_is_denied_before_execution() {
         assert_eq!(event.kind, "task_started");
     }
     assert!(fs::read(audit_file).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn outside_model_actions_reach_their_routes() {
+    let own = "custom/00000000-0000-4000-8000-000000000001";
+    for (action, line) in [
+        (CustomModels::Keys, "GET /v1/custom-models/keys"),
+        (CustomModels::Add(json!({})), "POST /v1/custom-models"),
+        (
+            CustomModels::Edit(own, json!({"name": "Novo"})),
+            "PATCH /v1/custom-models/custom%2F00000000-0000-4000-8000-000000000001",
+        ),
+        (
+            CustomModels::Remove("z-ai/glm-5.3:free"),
+            "DELETE /v1/custom-models/z-ai%2Fglm-5.3:free",
+        ),
+        (CustomModels::Restore, "POST /v1/custom-models/restore"),
+    ] {
+        let (url, worker) = model_server("200 OK", "{}");
+        let client = HttpClient::local_external(&url).unwrap();
+        client.custom_models(action).await.unwrap();
+        let request = String::from_utf8(worker.join().unwrap()).unwrap();
+        assert_eq!(request.lines().next(), Some(&*format!("{line} HTTP/1.1")));
+    }
+    let client = HttpClient::local_external("http://127.0.0.1:9/v1").unwrap();
+    for id in ["", ".", ".."] {
+        let error = client
+            .custom_models(CustomModels::Remove(id))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_arguments");
+    }
 }

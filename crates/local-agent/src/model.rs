@@ -109,6 +109,16 @@ pub struct HttpClient {
     exposure_accepted: bool,
 }
 
+/// What to do in the list of outside models.
+pub enum CustomModels<'a> {
+    Keys,
+    Discover(Value),
+    Add(Value),
+    Edit(&'a str, Value),
+    Remove(&'a str),
+    Restore,
+}
+
 impl HttpClient {
     /// Tells the server that the person accepted that the data leaves the network. Servers of such models refuse without it.
     pub fn with_exposure_accepted(mut self, accepted: bool) -> Self {
@@ -260,56 +270,39 @@ impl HttpClient {
         Ok(client)
     }
 
-    pub async fn custom_models(
-        &self,
-        discovery: bool,
-        body: Option<Value>,
-        id: Option<&str>,
-    ) -> Result<Value> {
-        self.custom_models_request(discovery, body, id, false).await
-    }
-
-    pub async fn custom_model_keys(&self) -> Result<Value> {
-        self.custom_models_request(false, None, None, true).await
-    }
-
-    async fn custom_models_request(
-        &self,
-        discovery: bool,
-        body: Option<Value>,
-        id: Option<&str>,
-        keys: bool,
-    ) -> Result<Value> {
+    pub async fn custom_models(&self, action: CustomModels<'_>) -> Result<Value> {
         let transport = || Error::new("io", "Serviço de modelos externos indisponível");
         if self.endpoint.host_str() != Some("127.0.0.1") {
             return Err(transport());
         }
         let mut url = self.endpoint.clone();
-        let mut path = url.path().trim_end_matches("chat/completions").to_owned();
-        path.push_str("custom-models");
-        if keys {
-            path.push_str("/keys");
-        } else if discovery {
-            path.push_str("/discover");
+        let path = url.path().trim_end_matches("chat/completions").to_owned();
+        url.set_path(&(path + "custom-models"));
+        let segment = match &action {
+            CustomModels::Keys => Some("keys"),
+            CustomModels::Discover(_) => Some("discover"),
+            CustomModels::Restore => Some("restore"),
+            CustomModels::Add(_) => None,
+            CustomModels::Edit(id, _) | CustomModels::Remove(id) => Some(*id),
+        };
+        if let Some(segment) = segment {
+            // `push` escapes the slashes in a model id, but skips empty and dot segments.
+            if matches!(segment, "" | "." | "..") {
+                return Err(Error::new("invalid_arguments", "Modelo inválido"));
+            }
+            url.path_segments_mut()
+                .map_err(|()| transport())?
+                .push(segment);
         }
-        if let Some(id) = id {
-            let id = id
-                .strip_prefix("custom/")
-                .filter(|value| {
-                    value.len() == 36
-                        && value
-                            .bytes()
-                            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-                })
-                .ok_or_else(|| Error::new("invalid_arguments", "Modelo inválido"))?;
-            path.push_str("/custom/");
-            path.push_str(id);
-        }
-        url.set_path(&path);
-        let request = match body {
-            Some(body) => self.client.post(url).json(&body),
-            None if keys => self.client.get(url),
-            None => self.client.delete(url),
+        let keys = matches!(action, CustomModels::Keys);
+        let request = match action {
+            CustomModels::Keys => self.client.get(url),
+            CustomModels::Discover(body) | CustomModels::Add(body) => {
+                self.client.post(url).json(&body)
+            }
+            CustomModels::Restore => self.client.post(url),
+            CustomModels::Edit(_, body) => self.client.patch(url).json(&body),
+            CustomModels::Remove(_) => self.client.delete(url),
         };
         let response = request
             .timeout(std::time::Duration::from_secs(30))

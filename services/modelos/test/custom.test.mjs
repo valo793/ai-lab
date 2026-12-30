@@ -83,6 +83,10 @@ test('cifra com nonce novo, detecta adulteração e preserva a versão concorren
   changed[12] ^= 1
   state.block = changed.toString('base64')
   await assert.rejects(vault.load())
+  state = { version: 0, block: '' }
+  assert.equal(await vault.save({ ...await vault.load(), entries: [{ key }], hidden: ['a'] }), 'saved')
+  const { entries, hidden } = await vault.load()
+  assert.deepEqual({ entries, hidden }, { entries: [{ key }], hidden: ['a'] })
 })
 
 test('cadastra e remove modelos, vincula a chave ao destino e exige aceite sem trava de preço', async t => {
@@ -196,6 +200,12 @@ test('explica a recusa do provedor e adapta o limite de resposta da OpenAI', asy
   }
   assert.equal(sent.max_completion_tokens, 16)
   assert.equal(Object.hasOwn(sent, 'max_tokens'), false)
+  assert.equal(Object.hasOwn(sent, 'stream'), false)
+
+  Object.assign(entry, { provider: 'nvidia', url: 'https://integrate.api.nvidia.com/v1' })
+  await post('chat/completions', chat)
+  assert.equal(sent.stream, false)
+  assert.equal(sent.max_tokens, 16)
 })
 
 test('chaves guardadas respeitam o padrão, o endereço e a exclusão', async t => {
@@ -290,4 +300,44 @@ test('chaves guardadas respeitam o padrão, o endereço e a exclusão', async t 
   assert.equal((await discover('other', { base_url: 'https://example.com/c' })).status, 400)
   assert.ok(!JSON.stringify(logs).includes(serverKey))
   assert.ok(!JSON.stringify(logs).includes(legacyKey))
+})
+
+test('edita modelos, troca a chave de quem a usa e esconde os incluídos', async t => {
+  let saved = { entries: ['1', '2', '3'].map(n => ({ id: `custom/00000000-0000-4000-8000-00000000000${n}`,
+    provider: n === '3' ? 'groq' : 'openai', url: n === '3' ? 'https://api.groq.com/openai/v1' : 'https://api.openai.com/v1',
+    key: n === '3' ? 'chave-groq' : key, model: 'demo', name: 'Demo ' + n, policy: 'unknown' })) }
+  const root = await listen(t, createApp({ log() {}, vault: {
+    load: async () => structuredClone(saved),
+    save: async ({ entries, hidden }) => { saved = { entries, hidden }; return 'saved' }
+  } }))
+  const call = async (method, path, body) => {
+    const reply = await fetch(root + '/v1/' + path, { method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })
+    const raw = await reply.text()
+    assert.ok(!raw.includes(key) && !raw.includes('chave-nova'))
+    return { status: reply.status, data: raw && JSON.parse(raw) }
+  }
+  const [first, second, groq] = saved.entries.map(entry => 'custom-models/' + encodeURIComponent(entry.id))
+  assert.equal((await call('PATCH', first, { name: ' Novo ', policy: 'retains', key: 'chave-nova' })).status, 204)
+  assert.deepEqual(saved.entries.map(entry => [entry.name, entry.policy, entry.key]),
+    [['Novo', 'retains', 'chave-nova'], ['Demo 2', 'unknown', 'chave-nova'], ['Demo 3', 'unknown', 'chave-groq']])
+  assert.equal((await call('PATCH', second, { name: 'Outro' })).status, 204)
+  assert.equal(saved.entries[1].key, 'chave-nova')
+  const before = structuredClone(saved)
+  for (const body of [{ name: ' ' }, { policy: 'x' }, { key: '' }, { key: 5 }, { key: 'com espaço' }, { key: 'chave-groq' },
+    { name: 'chave-nova' }, { name: 'segredo-x', key: 'segredo-x' }]) {
+    assert.equal((await call('PATCH', first, body)).status, 400, JSON.stringify(body))
+  }
+  assert.equal((await call('PATCH', groq.slice(0, -1) + '9', { name: 'x' })).status, 404)
+  assert.deepEqual(saved, before)
+
+  const glm = 'custom-models/' + encodeURIComponent('z-ai/glm-5.3:free')
+  const list = async () => (await call('GET', 'models')).data.data.map(item => item.name)
+  assert.ok((await list()).includes('GLM 5.3'))
+  assert.equal((await call('PATCH', glm, { name: 'x' })).status, 405)
+  for (let turn = 0; turn < 2; turn++) assert.equal((await call('DELETE', glm)).status, 204)
+  assert.ok(!(await list()).includes('GLM 5.3'))
+  assert.equal((await call('GET', 'custom-models/keys')).data.removed, 1)
+  assert.equal((await call('POST', 'custom-models/restore')).status, 204)
+  assert.ok((await list()).includes('GLM 5.3'))
+  assert.equal(saved.entries.length, 3)
 })

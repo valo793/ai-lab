@@ -39,19 +39,20 @@ export function createVault(keyFile, url) {
       const snapshot = await exchange('GET')
       const { version, block } = snapshot
       if (!Number.isSafeInteger(version) || version < 0) throw new Error()
-      if (version === 0 && block === '') return { version, key, entries: [] }
+      if (version === 0 && block === '') return { version, key, entries: [], hidden: [] }
       if (version === 0 || typeof block !== 'string') throw new Error()
       const packed = Buffer.from(block, 'base64')
       const cipher = createDecipheriv('aes-256-gcm', key, packed.subarray(0, 12))
       cipher.setAuthTag(packed.subarray(12, 28))
-      const entries = JSON.parse(Buffer.concat([cipher.update(packed.subarray(28)), cipher.final()]))
-      if (!Array.isArray(entries)) throw new Error()
-      return { version, key, entries }
+      const saved = JSON.parse(Buffer.concat([cipher.update(packed.subarray(28)), cipher.final()]))
+      const { entries, hidden } = Array.isArray(saved) ? { entries: saved, hidden: [] } : saved
+      if (!Array.isArray(entries) || !Array.isArray(hidden)) throw new Error()
+      return { version, key, entries, hidden }
     },
-    async save({ version, key, entries }) {
+    async save({ version, key, entries, hidden }) {
       const nonce = randomBytes(12)
       const cipher = createCipheriv('aes-256-gcm', key, nonce)
-      const ciphertext = Buffer.concat([cipher.update(JSON.stringify(entries)), cipher.final()])
+      const ciphertext = Buffer.concat([cipher.update(JSON.stringify(hidden.length ? { entries, hidden } : entries)), cipher.final()])
       const block = Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]).toString('base64')
       if (block.length > 256 * 1024) return 'full'
       return await exchange('PUT', JSON.stringify({ version, block })) ? 'saved' : 'conflict'

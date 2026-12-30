@@ -40,7 +40,9 @@ export const modelSettings: Omit<CustomModels, 'enabled'> = {
   add: ({ key_from, ...input }) => invoke('add_custom_model', {
     input: key_from ? { ...input, key_from: key_from.replace(/^externo:/, '') } : input
   }),
-  remove: id => invoke('remove_custom_model', { id: id.replace(/^externo:/, '') })
+  edit: (id, input) => invoke('edit_custom_model', { id: id.replace(/^externo:/, ''), input }),
+  remove: id => invoke('remove_custom_model', { id: id.replace(/^externo:/, '') }),
+  restore: () => invoke('restore_models')
 }
 
 export const dictation: Dictation = {

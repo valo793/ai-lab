@@ -69,7 +69,7 @@ export interface DataPolicy {
 
 /** A model and the reasoning levels it accepts, if any. */
 
-export type ModelProvider = 'openrouter' | 'openai' | 'anthropic' | 'gemini' | 'groq' | 'mistral' | 'other'
+export type ModelProvider = 'openrouter' | 'openai' | 'anthropic' | 'gemini' | 'groq' | 'mistral' | 'nvidia' | 'other'
 export type ModelPolicy = 'trains' | 'retains' | 'no_retention' | 'unknown'
 type ModelDestination = { provider: ModelProvider; base_url?: string }
 
@@ -77,7 +77,8 @@ export type SavedModelKey = ModelDestination & { ending: string | null }
 
 export interface CustomModels {
   enabled: boolean
-  keys(): Promise<{ keys: SavedModelKey[] }>
+  /** `removed` counts the included models the person deleted. */
+  keys(): Promise<{ keys: SavedModelKey[]; removed?: number }>
   discover(input: ModelDestination & ({ key: string; key_from?: never } | { key_from: 'saved'; key?: never })): Promise<{
     models: { id: string; name: string; policy?: ModelPolicy }[]
     manual?: boolean
@@ -92,7 +93,11 @@ export interface CustomModels {
     name?: string
     policy: ModelPolicy
   }): Promise<void>
+  /** A new key replaces the old one in every model that uses it. */
+  edit(id: string, input: { name: string; policy: ModelPolicy; key?: string }): Promise<void>
+  /** An included model only leaves the list. `restore` brings all of them back. */
   remove(id: string): Promise<void>
+  restore(): Promise<void>
 }
 
 export interface AttachmentMetadata {

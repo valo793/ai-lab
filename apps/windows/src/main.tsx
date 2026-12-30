@@ -68,7 +68,9 @@ function App() {
       settingsOpen={settingsOpen} onSettingsOpenChange={setSettingsOpen}
       customModels={{ ...modelSettings, enabled: customEnabled,
         async add(input) { await modelSettings.add(input); await refreshModels() },
-        async remove(id) { await modelSettings.remove(id); await refreshModels() }
+        async edit(id, input) { await modelSettings.edit(id, input); await refreshModels() },
+        async remove(id) { await modelSettings.remove(id); await refreshModels() },
+        async restore() { await modelSettings.restore(); await refreshModels() }
       }} />
     {!entered && <Startup {...startup} />}
     <AppUpdate updater={appUpdater} risk={risk} />

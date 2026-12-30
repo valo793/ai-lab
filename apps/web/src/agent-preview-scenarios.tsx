@@ -246,7 +246,7 @@ const demoPolicy = {
 
 const demoProviders: Record<ModelProvider, string> = {
   openai: 'OpenAI', openrouter: 'OpenRouter', anthropic: 'Anthropic', gemini: 'Google Gemini',
-  groq: 'Groq', mistral: 'Mistral', other: 'Outro'
+  groq: 'Groq', mistral: 'Mistral', nvidia: 'NVIDIA', other: 'Outro'
 }
 const demoCatalog = {
   models: [
@@ -281,9 +281,10 @@ function useDemoModels(scenario: string | null) {
     ['configuracoes-chave-guardada', 'configuracoes-outra-chave', 'configuracoes-chave-recusada'].includes(scenario ?? '')
       ? [{ provider: 'openai', ending: 'a1b2' }] : []
   )
+  const [removed, setRemoved] = useState<ModelInfo[]>([])
   const settings: CustomModels = {
     enabled: scenario !== 'configuracoes-semservico',
-    async keys() { return { keys: saved } },
+    async keys() { return { keys: saved, removed: removed.length } },
     async discover({ provider, key, key_from }) {
       if (key === 'sk-recusada' || (key_from === 'saved' && scenario === 'configuracoes-chave-recusada')) {
         throw { code: 'invalid_key', message: 'O provedor recusou a chave.' }
@@ -294,6 +295,12 @@ function useDemoModels(scenario: string | null) {
         models: [
           { id: 'z-ai/glm-5.3:free', name: 'GLM 5.3', policy: 'no_retention' },
           { id: 'demo/modelo:free', name: 'Modelo grátis' }
+        ], discovery_token: 'demo'
+      }
+      if (provider === 'nvidia') return {
+        models: [
+          { id: 'nvidia/nemotron-3-ultra-550b-a55b', name: 'nvidia/nemotron-3-ultra-550b-a55b' },
+          { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', name: 'nvidia/nemotron-3.5-super-vl-120b-a12b' }
         ], discovery_token: 'demo'
       }
       return demoCatalog
@@ -315,7 +322,17 @@ function useDemoModels(scenario: string | null) {
         }
       }])
     },
+    async edit(id, { name, policy, key }) {
+      if (key === 'sk-recusada') throw { code: 'invalid_arguments', message: 'Confira a chave.' }
+      setCustom(items => items.map(item => item.id !== id ? item : { ...item, name, policy,
+        data_policy: { ...demoPolicy, ...item.data_policy, trains_on_data: policy === 'unknown' || policy === 'trains' } }))
+    },
+    async restore() {
+      setCustom(items => [...removed, ...items])
+      setRemoved([])
+    },
     async remove(id) {
+      setRemoved(items => [...items, ...custom.filter(item => item.id === id && !item.custom)])
       setCustom(items => items.filter(item => item.id !== id))
     }
   }

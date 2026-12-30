@@ -211,6 +211,57 @@ async fn refusal(mut response: reqwest::Response) -> Error {
     }
 }
 
+/// Reads the first choice of a completion, refusing cut and empty answers.
+async fn reply(mut response: reqwest::Response) -> Result<Reply> {
+    #[derive(Deserialize)]
+    struct Choice {
+        message: Reply,
+        finish_reason: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Completion {
+        choices: Vec<Choice>,
+    }
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| completion_transport_error())?
+    {
+        if body.len() + chunk.len() > 4 * 1024 * 1024 {
+            return Err(Error::new("too_large", "Resposta do modelo acima de 4 MiB"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let completion: Completion = serde_json::from_slice(&body)
+        .map_err(|_| Error::new("io", "Resposta incompatível com chat/completions"))?;
+    let choice = completion
+        .choices
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::new("io", "Modelo não retornou escolhas"))?;
+    if choice.message.tool_calls.is_empty() {
+        if choice.finish_reason.as_deref() == Some("length") {
+            return Err(Error::new(
+                "reply_cut",
+                "Resposta do modelo cortada pelo limite de tamanho",
+            ));
+        }
+        if choice
+            .message
+            .content
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+        {
+            return Err(Error::new("io", "Modelo encerrou sem resposta"));
+        }
+    }
+    Ok(choice.message)
+}
+
 impl HttpClient {
     /// Plain HTTP is only accepted on this computer, so everything else is somewhere outside.
     pub fn remote(&self) -> bool {
@@ -226,6 +277,28 @@ impl HttpClient {
         self.post_completion(&body, Some(std::time::Duration::from_secs(300)))
             .await?;
         Ok(())
+    }
+
+    /// Asks for a JSON answer in the given schema. The first request may wait for the model to load.
+    pub async fn structured(
+        &self,
+        model: &str,
+        messages: &[Value],
+        schema: &Value,
+        max_tokens: u32,
+    ) -> Result<String> {
+        let mut body = json!({
+            "model": model, "messages": messages, "max_tokens": max_tokens, "temperature": 0,
+            "response_format": {"type": "json_schema", "json_schema": {"name": "resposta", "strict": true, "schema": schema}},
+        });
+        if let Some(effort) = &self.effort {
+            body["reasoning_effort"] = json!(effort);
+        }
+        let limit = std::time::Duration::from_secs(300);
+        let reply = reply(self.post_completion(&body, Some(limit)).await?).await?;
+        reply
+            .content
+            .ok_or_else(|| Error::new("io", "Modelo encerrou sem resposta"))
     }
 
     async fn post_completion(
@@ -435,16 +508,6 @@ impl ModelClient for HttpClient {
         project_tools: bool,
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            struct Choice {
-                message: Reply,
-                finish_reason: Option<String>,
-            }
-            #[derive(Deserialize)]
-            struct Completion {
-                choices: Vec<Choice>,
-            }
-
             let mut body = json!({
                 "model": model, "messages": messages,
             });
@@ -454,44 +517,7 @@ impl ModelClient for HttpClient {
             if let Some(effort) = &self.effort {
                 body["reasoning_effort"] = json!(effort);
             }
-            let mut response = self.post_completion(&body, None).await?;
-            let mut body = Vec::new();
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|_| completion_transport_error())?
-            {
-                if body.len() + chunk.len() > 4 * 1024 * 1024 {
-                    return Err(Error::new("too_large", "Resposta do modelo acima de 4 MiB"));
-                }
-                body.extend_from_slice(&chunk);
-            }
-            let completion: Completion = serde_json::from_slice(&body)
-                .map_err(|_| Error::new("io", "Resposta incompatível com chat/completions"))?;
-            let choice = completion
-                .choices
-                .into_iter()
-                .next()
-                .ok_or_else(|| Error::new("io", "Modelo não retornou escolhas"))?;
-            if choice.message.tool_calls.is_empty() {
-                if choice.finish_reason.as_deref() == Some("length") {
-                    return Err(Error::new(
-                        "reply_cut",
-                        "Resposta do modelo cortada pelo limite de tamanho",
-                    ));
-                }
-                if choice
-                    .message
-                    .content
-                    .as_deref()
-                    .unwrap_or("")
-                    .trim()
-                    .is_empty()
-                {
-                    return Err(Error::new("io", "Modelo encerrou sem resposta"));
-                }
-            }
-            Ok(choice.message)
+            reply(self.post_completion(&body, None).await?).await
         })
     }
 }

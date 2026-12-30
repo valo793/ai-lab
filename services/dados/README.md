@@ -36,6 +36,7 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 | `GET /v1/itens/{id}` | Um conceito ou uma tabela, com campos, 20 linhas de amostra e ligações. |
 | `PUT /v1/itens/{id}/decisao` | Guarda a escolha enviada em `{"opcao": "…"}`. |
 | `POST /v1/consulta` | Roda o `{"sql": "…"}` e devolve até 1.000 linhas, com os conceitos e as tabelas que ele usa. |
+| `POST /v1/contexto` | Descreve tabelas, campos e regras para um modelo escrever o SQL da `{"pergunta": "…"}`. Leva nomes e valores que se repetem, nunca linhas inteiras. |
 | `GET /v1/workspace` | Pastas e resumo dos notebooks. |
 | `POST /v1/pastas`, `PUT` e `DELETE /v1/pastas/{id}` | Cria, muda e apaga pastas. Só uma pasta vazia pode ser apagada. |
 | `POST /v1/notebooks`, `GET`, `PUT` e `DELETE /v1/notebooks/{id}` | Cria, abre, guarda e apaga notebooks. O `PUT` leva a `revisao` lida; se outra janela guardou antes, a resposta é 409. |

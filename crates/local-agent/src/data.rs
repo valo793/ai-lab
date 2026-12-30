@@ -70,6 +70,12 @@ impl Data {
         self.ask(method, &path, body).await
     }
 
+    /// Describes the data for a model that will write the query of this question.
+    pub async fn context(&self, question: &str) -> Result<Value> {
+        let body = json!({ "pergunta": question });
+        self.ask(Method::POST, "/v1/contexto", Some(body)).await
+    }
+
     async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
         #[derive(Deserialize)]
         struct Refusal {

@@ -11,9 +11,10 @@ type Open = { doc: Notebook; version: number; saved: number; /** Created blank a
 const message = (error: unknown, otherwise: string) =>
   error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message : otherwise
 const code = (error: unknown) => error && typeof error === 'object' && 'code' in error ? error.code : undefined
+export const untitled = 'Sem título'
 export const newSql = (sql = ''): SqlCell => ({ id: crypto.randomUUID(), tipo: 'sql', titulo: '', sql, vista: 'tabela', recolhido: false })
 const draftOf = ({ titulo, descricao, pasta, celulas }: Notebook): NotebookDraft =>
-  ({ titulo: titulo.trim() || 'Sem título', descricao, pasta, celulas })
+  ({ titulo: titulo.trim() || untitled, descricao, pasta, celulas })
 
 /** Folders, the open notebook, its results and its saving. Reads nothing until the area opens. */
 export function useWorkspace(port: WorkspacePort | undefined, active: boolean) {
@@ -58,7 +59,7 @@ export function useWorkspace(port: WorkspacePort | undefined, active: boolean) {
       setSaving('saved')
       setFailure('')
       const { id, titulo, descricao, pasta, alterado_em } = current.doc
-      setIndex(old => old && { ...old, notebooks: old.notebooks.map(item => item.id === id ? { ...item, titulo: titulo.trim() || 'Sem título', descricao, pasta, alterado_em } : item) })
+      setIndex(old => old && { ...old, notebooks: old.notebooks.map(item => item.id === id ? { ...item, titulo: titulo.trim() || untitled, descricao, pasta, alterado_em } : item) })
     })().finally(() => { current.busy = undefined })
   }, [port])
 
@@ -85,6 +86,13 @@ export function useWorkspace(port: WorkspacePort | undefined, active: boolean) {
     // An answer that arrives late, or after another notebook opened, is dropped.
     if (runs.current === turns && turns.get(id) === turn) setResults(old => ({ ...old, [id]: { sql, running: false, ...done } }))
   }, [port])
+
+  const current = useCallback(() => box.current?.doc, [])
+  /** Shows a result that came with the query, and drops any run still on its way. */
+  const place = useCallback((id: string, result: CellResult) => {
+    runs.current.set(id, (runs.current.get(id) ?? 0) + 1)
+    setResults(old => ({ ...old, [id]: result }))
+  }, [])
 
   const runAll = useCallback(async () => {
     const current = box.current
@@ -158,7 +166,7 @@ export function useWorkspace(port: WorkspacePort | undefined, active: boolean) {
       const open = box.current
       if (open?.blank && open.version === 0 && !input.celulas && open.doc.pasta === (input.pasta ?? null)) return
       if (!port || !await settle()) return
-      const created = await port.createNotebook({ titulo: 'Sem título', celulas: [newSql()], ...input })
+      const created = await port.createNotebook({ titulo: untitled, celulas: [newSql()], ...input })
       await refresh()
       show(created)
       box.current!.blank = !input.celulas
@@ -201,6 +209,6 @@ export function useWorkspace(port: WorkspacePort | undefined, active: boolean) {
     }
   }, [port, act, create, push, refresh, settle, show])
 
-  return { index, view, doc, saving, results, failure, fresh, run, runAll, refresh, waitForSaves, ...actions }
+  return { index, view, doc, saving, results, failure, fresh, current, place, run, runAll, refresh, waitForSaves, ...actions }
 }
 export type WorkspaceState = ReturnType<typeof useWorkspace>

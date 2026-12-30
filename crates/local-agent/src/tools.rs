@@ -119,7 +119,7 @@ impl Tool {
                 return Err(invalid("Esperado objeto JSON de argumentos"));
             }
             serde_json::from_str(input)
-                .map_err(|_| invalid("JSON inválido ou argumentos incompatíveis"))
+                .map_err(|error| invalid(&format!("Argumentos incompatíveis: {error}")))
         }
         fn hash(input: &str) -> Result<()> {
             if input.len() != 64 || !input.bytes().all(|b| b.is_ascii_hexdigit()) {

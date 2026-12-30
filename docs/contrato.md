@@ -22,7 +22,7 @@ Caminhos relativos à raiz, com `/`. Argumentos desconhecidos são recusados.
 | `run_command` | `program`, `args[]`, `cwd?`, `timeout_s?` (padrão 60, máx. 300) | sim, por execução |
 
 Resultado: `{"ok": true, ...}` ou `{"ok": false, "error": {"code", "message"}}`. `read_file` devolve `sha256` do arquivo inteiro.
-Códigos: `outside_root`, `secret_blocked`, `not_found`, `not_text`, `too_large`, `stale_file`, `no_match`, `ambiguous_match`, `denied`, `command_not_allowed`, `timeout`, `cancelled`, `invalid_arguments`, `limit_reached`, `session_closed`, `io`. `reply_cut` é interno: a resposta cortada é pedida de novo uma vez antes de falhar.
+Códigos: `outside_root`, `secret_blocked`, `not_found`, `not_text`, `too_large`, `stale_file`, `no_match`, `ambiguous_match`, `denied` (a pessoa recusou), `edit_off` (pasta em só leitura), `execute_off` (comandos desligados), `command_not_allowed`, `timeout`, `cancelled`, `invalid_arguments`, `limit_reached`, `session_closed`, `io`. `reply_cut` é interno: a resposta cortada é pedida de novo uma vez antes de falhar.
 
 Duas recusas seguidas do usuário encerram a tarefa com `status: cancelled`, para o modelo não insistir.
 

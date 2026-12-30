@@ -36,7 +36,7 @@ const prompt = 'Corrija o desconto no limite mínimo e rode os testes.'
 const permissions: Permissions = { edit: true, execute: true, trusted_project: true }
 
 function hasScenario(scenario: string | null) {
-  return ['autorizacao', 'comando', 'final', 'erro'].includes(scenario ?? '')
+  return ['autorizacao', 'comando', 'final', 'erro', 'so-leitura'].includes(scenario ?? '')
 }
 
 function createMockPort(scenario: string | null): AgentPort {
@@ -82,6 +82,11 @@ function createMockPort(scenario: string | null): AgentPort {
     }
     emit(session, 'assistant_text', { text: 'A comparação exclui o próprio limite. A mudança faz o desconto valer a partir de **R$ 100,00**.' })
     if (!session.permissions.edit) {
+      if (scenario === 'so-leitura') {
+        emit(session, 'tool_requested', { call_id: 'blocked', tool: 'edit_file', summary: file })
+        emit(session, 'tool_finished', { call_id: 'blocked', ok: false, error_code: 'edit_off', duration_ms: 0 })
+        emit(session, 'assistant_text', { text: 'A pasta está em só leitura. Eu trocaria a condição para incluir o próprio limite.' })
+      }
       finish(session, 'completed')
       return
     }
@@ -402,7 +407,7 @@ export function AgentPreview({ scenario }: { scenario: string | null }) {
   return <AgentWorkspace port={port} store={store} selectRoot={async () => demoRoot} simulated {...speech} models={configuration ? [...models.slice(0, 2), ...custom] : catalog}
     customModels={configuration ? settings : undefined} settingsOpen={settingsOpen} settingsPreview={settingsPreview}
     onSettingsOpenChange={open => { if (!open) setSettingsPreview(undefined); setSettingsOpen(open) }}
-    initialRoot={deepLink || stagedFiles ? demoRoot : undefined} initialPermissions={deepLink ? permissions : undefined}
+    initialRoot={deepLink || stagedFiles ? demoRoot : undefined} initialPermissions={deepLink && scenario !== 'so-leitura' ? permissions : undefined}
     initialPrompt={deepLink ? delivery ? 'Crie uma página com o resumo do pedido.' : prompt : undefined}
     initialDelivery={delivery} initialAttachments={stagedFiles} />
 }

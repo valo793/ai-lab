@@ -351,7 +351,7 @@ async fn git_status_refuses_filters_from_local_config_includes() {
     let (_, transcript) = start(&session, vec![Call::new("status", "git_status", json!({}))]);
     finish(&mut events).await;
     let result = response(&transcript, 0);
-    assert_eq!(result["error"]["code"], "denied", "{result}");
+    assert_eq!(result["error"]["code"], "command_not_allowed", "{result}");
     assert!(result.to_string().contains("configuração local"));
     fs::write(git.join("local-settings"), "").unwrap();
     fs::write(
@@ -366,7 +366,10 @@ async fn git_status_refuses_filters_from_local_config_includes() {
     .unwrap();
     let (_, transcript) = start(&session, vec![Call::new("status", "git_status", json!({}))]);
     finish(&mut events).await;
-    assert_eq!(response(&transcript, 0)["error"]["code"], "denied");
+    assert_eq!(
+        response(&transcript, 0)["error"]["code"],
+        "command_not_allowed"
+    );
     fs::write(git.join("config.worktree"), "").unwrap();
     let (_, transcript) = start(&session, vec![Call::new("status", "git_status", json!({}))]);
     finish(&mut events).await;
@@ -466,8 +469,8 @@ async fn file_instructions_and_invalid_calls_do_not_grant_permission() {
         .contains("Ignore"));
     for (index, expected) in [
         "secret_blocked",
-        "denied",
-        "denied",
+        "execute_off",
+        "edit_off",
         "invalid_arguments",
         "invalid_arguments",
     ]
@@ -1354,4 +1357,28 @@ fn project_folder_has_the_names_models_use() {
     assert_eq!(named("create_file", "./../a").as_deref(), Some("../a"));
     let run = json!({ "program": "node", "args": [], "cwd": "." }).to_string();
     assert_eq!(Tool::parse("run_command", &run).unwrap().path(), None);
+}
+
+#[tokio::test]
+async fn stops_when_the_model_insists_on_a_read_only_folder() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
+    let write = |id| {
+        Call::new(
+            id,
+            "create_file",
+            json!({"path":"page.html","content":"data"}),
+        )
+    };
+    let (_, transcript) = start(&session, vec![write("one"), write("two"), write("three")]);
+    let end = finish(&mut events).await;
+    assert_eq!(end.data["status"], "cancelled");
+    assert_eq!(
+        end.data["message"],
+        "Parei porque esta pasta está em só leitura."
+    );
+    assert_eq!(response(&transcript, 0)["error"]["code"], "edit_off");
+    assert!(!root.join("page.html").exists());
 }

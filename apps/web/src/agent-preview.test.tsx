@@ -383,3 +383,21 @@ it('apaga um modelo incluído e traz de volta', async () => {
   expect(await dialog.findByText('Nemotron 3.5 Super VL')).toBeInTheDocument()
   await waitFor(() => expect(dialog.queryByRole('button', { name: /Trazer de volta/ })).toBeNull())
 })
+
+it('explica a pasta em só leitura e repete o pedido ao permitir', async () => {
+  render(<AgentPreview scenario="so-leitura" />)
+  const card = within(await screen.findByRole('region', { name: 'Pasta em só leitura' }))
+  expect(screen.getByText('A pasta está em só leitura.')).toBeInTheDocument()
+  expect(screen.queryByText('Você recusou.')).toBeNull()
+  fireEvent.click(card.getByRole('button', { name: 'Permitir e repetir' }))
+  expect(await screen.findByText('Aplicar esta mudança?')).toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: 'Pasta em só leitura' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Permissões' })).toHaveTextContent('Pode editar')
+})
+
+it('mantém a pasta em só leitura quando a pessoa prefere', async () => {
+  render(<AgentPreview scenario="so-leitura" />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Agora não' }))
+  expect(screen.queryByRole('region', { name: 'Pasta em só leitura' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Permissões' })).toHaveTextContent('Só leitura')
+})

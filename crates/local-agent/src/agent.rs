@@ -61,6 +61,7 @@ pub async fn run(
         cancel: &cancel,
         deadline: Mutex::new(Instant::now() + TASK_LIMIT),
         refusals: AtomicUsize::new(0),
+        blocked: AtomicUsize::new(0),
     };
     let result = context.cycle(&model, &*client, &mut messages).await;
     let mut state = session.state();
@@ -126,6 +127,8 @@ struct Task<'a> {
     /// Moves forward by the time spent waiting for the user.
     deadline: Mutex<Instant>,
     refusals: AtomicUsize,
+    /// Changes tried while the folder is read-only.
+    blocked: AtomicUsize,
 }
 
 struct CancelOnDrop(Cancellation);
@@ -207,6 +210,12 @@ impl Task<'_> {
                 }
                 count += 1;
                 let response = self.call(&call).await?;
+                if self.blocked.load(Ordering::Relaxed) >= REFUSAL_LIMIT {
+                    return Err(Error::new(
+                        "refused",
+                        "Parei porque esta pasta está em só leitura.",
+                    ));
+                }
                 if self.refusals.load(Ordering::Relaxed) >= REFUSAL_LIMIT {
                     return Err(Error::new(
                         "refused",
@@ -383,7 +392,7 @@ impl Task<'_> {
                     .any(|line| line.starts_with("local") || line.starts_with("worktree"));
                 if own {
                     return Err(Error::new(
-                        "denied",
+                        "command_not_allowed",
                         "Git status recusado: a configuração local do repositório define filtros.",
                     ));
                 }
@@ -453,6 +462,7 @@ impl Task<'_> {
     ) -> Result<Value> {
         *decision = "denied";
         if !self.session.open_state()?.permissions.edit {
+            self.blocked.fetch_add(1, Ordering::Relaxed);
             return Err(edit_denied());
         }
         let change = prepare()?;
@@ -565,14 +575,17 @@ impl Task<'_> {
 }
 
 fn edit_denied() -> Error {
-    Error::new("denied", "Edição desabilitada")
+    Error::new(
+        "edit_off",
+        "Esta pasta está em só leitura. Não insista: diga em poucas frases o que mudaria e encerre. A pessoa pode liberar a edição.",
+    )
 }
 
 fn execution_permitted(permissions: crate::session::Permissions) -> Result<()> {
     if !permissions.execute || !permissions.trusted_project {
         return Err(Error::new(
-            "denied",
-            "Execução exige permissão e confirmação de projeto confiável",
+            "execute_off",
+            "Rodar comandos está desligado nesta pasta. Siga sem comandos e diga o que ficou sem testar.",
         ));
     }
     Ok(())

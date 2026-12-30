@@ -21,6 +21,7 @@ type SessionState = AgentState & { closedRoot?: string | null }
 /** A saved conversation is read-only until resumed. */
 type Entry = Session & { saved?: boolean }
 type Decision = 'approve' | 'deny'
+type Started = Extract<AgentEvent, { type: 'task_started' }>
 const permissionLevels: (Option & { short: string; icon: IconName })[] = [
   { value: '0', short: 'Só leitura', label: 'Só leitura', hint: 'Lê e explica, sem mudar nada.', icon: 'eye' },
   { value: '1', short: 'Pode editar', label: 'Pode editar', hint: 'Propõe mudanças e espera você permitir.', icon: 'edit' },
@@ -132,6 +133,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const [smallScreen, setSmallScreen] = useState(() => window.matchMedia(narrowLayout).matches)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
+  const [keptReading, setKeptReading] = useState<string>()
   const [menu, setMenu] = useState<'effort' | 'permissions' | 'trust' | 'changes' | null>(null)
   const [starts, setStarts] = useState<Record<string, number>>({})
   const composer = useRef<HTMLTextAreaElement>(null)
@@ -168,6 +170,9 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const finished = events.some(event => event.type === 'task_finished' && event.task_id === taskId)
   const running = Boolean(taskId && !finished)
   const level = session?.permissions.execute ? 2 : session?.permissions.edit ? 1 : 0
+  const lastTask = events.findLast((event): event is Started => event.type === 'task_started' && event.task_id === taskId)
+  const blockedEdit = !running && level === 0 && !session?.saved && keptReading !== taskId && lastTask && events.some(event =>
+    event.type === 'tool_finished' && event.task_id === taskId && event.error_code === 'edit_off') ? lastTask : undefined
   const latestTool = events.filter(event => event.type === 'tool_requested').findLast(event => event.task_id === taskId)
   // Only the user picks a model that sends data outside: neither the default nor a replacement ever is one.
   const local = models.find(item => !item.data_policy)
@@ -364,14 +369,34 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
     }, 'Não foi possível continuar a conversa.')
   }
 
-  function setLevel(level: number) {
-    if (!session) return
+  async function applyLevel(session: Entry, level: number) {
     const permissions = { edit: level > 0, execute: level === 2, trusted_project: level === 2 }
+    await port.set_permissions({ session_id: session.session_id, ...permissions })
+    setSessions(items => items.map(item => item === session ? { ...item, permissions } : item))
+    setMenu(null)
+  }
+
+  function setLevel(level: number) {
+    if (session) void act(() => applyLevel(session, level), 'Não foi possível atualizar permissões.')
+  }
+
+  async function startTask(id: string, prompt: string, attachments: { name: string; data: string }[] = []) {
+    const { task_id } = await port.start_task({ session_id: id, prompt, model: currentModel, effort, ...attachments.length > 0 && { attachments }, ...policy && { data_exposure_accepted: true } })
+    setStarts(items => ({ ...items, [id]: Date.now() }))
+    setTasks(items => ({ ...items, [id]: task_id }))
+  }
+
+  function allowAndRetry({ prompt, attachments }: Started) {
+    if (!session) return
+    // Attachments are not kept, and a new model needs its own consent: then the person sends it.
+    const ready = modelInfo && !needsConsent && !attachments?.length
+    scroll.jump()
     void act(async () => {
-      await port.set_permissions({ session_id: session.session_id, ...permissions })
-      setSessions(items => items.map(item => item === session ? { ...item, permissions } : item))
-      setMenu(null)
-    }, 'Não foi possível atualizar permissões.')
+      await applyLevel(session, 1)
+      if (ready) return startTask(session.session_id, prompt)
+      if (!draft) setDraft(prompt, session.session_id)
+      composer.current?.focus()
+    }, 'Não foi possível tentar de novo.')
   }
 
   function inspect(path: string, mode: DeliveryMode) {
@@ -422,9 +447,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
         updateFiles(() => [], '')
         if (policy) setConsents(items => new Set([...items].filter(key => !key.startsWith(' '))).add([id, false, currentModel].join(' ')))
       }
-      const { task_id } = await port.start_task({ session_id: id, prompt: draft.trim(), model: currentModel, effort, ...attachments.length > 0 && { attachments }, ...policy && { data_exposure_accepted: true } })
-      setStarts(items => ({ ...items, [id]: Date.now() }))
-      setTasks(items => ({ ...items, [id]: task_id }))
+      await startTask(id, draft.trim(), attachments)
       setDraft('', id)
       updateFiles(() => [], id)
     }, 'Não foi possível iniciar a tarefa.')
@@ -627,6 +650,15 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
                 setDecisions(items => ({ ...items, [request.session_id]: { ...items[request.session_id], [request.approval_id]: decision } }))
               }, 'Não foi possível registrar a decisão.')}>{decision === 'approve' ? 'Permitir' : 'Recusar'}</button>)}</div>
           </section>)}</div>}
+          {blockedEdit && <div className="pending-list"><section className="approval-card" aria-label="Pasta em só leitura">
+            <span className="approval-icon"><Icon name="edit" /></span>
+            <div className="approval-body">
+              <strong>Permitir que ele mude arquivos?</strong>
+              <p>A pasta está em só leitura. Ele repete o pedido, e cada mudança ainda espera sua aprovação.</p>
+            </div>
+            <div className="actions"><button type="button" className="button-outline" disabled={busy} onClick={() => setKeptReading(taskId)}>Agora não</button>
+              <button type="button" className="primary" disabled={busy} onClick={() => allowAndRetry(blockedEdit)}>Permitir e repetir</button></div>
+          </section></div>}
           {failure && <Notice onClose={() => setFailure('')}>{failure}</Notice>}
           {awayModel && <Notice>O {modelName(awayModel, models)} não está disponível agora. Escolha outro modelo ou espere.</Notice>}
           {!session?.saved && policy && needsConsent && !running && <section className="approval-card approval-wide" aria-label="Aviso de privacidade">

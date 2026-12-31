@@ -4,10 +4,10 @@ import { Icon, type IconName } from '../conversation'
 import type { Language } from './contract'
 
 export type MenuItem = { label: string; icon: IconName; hint?: string; onChoose: () => void }
-export function Menu({ label, items, icon = 'more', text }: { label: string; items: MenuItem[]; icon?: IconName; text?: string }) {
+export function Menu({ label, items, icon = 'more', text, disabled }: { label: string; items: MenuItem[]; icon?: IconName; text?: string; disabled?: boolean }) {
   const [open, setOpen] = useState(false)
   const options: Option[] = items.map(({ label: value, ...item }) => ({ value, label: value, icon: item.icon, hint: item.hint }))
-  return <Popover label={label} role="menu" side="bottom" align="end" className={text ? 'button-outline' : 'icon-button'} open={open} onOpenChange={setOpen}
+  return <Popover label={label} role="menu" side="bottom" align="end" className={text ? 'button-outline' : 'icon-button'} open={open} onOpenChange={setOpen} disabled={disabled} title={label}
     trigger={<><Icon name={icon} />{text}</>}>
     <OptionList options={options} value="" onChoose={value => { setOpen(false); items.find(item => item.label === value)?.onChoose() }} /></Popover>
 }

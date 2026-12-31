@@ -202,7 +202,7 @@ export function useFiles(port: WorkspacePort | undefined, workspace: WorkspaceSt
 
   const { make, ...rest } = actions
   return {
-    ...rest, tabs, at, docs, saving, outputs, looks, failure, field, waitForSaves,
+    ...rest, tabs, at, docs, saving, outputs, looks, failure, field, waitForSaves, download: port?.download,
     create: (tipo: Language, input?: Parameters<typeof make>[2]) => make(tipo, index?.arquivos.map(({ nome }) => nome) ?? [], input),
   }
 }

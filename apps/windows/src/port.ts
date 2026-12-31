@@ -70,6 +70,7 @@ export const workspace: WorkspacePort = {
   deleteFile: id => ask('delete_file', { id }),
   runPython: code => ask('run_python', { code }),
   query: sql => ask('query', { sql }),
+  download: (name, code, language, format) => invoke('save_result', { name, export: { code, language, format } }),
   ask: (question, model) => invoke('ask_data', { question, model }),
   stopAsking: () => invoke('stop_asking'),
 }

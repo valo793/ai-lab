@@ -7,6 +7,7 @@ import { Writing } from './AskBar'
 import { drawn } from './chartModel'
 import { CodeEditor } from './CodeEditor'
 import type { CodeFile, QueryResult } from './contract'
+import { Download } from './Download'
 import { NotebookPane } from './NotebookPane'
 import { Editable, FileBadge } from './parts'
 import { Split } from './Split'
@@ -77,7 +78,9 @@ function Result({ file, files, ask, idle = 'Rode para ver o resultado aqui.', on
     {running && !data && !error && <p className="ws-running" role="status">Rodando…</p>}
     {data && (data.colunas.length > 0 || !saida) && <header>
       {data.colunas.length > 0 ? <Origin data={data} onOpen={onOpenData} /> : <p>Rodou{data.ms !== undefined && ` em ${seconds(data.ms)}`}. Termine com um valor para ver uma tabela.</p>}
-      {data.linhas.length > 0 && <ViewTools data={data} look={look} onChange={change => files.look(file.id, change)} />}</header>}
+      {data.linhas.length > 0 && <>
+        <Download key={data.ms} download={files.download} name={file.nome} code={output.code} language={file.tipo} />
+        <ViewTools data={data} look={look} onChange={change => files.look(file.id, change)} /></>}</header>}
     {stale && !running && <p className="ws-stale output-note">O código mudou depois deste resultado. Rode de novo.</p>}
     {!stale && data && own.reading?.code === file.texto && <p className="ws-counted output-note"><b>O que foi contado:</b> {own.reading.text}</p>}
     {saida && <pre className="output-print" aria-label="O que o código mostrou">{saida.trimEnd()}</pre>}

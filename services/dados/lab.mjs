@@ -104,7 +104,7 @@ export function abrirLab({ dados, workspace, ponte, executarPython, naVez, agora
   }
   const registrados = new Set(todos('SELECT arquivo FROM lab_tabelas').map(({ arquivo }) => arquivo))
   for (const arquivo of readdirSync(pastaLab)) {
-    if (arquivo.endsWith('.parquet') && !registrados.has(arquivo)) apagarArquivo(arquivo)
+    if (/\.(?:parquet|csv|xlsx)$/.test(arquivo) && !registrados.has(arquivo)) apagarArquivo(arquivo)
   }
 
   const decodificar = linha => ({ ...linha, passos: JSON.parse(linha.passos), horario: JSON.parse(linha.horario) })

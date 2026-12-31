@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join, resolve } from 'node:path'
 import { ErroDeDados } from './erro.mjs'
 import { ESQUEMAS, NOME, tabelasLab } from './lab.mjs'
+import { gravarPlanilha } from './planilha.mjs'
 
 export { NOME }
 const ESQUEMA = /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/i
@@ -13,6 +14,7 @@ const TEXTO = 200
 const LINHAS = 1000
 // O aplicativo aceita respostas de até 2 MiB.
 const TAMANHO = 1_500_000
+const PRAZO_ARQUIVO = 120_000
 // O Python recebe tabelas inteiras, mas elas precisam caber na memória dele.
 const LINHAS_PYTHON = 500_000
 const VALORES_PYTHON = 5_000_000
@@ -36,11 +38,11 @@ const INTEIRO = /^(?:U?BIGINT|U?HUGEINT)$/
 const EM_REAIS = /_reais$/i
 
 /** O DuckDB devolve inteiros grandes e decimais como texto; volta a número quando cabe sem perder precisão. */
-export function legivel(valor, tipo) {
+export function legivel(valor, tipo, letras = TEXTO) {
   if (typeof valor === 'string' && INTEIRO.test(tipo) && Number.isSafeInteger(Number(valor))) return Number(valor)
   if (typeof valor === 'string' && tipo.startsWith('DECIMAL') && valor.replace(/^-?[0.]*|\.?0*$|\./g, '').length <= 15) return Number(valor)
   if (valor !== null && typeof valor === 'object') valor = JSON.stringify(valor)
-  return typeof valor === 'string' && valor.length > TEXTO ? valor.slice(0, TEXTO) + '…' : valor
+  return typeof valor === 'string' && valor.length > letras ? valor.slice(0, letras) + '…' : valor
 }
 
 /**
@@ -522,6 +524,18 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
         linhas, cortado: linhas.length < leitor.currentRowCount, ms: Math.round(performance.now() - comecou)
       }
     })),
+
+    /** Grava todas as linhas num arquivo da pasta do laboratório: de uma consulta ou, com `entrada`, do Parquet que o Python devolveu. */
+    baixar: (arquivo, formato, sql, entrada) => usar((_, conexao) =>
+      ler(conexao, entrada ? `SELECT * FROM read_parquet(${texto(join(pastaLab, entrada))})` : sql, async preparado => {
+        const resultado = await preparado.stream()
+        const tipos = resultado.columnTypes().map(String)
+        async function * blocos() {
+          // No CSV o número fica como o banco escreve, com todas as casas.
+          for await (const bloco of resultado.yieldRowsJson()) yield bloco.map(linha => linha.map((valor, i) => legivel(valor, formato === 'csv' ? '' : tipos[i], Infinity)))
+        }
+        await gravarPlanilha(join(pastaLab, arquivo), formato, { colunas: resultado.columnNames(), tipos, blocos: blocos() })
+      }), PRAZO_ARQUIVO),
 
     /** As colunas inteiras de uma consulta, para o Python. */
     exportar: sql => usar((_, conexao) => ler(conexao, sql, async preparado => {

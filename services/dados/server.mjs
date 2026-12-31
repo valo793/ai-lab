@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { abrirEntrada } from './entrada.mjs'
 import { arquivoDaEtapa } from './arquivos.mjs'
+import { abrirBaixar } from './baixar.mjs'
 import { codigoDaEtapa, execucoes, rodar } from './execucoes.mjs'
 import { ErroDeDados } from './erro.mjs'
 import { abrirLab } from './lab.mjs'
@@ -57,7 +58,7 @@ const consultas = celulas => celulas.filter(celula => celula.tipo === 'sql')
 const sqlDe = celulas => consultas(celulas).map(celula => celula.sql).join('\n;\n')
 
 /** Caminho, com `*` no lugar do identificador, e o que cada método faz. */
-function rotas(dados, workspace, python, ponte, lab, naVez, log) {
+function rotas(dados, workspace, python, ponte, lab, naVez, baixar, log) {
   /** De quando são os dados. `parada` avisa que não deu para ler a fonte agora e que estes são os últimos guardados. */
   const conferidas = (usa, desde) => {
     const datas = dados.motor.definicao.fontes.filter(({ nome }) => usa.some(({ fontes }) => fontes.some(fonte => fonte.nome === nome))).map(({ id }) => dados.conferida(id)).filter(Boolean)
@@ -105,6 +106,7 @@ function rotas(dados, workspace, python, ponte, lab, naVez, log) {
       const resultado = await dados.motor.consultar(sql)
       return { ...resultado, ...conferidas(resultado.usa, desde) }
     }) },
+    '/v1/consulta/arquivo': { POST: async (_, corpo, res) => { await ponte.atualizar(); await baixar(corpo, res) } },
     '/v1/python': { POST: doAgora(async ({ codigo }, desde) => {
       const { resultado: { colunas, ...resultado }, usa, ms } = await python.executar(codigo)
       return { ...resultado, ...dados.motor.descrever(colunas, usa), ms, ...conferidas(usa, desde) }
@@ -139,7 +141,8 @@ export function criarServidor(dados, workspace, { chave, python, ponte = abrirPo
   }
   const codigoPython = prepararPython(dados, python, ponte)
   const lab = abrirLab({ dados, workspace, ponte, executarPython: codigoPython.executar, naVez, agora, log })
-  const tabela = Object.entries(rotas(dados, workspace, codigoPython, ponte, lab, naVez, log)).map(([caminho, metodos]) =>
+  const baixar = abrirBaixar({ dados, executarPython: codigoPython.executar, estado: workspace.estado, log })
+  const tabela = Object.entries(rotas(dados, workspace, codigoPython, ponte, lab, naVez, baixar, log)).map(([caminho, metodos]) =>
     [new RegExp('^' + caminho.replaceAll('*', '([a-z0-9_.-]+)') + '$', 'i'), metodos, DA_PONTE.includes(caminho)])
   const app = createServer(async (req, res) => {
     const responder = (status, corpo) => {
@@ -166,9 +169,10 @@ export function criarServidor(dados, workspace, { chave, python, ponte = abrirPo
       const corpo = ['POST', 'PUT'].includes(req.method)
         ? await (daPonte ? lerPacote(req, gravacao ? FIM_GRAVACAO : PACOTE) : lerJson(req))
         : undefined
-      responder(200, await metodos[req.method](id, corpo, res, outro, busca))
+      const resposta = await metodos[req.method](id, corpo, res, outro, busca)
+      if (!res.headersSent && !res.destroyed) responder(200, resposta)
     } catch (erro) {
-      if (res.destroyed) return
+      if (res.headersSent || res.destroyed) return
       if (erro instanceof ErroDeDados) return responder(erro.status, { erro: { codigo: erro.codigo, mensagem: erro.message } })
       log(erro)
       responder(500, { erro: { codigo: 'interno', mensagem: 'O serviço de dados falhou.' } })

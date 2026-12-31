@@ -3,13 +3,28 @@ use crate::{conversations::loopback, Error, Result};
 use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{
+    fs::{self, File},
+    io::Write,
+    path::Path,
+    time::Duration,
+};
 
 const LIMIT: usize = 2 * 1024 * 1024;
 /// A 10 MiB file travels as base64.
 const FILE_LIMIT: usize = 14 * 1024 * 1024;
 /// A code may wait one minute for its turn and run for two.
 const PYTHON_TIME: Duration = Duration::from_secs(195);
+/// The code runs again, the service writes the file and only then it travels.
+const DOWNLOAD_TIME: Duration = Duration::from_secs(900);
+
+/// A result to keep as a file, with every row.
+#[derive(Deserialize)]
+pub struct Export {
+    pub code: String,
+    pub language: String,
+    pub format: String,
+}
 
 /// What the app can ask of the folders, files and notebooks.
 #[derive(Deserialize)]
@@ -201,43 +216,88 @@ impl Data {
         self.send(request, LIMIT).await
     }
 
+    /// Every row of a result goes straight to the disk. A file that did not finish never takes the place of the target.
+    pub async fn download(&self, input: &Export, target: &Path) -> Result<()> {
+        let mut url = self.base.clone();
+        url.set_path("/v1/consulta/arquivo");
+        let body = json!({ "codigo": input.code, "tipo": input.language, "formato": input.format });
+        let request = self.client.post(url).json(&body).timeout(DOWNLOAD_TIME);
+        let mut response = request.send().await.map_err(|_| unavailable())?;
+        if !response.status().is_success() {
+            return Err(refusal(&read(&mut response, LIMIT).await?));
+        }
+        let mut name = target.file_name().unwrap_or_default().to_owned();
+        name.push(".parte");
+        let part = target.with_file_name(name);
+        let result = async {
+            let mut file = File::create(&part).map_err(unsaved)?;
+            while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+                file.write_all(&chunk).map_err(unsaved)?;
+            }
+            file.sync_all().map_err(unsaved)?;
+            drop(file);
+            fs::rename(&part, target).map_err(unsaved)
+        }
+        .await;
+        if result.is_err() {
+            let _ = fs::remove_file(&part);
+        }
+        result
+    }
+
     async fn send(&self, request: reqwest::RequestBuilder, limit: usize) -> Result<Value> {
-        #[derive(Deserialize)]
-        struct Refusal {
-            erro: Reason,
-        }
-        #[derive(Deserialize)]
-        struct Reason {
-            codigo: String,
-            mensagem: String,
-        }
         let mut response = request.send().await.map_err(|_| unavailable())?;
         let accepted = response.status().is_success();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-            if bytes.len() + chunk.len() > limit {
-                return Err(Error::new(
-                    "too_large",
-                    "A resposta dos dados é grande demais",
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = read(&mut response, limit).await?;
         if accepted {
             return serde_json::from_slice(&bytes).map_err(|_| unavailable());
         }
-        Err(serde_json::from_slice::<Refusal>(&bytes).map_or_else(
-            |_| unavailable(),
-            |refusal| {
-                let code = match refusal.erro.codigo.as_str() {
-                    "conflito" => "conflict",
-                    "nao_encontrado" => "not_found",
-                    _ => "refused",
-                };
-                Error::new(code, refusal.erro.mensagem)
-            },
-        ))
+        Err(refusal(&bytes))
     }
+}
+
+async fn read(response: &mut reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+        if bytes.len() + chunk.len() > limit {
+            return Err(Error::new(
+                "too_large",
+                "A resposta dos dados é grande demais",
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn refusal(bytes: &[u8]) -> Error {
+    #[derive(Deserialize)]
+    struct Refusal {
+        erro: Reason,
+    }
+    #[derive(Deserialize)]
+    struct Reason {
+        codigo: String,
+        mensagem: String,
+    }
+    serde_json::from_slice::<Refusal>(bytes).map_or_else(
+        |_| unavailable(),
+        |refusal| {
+            let code = match refusal.erro.codigo.as_str() {
+                "conflito" => "conflict",
+                "nao_encontrado" => "not_found",
+                _ => "refused",
+            };
+            Error::new(code, refusal.erro.mensagem)
+        },
+    )
+}
+
+fn unsaved(_: std::io::Error) -> Error {
+    Error::new(
+        "io",
+        "Não foi possível salvar o arquivo. Se ele estiver aberto, feche e tente de novo.",
+    )
 }
 
 fn path(kind: &str, id: &str) -> Result<String> {

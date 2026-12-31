@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as pausa } from 'node:timers/promises'
 import { afterEach, beforeEach, test } from 'node:test'
-import { gzipSync } from 'node:zlib'
+import { crc32, gzipSync, inflateRawSync } from 'node:zlib'
 import { abrirEntrada } from '../entrada.mjs'
 import { abrirMotor } from '../motor.mjs'
 import { abrirPonte } from '../ponte.mjs'
@@ -345,6 +345,64 @@ test('valida o Parquet externo, converte datas e deixa o passo atual terminar ao
   const resultado = await consulta('SELECT * FROM lab.gold.validada')
   assert.deepEqual(resultado.colunas.map(({ tipo }) => tipo), ['DATE', 'TIMESTAMP', 'BIGINT', 'VARCHAR'])
   assert.deepEqual(resultado.linhas, [['2026-06-01', '2026-06-01 12:00:00', '9007199254740993', 'a'], [null, null, null, null]])
+})
+
+/** Lê as partes de um zip pelo índice, como o Excel faz. */
+function abrirZip(bytes) {
+  const fim = bytes.lastIndexOf('PK\x05\x06', undefined, 'latin1'), partes = {}
+  let em = bytes.readUInt32LE(fim + 16)
+  for (let i = 0; i < bytes.readUInt16LE(fim + 10); i++) {
+    const [soma, menor, maior, letras] = [16, 20, 24].map(onde => bytes.readUInt32LE(em + onde)).concat(bytes.readUInt16LE(em + 28))
+    const nome = bytes.toString('utf8', em + 46, em + 46 + letras), inicio = bytes.readUInt32LE(em + 42)
+    const de = inicio + 30 + bytes.readUInt16LE(inicio + 26) + bytes.readUInt16LE(inicio + 28)
+    const conteudo = inflateRawSync(bytes.subarray(de, de + menor))
+    assert.deepEqual([conteudo.length, crc32(conteudo)], [maior, soma], nome)
+    partes[nome] = conteudo.toString()
+    em += 46 + letras
+  }
+  return partes
+}
+async function baixar(corpo) {
+  const resposta = await fetch(base + '/v1/consulta/arquivo', { method: 'POST', body: JSON.stringify(corpo), headers: { 'Content-Type': 'application/json' } })
+  return { status: resposta.status, bytes: Buffer.from(await resposta.arrayBuffer()) }
+}
+
+test('baixar traz todas as linhas em CSV e Excel e não deixa arquivo no servidor', async () => {
+  let gravou
+  await subir({ python: async (_codigo, _buscar, _tabelas, gravar) => {
+    gravou = gravar
+    return { colunas: [], linhas: [], saida: '', cortado: false, parquet: readFileSync(join(pasta, 'py.parquet')).toString('base64') }
+  } })
+  const codigo = `SELECT i::INTEGER AS n, 'ação, "' || i || '" <&>' AS "Nome & tal", DATE '2026-01-01' + i::INTEGER AS dia, TIMESTAMP '2026-01-01 12:00:00' AS hora,
+    12.50::DECIMAL(10, 2) AS valor, i % 2 = 0 AS par, NULL AS nada, repeat('x', 500) AS longo, 9007199254740993 AS enorme FROM range(5000) t(i) ORDER BY i`
+  const csv = await baixar({ codigo, tipo: 'sql', formato: 'csv' })
+  assert.equal(csv.status, 200)
+  const linhas = csv.bytes.toString().split('\r\n')
+  assert.equal(linhas.length, 5002)
+  assert.equal(linhas[0], '\ufeffn,Nome & tal,dia,hora,valor,par,nada,longo,enorme')
+  assert.equal(linhas[5000], `4999,"ação, ""4999"" <&>",2039-09-09,2026-01-01 12:00:00,12.50,false,,${'x'.repeat(500)},9007199254740993`)
+
+  const excel = await baixar({ codigo, tipo: 'sql', formato: 'xlsx' })
+  const folha = abrirZip(excel.bytes)['xl/worksheets/sheet1.xml']
+  assert.equal(folha.match(/<row>/g).length, 5001)
+  assert.ok(folha.includes('Nome &amp; tal'))
+  assert.ok(folha.includes('<c><v>0</v></c><c t="inlineStr"><is><t xml:space="preserve">ação, "0" &lt;&amp;&gt;</t></is></c><c s="1"><v>46023</v></c><c s="2"><v>46023.5</v></c><c><v>12.5</v></c><c t="b"><v>1</v></c><c/>'.replaceAll('"0"', '&quot;0&quot;')))
+  assert.ok(folha.includes('>9007199254740993</t>'))
+
+  const banco = await (await DuckDBInstance.create()).connect()
+  await banco.run(`COPY (SELECT i AS n FROM range(1500) t(i)) TO '${join(pasta, 'py.parquet').replaceAll("'", "''")}' (FORMAT parquet)`)
+  banco.closeSync()
+  const py = await baixar({ codigo: 'tabela', tipo: 'python', formato: 'csv' })
+  assert.equal(py.bytes.toString().trimEnd().split('\r\n').length, 1501)
+  assert.equal(gravou, true)
+
+  for (const [corpo, mensagem] of [[{ codigo: 'DELETE FROM x', tipo: 'sql', formato: 'csv' }, /./], [{ codigo: 'SELECT 1', tipo: 'sql', formato: 'pdf' }, /CSV ou Excel/],
+    [{ codigo: 'SELECT 1 FROM range(1048576)', tipo: 'sql', formato: 'xlsx' }, /Baixe em CSV/]]) {
+    const { status, corpo: { erro } } = await pedir('/v1/consulta/arquivo', corpo)
+    assert.ok(status >= 400)
+    assert.match(erro.mensagem, mensagem)
+  }
+  assert.deepEqual(readdirSync(join(estado, 'lab')), [])
 })
 
 const interpretes = [...new Set([process.env.DADOS_PYTHON, 'python3', 'python'].filter(Boolean))]

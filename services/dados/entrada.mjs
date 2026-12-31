@@ -146,7 +146,7 @@ export async function abrirEntrada({ pasta: caminho, estado, log = console.error
       for (const camada of fonte.camadas) await gravarCamada(pasta, camada, linhas)
       for (const { arquivo } of outras.flatMap(outra => outra.camadas)) copyFileSync(join(pastaDa(atual.versao), arquivo), join(pasta, arquivo))
       const { id: chave, nome, esquemas } = fonte
-      writeFileSync(join(pasta, 'catalogo.json'), JSON.stringify({ fontes: [...outras, { id: chave, nome, esquemas, camadas, pipeline }], conceitos: [...outros, ...conceitos] }))
+      writeFileSync(join(pasta, 'catalogo.json'), JSON.stringify({ fontes: [...outras, { id: chave, nome, esquemas, camadas, pipeline, ...(fonte.python === true && { python: true }) }], conceitos: [...outros, ...conceitos] }))
       novo = await abrir(versao)
       if (novo.falhas.length) recusar(novo.falhas.join('\n').slice(0, 2000))
       registrar({ versao, fontes: { ...atual.fontes, [chave]: { resumo, conferido_em } } })

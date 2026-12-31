@@ -11,11 +11,11 @@ import { codigoDaEtapa, execucoes, rodar } from './execucoes.mjs'
 import { ErroDeDados } from './erro.mjs'
 import { abrirMotor } from './motor.mjs'
 import { abrirPonte } from './ponte.mjs'
-import { abrirPython } from './python.mjs'
+import { abrirPython, validarCodigo } from './python.mjs'
 import { abrirWorkspace } from './workspace.mjs'
 
 /** Só a ponte usa estas rotas, com a chave de envio. */
-const DA_PONTE = ['/v1/fontes', '/v1/ponte/*', '/v1/ponte/*/*']
+const DA_PONTE = ['/v1/fontes', '/v1/ponte/*', '/v1/ponte/*/*', '/v1/ponte/*/*/consulta']
 const HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i
 const LIMITE = 1024 * 1024
 const PACOTE = 16 * LIMITE
@@ -56,7 +56,8 @@ const consultas = celulas => celulas.filter(celula => celula.tipo === 'sql')
 const sqlDe = celulas => consultas(celulas).map(celula => celula.sql).join('\n;\n')
 
 /** Caminho, com `*` no lugar do identificador, e o que cada método faz. */
-function rotas(dados, workspace, python, ponte) {
+function rotas(dados, workspace, python, ponte, log) {
+  const fontePython = () => dados.motor.definicao.fontes.find(({ id, python }) => python === true && ponte.ligada(id))
   // Uma escolha feita durante a troca de versão não pode se perder: as duas mudam uma de cada vez.
   let vez = Promise.resolve()
   const naVez = acao => {
@@ -89,6 +90,7 @@ function rotas(dados, workspace, python, ponte) {
       ponte.entregue(pacote.fonte.id)
       return resultado
     } },
+    '/v1/ponte/*/*/consulta': { PUT: (fonte, corpo, _, pedido) => ponte.consulta(fonte, pedido, corpo, log) },
     '/v1/ponte/*/*': { PUT: (fonte, corpo, _, pedido) => ponte.respondeu(fonte, pedido, corpo) },
     '/v1/pipelines': { GET: doAgora(() => dados.motor.pipelines()) },
     '/v1/pipelines/*/execucoes': { GET: doAgora(fonte => execucoes(dados, ponte, fonte)) },
@@ -107,17 +109,21 @@ function rotas(dados, workspace, python, ponte) {
       return { ...resultado, ...conferidas(resultado.usa, desde) }
     }) },
     '/v1/python': { POST: doAgora(async ({ codigo }, desde) => {
-      if (!python) throw new ErroDeDados(409, 'python_desligado', 'O Python ainda não está ligado neste serviço.')
+      const fonte = python ? undefined : fontePython()
+      if (!python && !fonte) throw new ErroDeDados(409, 'python_desligado', 'O Python ainda não está ligado neste serviço.')
+      validarCodigo(codigo)
       const comecou = performance.now()
       const consultas = []
-      const { colunas, ...resultado } = await python(codigo, sql => { consultas.push(sql); return dados.motor.exportar(sql) })
+      const tabelas = dados.motor.usados(codigo, 'python').map(({ id }) => id)
+      const buscar = sql => { if (typeof sql === 'string') consultas.push(sql); return dados.motor.exportar(sql) }
+      const { colunas, ...resultado } = await (fonte ? ponte.python(fonte.id, codigo, buscar, tabelas) : python(codigo, buscar, tabelas))
       const usa = dados.motor.usados(consultas.join('\n;\n'))
       return { ...resultado, ...dados.motor.descrever(colunas, usa), ms: Math.round(performance.now() - comecou), ...conferidas(usa, desde) }
     }) },
     '/v1/contexto': { POST: doAgora(({ pergunta }) => dados.motor.contexto(pergunta)) },
     '/v1/workspace': { GET: () => {
       const { pastas, notebooks, arquivos } = workspace.listar()
-      return { python: Boolean(python), pastas, arquivos: arquivos.map(({ id, pasta, nome, tipo, alterado_em }) => ({ id, pasta, nome, tipo, alterado_em })), notebooks: notebooks.map(({ celulas, ...notebook }) => ({
+      return { python: Boolean(python || fontePython()), pastas, arquivos: arquivos.map(({ id, pasta, nome, tipo, alterado_em }) => ({ id, pasta, nome, tipo, alterado_em })), notebooks: notebooks.map(({ celulas, ...notebook }) => ({
         ...notebook, usa: dados.motor.usados(sqlDe(celulas)), perguntas: consultas(celulas).map(celula => celula.titulo).filter(Boolean)
       })) }
     } },
@@ -133,9 +139,9 @@ function rotas(dados, workspace, python, ponte) {
 /** Uma pasta pronta: nada chega de fora. */
 export const fixo = motor => ({ motor, conferida: () => undefined })
 
-/** `dados` é o motor de uma pasta pronta ou a entrada que recebe leituras. Só com `chave` o serviço aceita pacotes, e só com `python` ele roda código. */
+/** `dados` é o motor de uma pasta pronta ou a entrada que recebe leituras. Só com `chave` o serviço aceita pacotes, e `python` é a opção de execução local. */
 export function criarServidor(dados, workspace, { chave, python, ponte = abrirPonte(dados.conferida), log = console.error } = {}) {
-  const tabela = Object.entries(rotas(dados, workspace, python, ponte)).map(([caminho, metodos]) =>
+  const tabela = Object.entries(rotas(dados, workspace, python, ponte, log)).map(([caminho, metodos]) =>
     [new RegExp('^' + caminho.replaceAll('*', '([a-z0-9_.-]+)') + '$', 'i'), metodos, DA_PONTE.includes(caminho)])
   return createServer(async (req, res) => {
     const responder = (status, corpo) => {

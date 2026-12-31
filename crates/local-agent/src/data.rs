@@ -8,8 +8,8 @@ use std::time::Duration;
 const LIMIT: usize = 2 * 1024 * 1024;
 /// A 10 MiB file travels as base64.
 const FILE_LIMIT: usize = 14 * 1024 * 1024;
-/// The service stops the code after one minute; this leaves time for its answer.
-const PYTHON_TIME: Duration = Duration::from_secs(75);
+/// Spark may take two minutes in the source machine; this leaves time for the answer.
+const PYTHON_TIME: Duration = Duration::from_secs(135);
 
 /// What the app can ask of the folders, files and notebooks.
 #[derive(Deserialize)]

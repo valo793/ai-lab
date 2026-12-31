@@ -31,6 +31,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Thread, Timer
 
 NOME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PRAZO = 60
@@ -38,6 +39,7 @@ LIMITE = 40 * 1024 * 1024
 LIMITE_ARQUIVO = 10 * 1024 * 1024
 LIMITE_LISTA = 1000
 LIMITE_CODIGO = 1024 * 1024
+LIMITE_LINHA_PYTHON = 8 * 1024 * 1024
 UNIDADE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@-]*$")
 # Como o systemd marca o fim de uma execução (journalctl --catalog).
 TERMINOU, SAIU = "39f53479d3a045ac8e11786248231fbf", "98e322203f7a4ed290d09fe03c09fe15"
@@ -312,7 +314,7 @@ def descrever_pipeline(pipeline, conexoes):
     return descrita
 
 
-def montar(pacote, conexoes, parametros):
+def montar(pacote, conexoes, parametros, python=None):
     por_conexao = {}
     camadas = []
     for camada in pacote["camadas"]:
@@ -329,6 +331,9 @@ def montar(pacote, conexoes, parametros):
         for lidas in juntas.map(lambda item: TIPOS[conexoes[item[0]]["tipo"]](conexoes[item[0]], item[1], parametros), por_conexao.items()):
             linhas |= lidas
     fonte = pacote | {"camadas": camadas}
+    fonte.pop("python", None)
+    if python is not None:
+        fonte["python"] = True
     if "pipeline" in pacote:
         fonte["pipeline"] = descrever_pipeline(pacote["pipeline"], conexoes)
     return {"fonte": fonte, "linhas": linhas}
@@ -338,7 +343,7 @@ class SemServico(Falha):
     """O serviço não está no ar, ou a versão dele ainda não conhece a ponte."""
 
 
-def chamar(configuracao, chave, caminho, corpo=None):
+def chamar(configuracao, chave, caminho, corpo=None, prazo=PRAZO):
     if corpo is not None:
         corpo = gzip.compress(json.dumps(corpo, ensure_ascii=False).encode("utf-8"), compresslevel=1, mtime=0)
     pedido = urllib.request.Request(configuracao["destino"].rstrip("/") + caminho, data=corpo, method="GET" if corpo is None else "PUT")
@@ -348,7 +353,7 @@ def chamar(configuracao, chave, caminho, corpo=None):
         pedido.add_header("Content-Encoding", "gzip")
     try:
         # Sem proxy: o destino é local e a chave não pode passar por outro programa.
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(pedido, timeout=PRAZO) as resposta:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(pedido, timeout=prazo) as resposta:
             return json.load(resposta)
     except urllib.error.HTTPError as erro:
         try:
@@ -358,6 +363,50 @@ def chamar(configuracao, chave, caminho, corpo=None):
         raise (Falha if corpo else SemServico)(f"o serviço de dados recusou: {motivo}") from None
     except (OSError, http.client.HTTPException, ValueError) as erro:
         raise SemServico(f"o serviço de dados não respondeu ({type(erro).__name__})") from None
+
+
+def rodar_python(configuracao, chave, rota, pedido):
+    resultado = {"erro": "python_falhou"}
+    prazo = None
+    try:
+        python = configuracao["python"]
+        prazo = time.monotonic() + python.get("prazo", 120)
+        with subprocess.Popen(python["comando"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as processo:
+            relogio = Timer(max(0, prazo - time.monotonic()), processo.kill)
+            relogio.start()
+            try:
+                def enviar(mensagem):
+                    processo.stdin.write(json.dumps(mensagem, ensure_ascii=False).encode("utf-8") + b"\n")
+                    processo.stdin.flush()
+
+                enviar({"codigo": pedido["codigo"], "tabelas": pedido["tabelas"]})
+                while linha := processo.stdout.readline(LIMITE_LINHA_PYTHON + 1):
+                    if len(linha) > LIMITE_LINHA_PYTHON or not linha.endswith(b"\n"):
+                        break
+                    mensagem = json.loads(linha)
+                    if "fim" in mensagem:
+                        resultado = {"fim": mensagem["fim"]}
+                        break
+                    restante = prazo - time.monotonic()
+                    if restante <= 0:
+                        break
+                    consulta = {"consulta": mensagem["consulta"]}
+                    enviar(chamar(configuracao, chave, rota + "/consulta", consulta, prazo=restante))
+                else:
+                    if processo.wait(timeout=0.1) == 124:
+                        resultado = {"erro": "demorou"}
+            finally:
+                relogio.cancel()
+                processo.kill()
+    except Exception:  # noqa: BLE001 - o erro pode trazer código ou dados
+        pass
+    if prazo is not None and time.monotonic() >= prazo:
+        resultado = {"erro": "demorou"}
+    try:
+        chamar(configuracao, chave, rota, resultado)
+    except Exception:  # noqa: BLE001 - o erro pode trazer código ou dados
+        print("ponte: não consegui entregar o resultado do Python", file=sys.stderr, flush=True)
 
 
 def ligar(configuracao, chave, pacote, ler):
@@ -378,8 +427,12 @@ def ligar(configuracao, chave, pacote, ler):
                 arquivo = pedido["pedido"]
                 if not re.fullmatch(r"[a-f0-9-]+", arquivo["id"]):
                     raise Falha("pedido de arquivo inválido")
-                resultado = atender(pacote, configuracao["conexoes"], arquivo)
-                chamar(configuracao, chave, f"{rota}/{arquivo['id']}", resultado)
+                destino = f"{rota}/{arquivo['id']}"
+                if arquivo["acao"] == "python":
+                    Thread(target=rodar_python, args=(configuracao, chave, destino, arquivo), daemon=True).start()
+                else:
+                    resultado = atender(pacote, configuracao["conexoes"], arquivo)
+                    chamar(configuracao, chave, destino, resultado)
         except SemServico as erro:
             if avisado != str(erro):
                 print(f"ponte: {erro}; vou continuar tentando", file=sys.stderr, flush=True)
@@ -404,11 +457,20 @@ def main(argumentos):
         return 2
     try:
         configuracao = ler_json(caminhos[0])
+        python = configuracao.get("python")
+        if "python" in configuracao:
+            comando = python.get("comando") if isinstance(python, dict) else None
+            if (not isinstance(comando, list) or not comando or not comando[0]
+                    or not all(isinstance(arg, str) for arg in comando)):
+                raise Falha("python.comando precisa ser uma lista de argumentos")
+            prazo = python.get("prazo", 120)
+            if type(prazo) not in (int, float) or not 0 < prazo < float("inf"):
+                raise Falha("python.prazo precisa ser um número positivo")
         pasta = caminhos[0].parent
         pacote = ler_json(pasta / configuracao["pacote"])
 
         def ler():
-            return montar(pacote, configuracao["conexoes"], configuracao.get("parametros", {}))
+            return montar(pacote, configuracao["conexoes"], configuracao.get("parametros", {}), python)
 
         if conferir:
             for chave, itens in ler()["linhas"].items():

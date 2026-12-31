@@ -1,7 +1,7 @@
 import { DuckDBInstance } from '@duckdb/node-api'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -394,4 +394,126 @@ test('ponte.py lê na hora um SQLite em uso e os arquivos da automação, e volt
   assert.doesNotMatch(saida, /segredo|chave-de-teste|Nota fiscal|codigo|dados\.pdf|São Paulo/)
   processo.kill()
   await fim
+})
+
+const executarCodigo = async codigo => {
+  const resposta = await fetch(base + '/v1/python', {
+    method: 'POST', body: JSON.stringify({ codigo }), headers: { 'content-type': 'application/json' }
+  })
+  return { status: resposta.status, corpo: await resposta.json() }
+}
+const pythonLigado = async () => (await (await fetch(base + '/v1/workspace')).json()).python
+const consultarCodigo = (id, consulta, fonte = 'loja', headers = autorizado) =>
+  fetch(`${base}/v1/ponte/${fonte}/${id}/consulta`, {
+    method: 'PUT', body: gzipSync(JSON.stringify({ consulta })), headers: { ...headers, 'content-encoding': 'gzip' }
+  })
+
+test('a ponte autentica, valida e encerra pedidos Python por fonte e id', { timeout: 10_000 }, async () => {
+  await descer()
+  await subir(0, { validade: 60_000 })
+  const enviarFonte = python => enviar({ ...FONTE, python }, { 'vendas.itens': [{ valor: 1 }] })
+  await enviarFonte('true')
+  const { pedido: semPython } = await naEspera()
+  assert.equal(await pythonLigado(), false)
+  ponte.fechar()
+  await semPython
+  await enviarFonte(true)
+  const { pedido: espera } = await naEspera()
+  assert.equal(await pythonLigado(), true)
+  assert.equal((await executarCodigo(' ')).status, 400)
+  assert.equal((await executarCodigo('x'.repeat(100_001))).status, 413)
+
+  const codigo = 'spark.table("loja.vendas.itens")'
+  const feito = executarCodigo(codigo)
+  const { pedido } = await espera
+  assert.deepEqual(pedido, { id: pedido.id, acao: 'python', codigo, tabelas: ['loja.vendas.itens'] })
+  assert.equal((await executarCodigo(codigo)).status, 429)
+  assert.equal((await consultarCodigo('0000', 'SELECT 1')).status, 404)
+  assert.equal((await consultarCodigo(pedido.id, 'SELECT 1', 'outra')).status, 404)
+  assert.equal((await consultarCodigo(pedido.id, 'SELECT 1', 'loja', {})).status, 401)
+  assert.deepEqual(await (await consultarCodigo(pedido.id, 'SELECT valor FROM loja.vendas.itens')).json(),
+    { nomes: ['valor'], tipos: ['BIGINT'], valores: [['1']] })
+  assert.match((await (await consultarCodigo(pedido.id, 'DELETE FROM vendas.itens')).json()).erro, /só dá para consultar/)
+  await responderArquivo(pedido, { fim: { colunas: [] } })
+  assert.equal((await feito).corpo.erro.codigo, 'python_falhou')
+  assert.equal((await consultarCodigo(pedido.id, 'SELECT 1')).status, 404)
+  assert.deepEqual([(await executarCodigo('1')).status, await pythonLigado()], [504, true])
+
+  const { pedido: proximo } = await naEspera()
+  const interrompido = executarCodigo('1')
+  await proximo
+  ponte.fechar()
+  assert.equal((await interrompido).corpo.erro.codigo, 'ponte_desligada')
+  assert.equal(await pythonLigado(), false)
+})
+
+const pythonPandas = interpretes.find(({ nome, teste }) => teste.status === 0 &&
+  spawnSync(nome, ['-I', '-c', 'import pandas']).status === 0)?.nome
+test('ponte.py roda Python e lê a fonte ao vivo durante o código', {
+  skip: !pythonPandas && (bloqueado ? 'Python indisponível (EPERM)' : 'Python com pandas indisponível'),
+  timeout: 30_000
+}, async t => {
+  const banco = new DatabaseSync(join(pasta, 'origem.sqlite'))
+  t.after(() => banco.close())
+  banco.exec('CREATE TABLE itens (valor INTEGER); INSERT INTO itens VALUES (1)')
+  writeFileSync(join(pasta, 'pacote.json'), JSON.stringify({
+    ...FONTE, camadas: [{ ...FONTE.camadas[0], conexao: 'loja', tabelas: {
+      itens: { ...FONTE.camadas[0].tabelas.itens, consulta: 'SELECT valor FROM itens' }
+    } }]
+  }))
+  writeFileSync(join(pasta, 'chave'), CHAVE)
+  writeFileSync(join(pasta, 'config.json'), JSON.stringify({
+    destino: base, chave: 'chave', pacote: 'pacote.json',
+    conexoes: { loja: { tipo: 'sqlite', arquivo: join(pasta, 'origem.sqlite') } },
+    python: { comando: [pythonPandas, '-I', '-X', 'utf8', fileURLToPath(new URL('../executar.py', import.meta.url))], prazo: 8 }
+  }))
+  const processo = spawn(pythonPandas, [fileURLToPath(new URL('../ponte/ponte.py', import.meta.url)), 'config.json'], {
+    cwd: pasta, env: { ...process.env, PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1' }
+  })
+  let registro = ''
+  for (const canal of [processo.stdout, processo.stderr]) canal.setEncoding('utf8').on('data', parte => { registro += parte })
+  const saiu = new Promise(pronto => processo.once('close', pronto))
+  t.after(async () => { processo.kill(); await saiu })
+  const ate = async condicao => {
+    for (let i = 0; i < 140; i++) {
+      if (await condicao()) return
+      await pausa(50)
+    }
+    assert.fail(registro)
+  }
+  await ate(async () => { await consultar(); return pythonLigado() })
+
+  const sinal = join(pasta, 'iniciou'), liberar = join(pasta, 'liberar')
+  const feito = executarCodigo([
+    'import time', 'from pathlib import Path', 'from ailab import tabela',
+    'df = tabela("loja.vendas.itens")', 'print("quantidade:", len(df))',
+    `Path(${JSON.stringify(sinal)}).touch()`,
+    `while not Path(${JSON.stringify(liberar)}).exists(): time.sleep(0.01)`, 'df'
+  ].join('\n'))
+  await ate(() => existsSync(sinal))
+  assert.equal((await executarCodigo('1')).status, 429)
+  banco.exec('UPDATE itens SET valor = 2')
+  assert.deepEqual((await consultar()).linhas, [[2]])
+  writeFileSync(liberar, '')
+  const { status, corpo } = await feito
+  assert.equal(status, 200)
+  assert.deepEqual([corpo.linhas, corpo.saida], [[[1]], 'quantidade: 1\n'])
+
+  const caiu = await executarCodigo('import os\nos._exit(1)')
+  assert.deepEqual([caiu.status, caiu.corpo.erro.codigo], [502, 'python_falhou'])
+  const atrasou = await executarCodigo('import time\ntime.sleep(60)')
+  assert.deepEqual([atrasou.status, atrasou.corpo.erro.codigo], [504, 'demorou'])
+  const grande = await executarCodigo('import os, __main__\nos.write(__main__.envia.fileno(), b"x" * (8 * 1024 * 1024 + 1))')
+  assert.deepEqual([grande.status, grande.corpo.erro.codigo], [502, 'python_falhou'])
+  assert.equal(await pythonLigado(), true)
+  processo.kill()
+  await saiu
+  await ate(async () => !await pythonLigado())
+})
+
+test('executar.py usa Spark sob demanda, preserva tipos e limita o resultado', {
+  skip: !pythonPandas && (bloqueado ? 'Python indisponível (EPERM)' : 'Python com pandas indisponível')
+}, () => {
+  const resultado = spawnSync(pythonPandas, ['-B', '-I', '-X', 'utf8', fileURLToPath(new URL('spark_teste.py', import.meta.url))], { encoding: 'utf8' })
+  assert.equal(resultado.status, 0, resultado.error?.message ?? resultado.stderr)
 })

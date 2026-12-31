@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { ErroDeDados } from './erro.mjs'
+import { consultarPython, fimValido, pythonDemorou, pythonFalhou } from './python.mjs'
 
 const semPonte = () => new ErroDeDados(503, 'ponte_desligada', 'A ligação com a máquina da automação não está no ar agora.')
 const semPrazo = () => new ErroDeDados(504, 'ponte_atrasada', 'A origem demorou demais para responder.')
@@ -8,6 +9,7 @@ const semPrazo = () => new ErroDeDados(504, 'ponte_atrasada', 'A origem demorou 
 export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, validade = 2_000 } = {}) {
   // A validade evita repetir a leitura da fonte para cada pedido de uma tela.
   const pontes = new Map()
+  const codigos = new Map()
   const terminar = ponte => { ponte.leitura?.fim(); delete ponte.leitura }
   const falharArquivos = ponte => { for (const arquivo of ponte.arquivos.splice(0)) arquivo.falhar(semPonte()) }
 
@@ -16,6 +18,7 @@ export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, valida
     clearTimeout(ponte.inativa)
     terminar(ponte)
     falharArquivos(ponte)
+    ponte.python?.falhar(semPonte())
   }
 
   function acordar(ponte) {
@@ -24,6 +27,10 @@ export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, valida
     const arquivo = ponte.arquivos[0]
     if (arquivo && !arquivo.enviado) {
       arquivo.enviado = true
+      if (arquivo.buscar) {
+        ponte.arquivos.shift()
+        arquivo.entregar()
+      }
       ponte.chamar({ ler: false, pedido: arquivo.pedido })
     }
   }
@@ -54,10 +61,37 @@ export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, valida
     clearTimeout(relogio)
   }
 
+  async function solicitar(ponte, pedido, buscar) {
+    const { promise, resolve: pronto, reject: falhar } = Promise.withResolvers()
+    const arquivo = { pedido, pronto, falhar, buscar }
+    let relogio = setTimeout(() => falhar(semPrazo()), limite)
+    if (buscar) {
+      ponte.python = arquivo
+      arquivo.entregar = () => {
+        codigos.set(pedido.id, arquivo)
+        clearTimeout(relogio)
+        relogio = setTimeout(() => falhar(pythonDemorou(130)), 130_000)
+      }
+    }
+    ponte.arquivos.push(arquivo)
+    acordar(ponte)
+    try { return await promise } finally {
+      clearTimeout(relogio)
+      if (buscar) {
+        codigos.delete(pedido.id)
+        delete ponte.python
+      }
+      const i = ponte.arquivos.indexOf(arquivo)
+      if (i !== -1) ponte.arquivos.splice(i, 1)
+      acordar(ponte)
+    }
+  }
   return {
+    ligada(fonte) { const ponte = pontes.get(fonte); return Boolean(ponte && !ponte.desligada) },
     esperar(fonte, conexao) {
       let ponte = pontes.get(fonte)
       if (!ponte) pontes.set(fonte, ponte = { arquivos: [] })
+      delete ponte.desligada
       ponte.chamar?.({ ler: false })
       clearTimeout(ponte.inativa)
       ponte.inativa = setTimeout(() => soltar(fonte, ponte), espera + limite).unref()
@@ -89,20 +123,26 @@ export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, valida
     async arquivo(fonte, acao, etapa, caminho) {
       const ponte = pontes.get(fonte)
       if (!ponte) throw semPonte()
-      const { promise, resolve: pronto, reject: falhar } = Promise.withResolvers()
-      const pedido = { id: randomUUID(), acao, etapa, caminho }
-      const arquivo = { pedido, pronto, falhar }
-      ponte.arquivos.push(arquivo)
-      const relogio = setTimeout(() => falhar(semPrazo()), limite)
-      acordar(ponte)
-      try { return await promise } finally {
-        clearTimeout(relogio)
-        const i = ponte.arquivos.indexOf(arquivo)
-        if (i !== -1) ponte.arquivos.splice(i, 1)
-        acordar(ponte)
-      }
+      return solicitar(ponte, { id: randomUUID(), acao, etapa, caminho })
+    },
+    async python(fonte, codigo, buscar, tabelas = []) {
+      const ponte = pontes.get(fonte)
+      if (!ponte || ponte.desligada) throw semPonte()
+      if (ponte.python) throw new ErroDeDados(429, 'ocupado', 'Já há um código Python rodando nesta fonte. Espere terminar.')
+      return solicitar(ponte, { id: randomUUID(), acao: 'python', codigo, tabelas }, buscar)
+    },
+    consulta(fonte, id, { consulta }, log) {
+      const codigo = codigos.get(id)
+      if (!codigo || pontes.get(fonte)?.python !== codigo) throw new ErroDeDados(404, 'nao_encontrado', 'Este código Python não está rodando nesta fonte.')
+      return consultarPython(codigo.buscar, consulta, log)
     },
     respondeu(fonte, id, corpo) {
+      const codigo = codigos.get(id)
+      if (codigo && pontes.get(fonte)?.python === codigo) {
+        if (corpo.erro === 'demorou') codigo.falhar(pythonDemorou())
+        else if (corpo.erro || !fimValido(corpo.fim)) codigo.falhar(pythonFalhou())
+        else codigo.pronto(corpo.fim)
+      }
       const arquivo = pontes.get(fonte)?.arquivos[0]
       if (arquivo?.enviado && arquivo.pedido.id === id) arquivo.pronto(corpo)
       return { recebido: true }
@@ -115,9 +155,11 @@ export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, valida
     },
     fechar() {
       for (const ponte of pontes.values()) {
+        ponte.desligada = true
         terminar(ponte)
         ponte.chamar?.({ ler: false })
         falharArquivos(ponte)
+        ponte.python?.falhar(semPonte())
       }
     }
   }

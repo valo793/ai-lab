@@ -19,7 +19,7 @@ No PowerShell, defina antes `$env:DADOS_PASTA` e `$env:PORT`. O exemplo também 
 
 ## Rodar Python
 
-Python vem desligado. Para ligar, aponte `DADOS_PYTHON` para um executável com o pandas instalado, por exemplo `DADOS_PYTHON=python`. O código lê os dados pelo módulo `ailab`:
+Para ligar o Python local, aponte `DADOS_PYTHON` para um executável com o pandas instalado, por exemplo `DADOS_PYTHON=python`. O código lê os dados pelo módulo `ailab`:
 
 ```python
 import ailab
@@ -31,7 +31,34 @@ gastos.groupby("conta").valor_reais.sum()
 
 As duas funções devolvem um DataFrame. O último valor do código vira a tabela do resultado, e o que ele imprime aparece acima.
 
-> **O código roda com as permissões do serviço.** Ele alcança os arquivos e a rede que o serviço alcança, então ligue o Python só no seu computador e com código que você leu. O processo recebe um ambiente limpo e para em 60 segundos, mas isso não é isolamento. A imagem Docker não traz Python.
+> **O Python local roda com as permissões do serviço.** Ele alcança os arquivos e a rede que o serviço alcança, então ligue só no seu computador e com código que você leu. O processo recebe um ambiente limpo e para em 60 segundos, mas isso não é isolamento. A imagem Docker do serviço não traz Python.
+
+### Na máquina da fonte, com Spark
+
+Sem `DADOS_PYTHON`, o código roda pela [ponte](#ler-fontes-reais), num contêiner isolado na máquina da fonte. Lá o código também tem o `spark`:
+
+```python
+gastos = spark.table("financas.dia_a_dia.gastos")
+gastos.groupBy("conta").sum("valor_reais")
+```
+
+`spark.sql` aceita os mesmos endereços. A sessão abre no primeiro uso, o que leva alguns segundos. Monte a imagem na raiz do repositório:
+
+```bash
+docker build -f services/dados/python/Dockerfile -t ai-lab-python .
+```
+
+E acrescente à configuração da ponte:
+
+```json
+"python": {
+  "comando": ["docker", "run", "--rm", "-i", "--init", "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp:size=1g",
+    "--memory", "3g", "--cpus", "2", "--pids-limit", "512", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "ai-lab-python"],
+  "prazo": 120
+}
+```
+
+O contêiner não tem rede, pastas nem senhas: só recebe as tabelas que o código pedir, e a ponte repassa os pedidos. Roda um código por vez, e as leituras ao vivo continuam enquanto isso.
 
 ## Ler fontes reais
 
@@ -136,7 +163,7 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 | `DADOS_PASTA` | Pasta pronta, com o `catalogo.json`. |
 | `DADOS_ENTRADA` | Pasta onde o serviço guarda a última leitura de cada fonte. Use esta ou `DADOS_PASTA`. |
 | `DADOS_CHAVE_ARQUIVO` | Arquivo com a chave de envio, de pelo menos 32 caracteres. Obrigatória com `DADOS_ENTRADA`. |
-| `DADOS_PYTHON` | Executável do Python. Sem ela, só há SQL. Veja [Rodar Python](#rodar-python). |
+| `DADOS_PYTHON` | Executável do Python local. Tem prioridade sobre a execução pela ponte. Veja [Rodar Python](#rodar-python). |
 | `DADOS_MEMORIA` | Quanto o DuckDB pode usar. O padrão é `512MB`. |
 | `DADOS_ESTADO` | Pasta onde ficam as escolhas da pessoa (`decisoes.json`) e o workspace (`workspace.sqlite`). O padrão é o nome da pasta de dados com `-estado` no fim. Deixe fora da pasta de dados. |
 | `PORT` e `DADOS_ENDERECO` | Porta e endereço do serviço. O padrão é `127.0.0.1:8080`. |
@@ -146,8 +173,9 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 | Rota | Resposta |
 | --- | --- |
 | `GET /health` | Indica se o serviço está no ar. |
-| `GET /v1/ponte/{fonte}` | A ponte espera aqui por até 25 segundos. `ler: true` pede uma leitura e `pedido` solicita listar ou abrir arquivos. Exige `Authorization: Bearer <chave>`. |
-| `PUT /v1/ponte/{fonte}/{pedido}` | Entrega o resultado do pedido de arquivo ou `{"erro": "…"}`. Exige a mesma chave e o corpo em gzip. |
+| `GET /v1/ponte/{fonte}` | A ponte espera aqui por até 25 segundos. `ler: true` pede uma leitura e `pedido` solicita uma operação, inclusive rodar Python. Exige `Authorization: Bearer <chave>`. |
+| `PUT /v1/ponte/{fonte}/{pedido}` | Entrega o resultado do pedido. O Python envia `{"fim": {...}}` ou `{"erro": "demorou"}` ou `{"erro": "python_falhou"}`. Exige a mesma chave e o corpo em gzip. |
+| `PUT /v1/ponte/{fonte}/{pedido}/consulta` | Recebe `{"consulta": "…"}` enquanto o Python roda e devolve as colunas ou `{"erro": "…"}`. Exige a mesma chave e o corpo em gzip. |
 | `PUT /v1/fontes` | Troca a leitura de uma fonte. Exige a mesma chave e o corpo em gzip. |
 | `GET /v1/catalogo` | Catálogos, schemas e tabelas. |
 | `GET /v1/pipelines` | Pipelines por fonte, com etapas e tabelas, endereços completos e contagem de linhas. |
@@ -159,7 +187,7 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 | `GET /v1/itens/{id}` | Um conceito ou uma tabela, com colunas, 20 linhas de amostra, a linhagem e onde é usado. |
 | `PUT /v1/itens/{id}/decisao` | Guarda a escolha enviada em `{"opcao": "…"}`. |
 | `POST /v1/consulta` | Roda o `{"sql": "…"}` e devolve até 1.000 linhas, com os conceitos e as tabelas que ele usa. |
-| `POST /v1/python` | Roda o `{"codigo": "…"}` e devolve a tabela, o que foi impresso e o erro com a linha. Responde 409 se o Python estiver desligado. |
+| `POST /v1/python` | Roda localmente ou na ponte de uma fonte ligada. Recebe o `{"codigo": "…"}` e devolve a tabela, o que foi impresso e o erro com a linha. Responde 409 se o Python estiver desligado. |
 | `POST /v1/contexto` | Descreve tabelas, campos e regras para um modelo escrever o SQL da `{"pergunta": "…"}`. Leva nomes e valores que se repetem, nunca linhas inteiras. |
 | `GET /v1/workspace` | Pastas, arquivos, resumo dos notebooks e se há Python. |
 | `POST /v1/pastas`, `PUT` e `DELETE /v1/pastas/{id}` | Cria, muda e apaga pastas. Só uma pasta vazia pode ser apagada. |

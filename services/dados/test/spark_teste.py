@@ -76,13 +76,14 @@ class Sessao:
 
     def falhar(self):
         erro = type('FalhaSpark', (Exception,), {'__module__': 'pyspark.sql'})
-        raise erro('Mensagem útil\\n\\nJVM stacktrace:\\n   at java.exemplo')
+        raise erro('Mensagem útil SQLSTATE: 42703;\\nplano\\n\\nJVM stacktrace:\\n   at java.exemplo')
 
 
 class SparkSession:
     builder = Sessao()
     builder.opcoes = {}
 """, encoding='utf-8')
+    (pacote / 'logger.py').write_text("import logging\n\nPySparkLogger = logging\n")
     sys.path.insert(0, pasta)
     from pyspark.sql import SparkSession
 

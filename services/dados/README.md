@@ -58,7 +58,7 @@ E acrescente à configuração da ponte:
 }
 ```
 
-O contêiner não tem rede, pastas nem senhas: só recebe as tabelas que o código pedir, e a ponte repassa os pedidos. Roda um código por vez, e as leituras ao vivo continuam enquanto isso.
+O contêiner não tem rede, pastas nem senhas: só recebe as tabelas que o código pedir, e a ponte repassa os pedidos. Roda um código por vez; os outros esperam até um minuto pela vez. As leituras ao vivo continuam enquanto isso.
 
 ## Ler fontes reais
 

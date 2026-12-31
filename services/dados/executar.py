@@ -119,6 +119,10 @@ class Spark:
                             .config('spark.sql.execution.arrow.pyspark.enabled', 'true')
                             .getOrCreate())
             self._sessao.sparkContext.setLogLevel('ERROR')
+            # O mesmo erro já volta como resposta; aqui ele sairia de novo, com a pilha inteira.
+            from pyspark.logger import PySparkLogger
+            for nome in ('DataFrameQueryContextLogger', 'SQLQueryContextLogger'):
+                PySparkLogger.getLogger(nome).disabled = True
         return self._sessao
 
     def table(self, nome):
@@ -221,7 +225,7 @@ def explicar(erro):
         mensagem = str(erro)
         if mensagem.startswith('An error occurred while calling ') and '\n' in mensagem:
             mensagem = mensagem.split('\n', 1)[1].lstrip(': ')
-        texto = re.split(r'\n\s*(?:JVM stacktrace:|at |== SQL|== DataFrame)', mensagem, maxsplit=1)[0].strip()
+        texto = re.split(r'\s*SQLSTATE: |\n\s*(?:JVM stacktrace:|at |== SQL|== DataFrame)', mensagem, maxsplit=1)[0].strip()
     return (f'Linha {onde[-1]}: ' if onde else '') + texto[:2000]
 
 

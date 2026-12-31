@@ -6,7 +6,7 @@ const semPonte = () => new ErroDeDados(503, 'ponte_desligada', 'A ligação com 
 const semPrazo = () => new ErroDeDados(504, 'ponte_atrasada', 'A origem demorou demais para responder.')
 
 /** A ponte liga ao serviço e espera pedidos de leitura ou de arquivo. */
-export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, validade = 2_000 } = {}) {
+export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, validade = 2_000, paciencia = 60_000 } = {}) {
   // A validade evita repetir a leitura da fonte para cada pedido de uma tela.
   const pontes = new Map()
   const codigos = new Map()
@@ -128,8 +128,20 @@ export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, valida
     async python(fonte, codigo, buscar, tabelas = []) {
       const ponte = pontes.get(fonte)
       if (!ponte || ponte.desligada) throw semPonte()
-      if (ponte.python) throw new ErroDeDados(429, 'ocupado', 'Já há um código Python rodando nesta fonte. Espere terminar.')
-      return solicitar(ponte, { id: randomUUID(), acao: 'python', codigo, tabelas }, buscar)
+      // Um código por vez: os outros esperam a sua vez, na ordem em que chegaram.
+      const anterior = Promise.resolve(ponte.vez)
+      const { promise: acabou, resolve: acabar } = Promise.withResolvers()
+      ponte.vez = anterior.then(() => acabou)
+      let relogio
+      const demorou = new Promise(pronto => { relogio = setTimeout(pronto, paciencia, true) })
+      try {
+        if (await Promise.race([anterior, demorou])) throw new ErroDeDados(429, 'ocupado', 'Outro código ainda está rodando. Tente de novo daqui a pouco.')
+        if (pontes.get(fonte) !== ponte || ponte.desligada) throw semPonte()
+        return await solicitar(ponte, { id: randomUUID(), acao: 'python', codigo, tabelas }, buscar)
+      } finally {
+        clearTimeout(relogio)
+        acabar()
+      }
     },
     consulta(fonte, id, { consulta }, log) {
       const codigo = codigos.get(id)

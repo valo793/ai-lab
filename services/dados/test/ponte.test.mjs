@@ -410,7 +410,7 @@ const consultarCodigo = (id, consulta, fonte = 'loja', headers = autorizado) =>
 
 test('a ponte autentica, valida e encerra pedidos Python por fonte e id', { timeout: 10_000 }, async () => {
   await descer()
-  await subir(0, { validade: 60_000 })
+  await subir(0, { validade: 60_000, paciencia: 2000 })
   const enviarFonte = python => enviar({ ...FONTE, python }, { 'vendas.itens': [{ valor: 1 }] })
   await enviarFonte('true')
   const { pedido: semPython } = await naEspera()
@@ -427,7 +427,7 @@ test('a ponte autentica, valida e encerra pedidos Python por fonte e id', { time
   const feito = executarCodigo(codigo)
   const { pedido } = await espera
   assert.deepEqual(pedido, { id: pedido.id, acao: 'python', codigo, tabelas: ['loja.vendas.itens'] })
-  assert.equal((await executarCodigo(codigo)).status, 429)
+  const naFila = executarCodigo('2')
   assert.equal((await consultarCodigo('0000', 'SELECT 1')).status, 404)
   assert.equal((await consultarCodigo(pedido.id, 'SELECT 1', 'outra')).status, 404)
   assert.equal((await consultarCodigo(pedido.id, 'SELECT 1', 'loja', {})).status, 401)
@@ -437,6 +437,11 @@ test('a ponte autentica, valida e encerra pedidos Python por fonte e id', { time
   await responderArquivo(pedido, { fim: { colunas: [] } })
   assert.equal((await feito).corpo.erro.codigo, 'python_falhou')
   assert.equal((await consultarCodigo(pedido.id, 'SELECT 1')).status, 404)
+  const { pedido: segundo } = await esperar()
+  assert.equal(segundo.codigo, '2')
+  assert.equal((await executarCodigo('3')).status, 429)
+  await responderArquivo(segundo, { fim: { colunas: [], linhas: [], cortado: false, saida: 'dois' } })
+  assert.equal((await naFila).corpo.saida, 'dois')
   assert.deepEqual([(await executarCodigo('1')).status, await pythonLigado()], [504, true])
 
   const { pedido: proximo } = await naEspera()
@@ -491,13 +496,14 @@ test('ponte.py roda Python e lê a fonte ao vivo durante o código', {
     `while not Path(${JSON.stringify(liberar)}).exists(): time.sleep(0.01)`, 'df'
   ].join('\n'))
   await ate(() => existsSync(sinal))
-  assert.equal((await executarCodigo('1')).status, 429)
+  const naFila = executarCodigo('1')
   banco.exec('UPDATE itens SET valor = 2')
   assert.deepEqual((await consultar()).linhas, [[2]])
   writeFileSync(liberar, '')
   const { status, corpo } = await feito
   assert.equal(status, 200)
   assert.deepEqual([corpo.linhas, corpo.saida], [[[1]], 'quantidade: 1\n'])
+  assert.equal((await naFila).corpo.saida, '1\n')
 
   const caiu = await executarCodigo('import os\nos._exit(1)')
   assert.deepEqual([caiu.status, caiu.corpo.erro.codigo], [502, 'python_falhou'])

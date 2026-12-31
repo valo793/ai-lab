@@ -15,7 +15,7 @@ const Waiting = ({ failure, retry }: { failure: string; retry: () => void }) => 
 type Place = { port: DataPort; source: string; stage: PipelineStage }
 
 function StageCode({ port, source, stage }: Place) {
-  const { data, ...answer } = useAnswer(() => port.code(source, stage.id), 'Não foi possível ler o código.')
+  const { data, ...answer } = useAnswer(() => port.code(source, stage.id), 'Não foi possível ler o código.', { of: port, as: `codigo ${source} ${stage.id}` })
   const [at, setAt] = useState(0)
   if (!data) return <Waiting {...answer} />
   const file = data[at]
@@ -56,7 +56,7 @@ function OpenFile({ port, source, stage, file, onClose }: Place & { file: StageF
 
 function StageFiles(place: Place) {
   const { port, source, stage } = place
-  const { data, ...answer } = useAnswer(() => port.files(source, stage.id), 'Não foi possível ver os arquivos desta etapa.')
+  const { data, ...answer } = useAnswer(() => port.files(source, stage.id), 'Não foi possível ver os arquivos desta etapa.', { of: port, as: `arquivos ${source} ${stage.id}` })
   const [opened, setOpened] = useState<StageFile>()
   if (opened) return <OpenFile {...place} file={opened} onClose={() => setOpened(undefined)} />
   if (!data) return <Waiting {...answer} />

@@ -118,7 +118,7 @@ it('a altura dos passos é a que cabe neles até a pessoa mudar, e fica guardada
   cleanup()
   await open(all)
   expect(bar()).toHaveAttribute('aria-valuenow', '35')
-  expect(screen.getByRole('separator', { name: 'Dividir código e resultado' })).toHaveAttribute('aria-valuenow', '46')
+  expect(await screen.findByRole('separator', { name: 'Dividir código e resultado' })).toHaveAttribute('aria-valuenow', '46')
   fireEvent.doubleClick(bar())
   expect(bar()).not.toHaveAttribute('aria-valuenow')
 })

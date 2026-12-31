@@ -243,6 +243,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 }
 
 /* Letras que chegam como sinais japoneses */
+/* O mouse vê só o botão: um clique em cima de uma letra que a animação troca se perderia. */
+.decoded { pointer-events: none; }
 .decoded .glyph { position: relative; color: transparent; }
 .decoded .glyph[data-sign]::after { content: attr(data-sign); position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(.82); color: #d3a9bf; font-family: 'Yu Gothic UI', 'Meiryo', sans-serif; font-weight: 400; }
 .decoded .glyph[data-settled] { color: inherit; animation: settle .22s var(--ease); }

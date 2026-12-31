@@ -22,6 +22,7 @@ function contextoFalso() {
 }
 
 function quadrosControlados(reduzirMovimento = false) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   let proximo = 0
   const pendentes = new Map<number, FrameRequestCallback>()
   vi.stubGlobal('matchMedia', (consulta: string) => ({ matches: reduzirMovimento && consulta === '(prefers-reduced-motion: reduce)' }))
@@ -35,6 +36,7 @@ function quadrosControlados(reduzirMovimento = false) {
     cancelar,
     pendentes,
     avancar(agora: number) {
+      vi.runOnlyPendingTimers()
       const callbacks = [...pendentes.values()]
       pendentes.clear()
       callbacks.forEach(callback => callback(agora))
@@ -42,7 +44,7 @@ function quadrosControlados(reduzirMovimento = false) {
   }
 }
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 it('desenha poucas letras grandes no início e muitas pequenas no detalhe máximo', () => {
   const letras = contextoFalso()
@@ -109,7 +111,7 @@ it('mantém o mesmo desenho entre quadros com reduzir movimento', () => {
 it('cancela o quadro pendente ao desmontar a estrela', () => {
   const quadros = quadrosControlados()
   const { unmount } = render(<LetterStar />)
-  quadros.avancar(100)
+  vi.runOnlyPendingTimers()
   expect(quadros.pendentes.size).toBe(1)
   const [pendente] = quadros.pendentes.keys()
 
@@ -117,6 +119,22 @@ it('cancela o quadro pendente ao desmontar a estrela', () => {
 
   expect(quadros.cancelar).toHaveBeenCalledWith(pendente)
   expect(quadros.pendentes.size).toBe(0)
+})
+
+it('não desenha nem pede quadros seguidos enquanto está escondida', () => {
+  const quadros = quadrosControlados()
+  const letras = contextoFalso()
+  const visivel = vi.fn(() => false)
+  HTMLCanvasElement.prototype.checkVisibility = visivel
+  render(<LetterStar />)
+  quadros.avancar(100)
+  expect(letras()).toEqual([])
+  vi.advanceTimersByTime(499)
+  expect(quadros.pendentes.size).toBe(0)
+  visivel.mockReturnValue(true)
+  quadros.avancar(700)
+  expect(letras().length).toBeGreaterThan(0)
+  Reflect.deleteProperty(HTMLCanvasElement.prototype, 'checkVisibility')
 })
 
 it('refina a estrela da abertura sem voltar atrás e só conclui quando o modelo está pronto', () => {

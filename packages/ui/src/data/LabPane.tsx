@@ -178,7 +178,7 @@ function Run({ run, open, onTable }: { run: LabRun; open: boolean; onTable: (id:
 
 /** Keyed by the last run, so it reads the list again when something happens. */
 function Runs({ port, id, onTable }: { port: LabPort; id: string; onTable: (id: string) => void }) {
-  const { data, failure, retry } = useAnswer(() => port.runs(id), 'Não foi possível ver as execuções.')
+  const { data, failure, retry } = useAnswer(() => port.runs(id), 'Não foi possível ver as execuções.', { of: port, as: `execucoes ${id}` })
   if (failure) return <div className="data-failure"><Notice>{failure}</Notice><button type="button" className="button-outline" onClick={retry}>Tentar de novo</button></div>
   if (!data) return <p className="muted data-loading" role="status">Abrindo…</p>
   return data.length ? <div className="runs">{data.map((run, at) => <Run key={run.id} run={run} open={at === 0} onTable={onTable} />)}</div> : <p className="muted">Ela ainda não rodou.</p>

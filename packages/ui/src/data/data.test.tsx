@@ -152,6 +152,22 @@ it('uma resposta atrasada não troca o item que a pessoa abriu depois', async ()
   expect(await screen.findByRole('heading', { name: 'Receitas', level: 1 })).toBeVisible()
 })
 
+it('uma tabela já vista aparece na hora enquanto é lida de novo, e sai se a leitura falhar', async () => {
+  let again = async () => spending
+  open(createPort({ item: id => id === gastos ? again() : Promise.resolve({ ...spending, id, nome: 'Receitas' }) }))
+  await userEvent.click(screen.getByRole('button', { name: 'Catálogo' }))
+  await screen.findByRole('heading', { name: 'Gastos', level: 1 })
+  await userEvent.click(screen.getByRole('button', { name: 'receitas' }))
+  await screen.findByRole('heading', { name: 'Receitas', level: 1 })
+  let fail!: (reason: unknown) => void
+  again = () => new Promise((_, reject) => { fail = reject })
+  await userEvent.click(screen.getByRole('button', { name: /^gastos/ }))
+  expect(screen.getByRole('heading', { name: 'Gastos', level: 1 })).toBeVisible()
+  fail({ message: 'A fonte não respondeu' })
+  expect(await screen.findByRole('alert')).toHaveTextContent('A fonte não respondeu')
+  expect(screen.queryByRole('heading', { name: 'Gastos', level: 1 })).toBeNull()
+})
+
 it('o rascunho da conversa continua lá depois de olhar os dados', async () => {
   open(createPort())
   await userEvent.type(screen.getByRole('textbox', { name: 'Tarefa' }), 'meu rascunho')
@@ -281,6 +297,22 @@ it('mostra o código, os arquivos e as tabelas de cada etapa', async () => {
   await userEvent.click(screen.getByRole('tab', { name: 'Tabelas' }))
   await userEvent.click(await screen.findByRole('button', { name: new RegExp(transactions) }))
   expect(await within(pane()).findByRole('heading', { name: 'transactions' })).toBeVisible()
+})
+
+it('voltar a uma etapa mostra na hora os arquivos já vistos e troca pelos novos', async () => {
+  let answer!: (files: StageFiles) => void
+  const slow = new Promise<StageFiles>(resolve => { answer = resolve })
+  const seen = { pasta: '/dados/bronze', itens: [file], cortado: false }
+  const files = vi.fn<DataPort['files']>().mockResolvedValueOnce(seen).mockResolvedValueOnce({ ...seen, pasta: '/dados/gold' }).mockReturnValueOnce(slow)
+  await openPipeline({ files })
+  await openFiles(/^Bronze/)
+  await screen.findByText('/dados/bronze')
+  await openFiles(/^Gold/)
+  await screen.findByText('/dados/gold')
+  await openFiles(/^Bronze/)
+  expect(screen.getByText('/dados/bronze')).toBeVisible()
+  answer({ ...seen, itens: [{ ...file, caminho: 'novo', titulo: 'novo.csv' }] })
+  expect(await screen.findByRole('button', { name: /novo\.csv/ })).toBeVisible()
 })
 
 it('a resposta atrasada de uma etapa não entra no lugar da que está na tela', async () => {

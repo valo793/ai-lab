@@ -4,6 +4,7 @@ import { Select } from '../controls'
 import { Icon } from '../conversation'
 import { count } from '../data/format'
 import { Markdown } from '../Markdown'
+import { ResultCard } from './ResultCard'
 import { LetterStar, Mark } from '../Star'
 import { Writing } from './AskBar'
 import type { CodeFile } from './contract'
@@ -37,6 +38,7 @@ export function Assistant({ file, ask, focus, onClose }: { file: CodeFile; ask: 
           <p><strong>{fileName(file)}</strong><small data-failed={turn.change.failed && !turn.change.undone || undefined}>{turn.change.undone ? 'Desfeito' :
             turn.change.failed ? 'Escrevi, mas ainda não roda' : turn.change.rows === undefined ? 'Rodou' : `Rodou, ${count(turn.change.rows, 'linha', 'linhas')}`}</small></p>
           {turn === last && !pending && <button type="button" className="button-quiet" title="Voltar ao que estava" onClick={() => ask.undo(file.id, turn)}><Icon name="undo" />Desfazer</button>}</div>}
+        {turn.change?.data && !turn.change.undone && <ResultCard title={turn.change.title} data={turn.change.data} view={/gr[áa]fico/i.test(turn.text) ? 'chart' : undefined} />}
         {turn.failure && <div className="assistant-failure" role="alert"><p>{turn.failure}</p>
           {at === turns.length - 1 && <button type="button" className="button-outline" onClick={() => void ask.ask(file.id, turn.text, turn.error)}>Tentar de novo</button>}</div>}
       </article>)}

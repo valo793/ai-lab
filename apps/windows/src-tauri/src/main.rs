@@ -6,7 +6,7 @@ mod simulated;
 mod update;
 
 use local_agent::{
-    analyst::{self, Answer, Question},
+    analyst::{self, Answer, Language, Lookup, Question},
     conversations::{Conversations, Draft, Page, Saved},
     data::{Data, Export, Pipelines, Workspace},
     model::{CustomModels, DataPolicy, HttpClient, ModelClient, ModelInfo},
@@ -17,7 +17,9 @@ use local_agent::{
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -254,6 +256,7 @@ struct Started {
 
 #[tauri::command(rename_all = "snake_case")]
 async fn start_task(
+    app: AppHandle,
     state: State<'_, App>,
     tunnels: State<'_, Tunnels>,
     session_id: String,
@@ -262,9 +265,12 @@ async fn start_task(
     effort: Option<String>,
     data_exposure_accepted: Option<bool>,
     attachments: Option<Vec<local_agent::attachments::Attachment>>,
+    today: Option<String>,
 ) -> Reply<Started> {
     let accepted = data_exposure_accepted == Some(true);
     let outside = model.strip_prefix(EXTERNAL).map(str::to_owned);
+    let session = state.session(&session_id)?;
+    session.check_model(outside.is_some())?;
     if outside.is_some() && !accepted {
         return Err(Error::new(
             "data_exposure_not_accepted",
@@ -285,6 +291,8 @@ async fn start_task(
             }
             None => http_client(&tunnels).await?,
         };
+        let client = client.with_effort(effort).with_exposure_accepted(accepted);
+        session.check_model(client.leaves_network())?;
         if client.remote() && !accepted {
             return Err(Error::new(
                 "data_exposure_not_accepted",
@@ -302,15 +310,31 @@ async fn start_task(
                 .iter()
                 .any(|item| item.id == model_id && item.images);
         }
-        Arc::new(client.with_effort(effort).with_exposure_accepted(accepted))
+        Arc::new(client)
     };
+    let lookup: Option<Arc<dyn Lookup>> = today
+        .filter(|today| !today.trim().is_empty())
+        .filter(|_| {
+            !client.leaves_network()
+                && !client.simulated()
+                && (address(&tunnels, Service::Dados).is_some()
+                    || tunnels.target(Service::Dados).is_some())
+        })
+        .map(|today| {
+            Arc::new(ChatLookup {
+                app,
+                model: model_id.to_owned(),
+                today,
+            }) as Arc<dyn Lookup>
+        });
     Ok(Started {
-        task_id: state.session(&session_id)?.start_task_with_attachments(
+        task_id: session.start_task_with_attachments(
             prompt,
             model_id.to_owned(),
             client,
             attachments,
             images,
+            lookup,
         )?,
     })
 }
@@ -573,6 +597,60 @@ async fn save_result(
         .map(|name| name.to_string_lossy().into_owned()))
 }
 
+async fn ask_local_data(
+    tunnels: &Tunnels,
+    question: &Question,
+    model: &str,
+) -> Result<Answer, Error> {
+    let client = http_client(tunnels).await?;
+    if model.starts_with(EXTERNAL) || client.leaves_network() {
+        return Err(Error::new(
+            "data_exposure_not_accepted",
+            "Só um modelo da sua rede pode ler os dados",
+        ));
+    }
+    let data = data(tunnels).await?;
+    let known = client.models().await?;
+    let info = known
+        .iter()
+        .find(|item| item.id == model)
+        .ok_or_else(|| Error::new("not_found", "Este modelo não está mais disponível"))?;
+    let client = client.with_effort(quick_effort(info));
+    analyst::ask(&data, &client, model, question).await
+}
+
+struct ChatLookup {
+    app: AppHandle,
+    model: String,
+    today: String,
+}
+
+impl Lookup for ChatLookup {
+    fn ask<'a>(
+        &'a self,
+        question: &'a str,
+        python: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<Answer, Error>> + Send + 'a>> {
+        Box::pin(async move {
+            let tunnels = self.app.state::<Tunnels>();
+            let question = Question {
+                pergunta: question.to_owned(),
+                hoje: self.today.clone(),
+                anteriores: Vec::new(),
+                linguagem: if python {
+                    Language::Python
+                } else {
+                    Language::Sql
+                },
+                codigo: None,
+                erro: None,
+                conversa: Vec::new(),
+            };
+            ask_local_data(&tunnels, &question, &self.model).await
+        })
+    }
+}
+
 /// Low reasoning got the most right in our tests; no reasoning is next for models without it.
 fn quick_effort(model: &ModelInfo) -> Option<String> {
     ["low", "none"]
@@ -594,21 +672,7 @@ async fn ask_data(
     }
     let work = tauri::async_runtime::spawn(async move {
         let tunnels = app.state::<Tunnels>();
-        let data = data(&tunnels).await?;
-        let client = http_client(&tunnels).await?;
-        if model.starts_with(EXTERNAL) || client.remote() {
-            return Err(Error::new(
-                "data_exposure_not_accepted",
-                "No notebook, só um modelo da sua rede pode ler os dados",
-            ));
-        }
-        let known = client.models().await?;
-        let info = known
-            .iter()
-            .find(|item| item.id == model)
-            .ok_or_else(|| Error::new("not_found", "Este modelo não está mais disponível"))?;
-        let client = client.with_effort(quick_effort(info));
-        analyst::ask(&data, &client, &model, &question).await
+        ask_local_data(&tunnels, &question, &model).await
     });
     let handle = work.inner().abort_handle();
     if let Some(stop) = lock(&state.asking).replace(Box::new(move || handle.abort())) {

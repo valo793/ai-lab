@@ -6,6 +6,15 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::{future::Future, pin::Pin};
+
+pub trait Lookup: Send + Sync {
+    fn ask<'a>(
+        &'a self,
+        question: &'a str,
+        python: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<Answer>> + Send + 'a>>;
+}
 
 const MAX_TOKENS: u32 = 6000;
 const PREVIOUS: usize = 4;

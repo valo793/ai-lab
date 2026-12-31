@@ -74,10 +74,13 @@ impl ModelClient for Script {
         &'a self,
         _: &'a str,
         messages: &'a [Value],
-        project_tools: bool,
+        tools: &'a [Value],
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(async move {
-            if project_tools {
+            if tools
+                .iter()
+                .any(|tool| tool["function"]["name"] == "run_command")
+            {
                 next(messages)
             } else {
                 Ok(Reply {

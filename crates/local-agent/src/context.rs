@@ -1,5 +1,5 @@
 //! Keeps the conversation within what a local model can hold (about 32K tokens, its reply included).
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// Longest text a single tool result sends to the model, in bytes.
@@ -142,10 +142,12 @@ pub fn trim(messages: &mut [Value]) {
 }
 
 /// An earlier request and how it ended.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Turn {
     pub prompt: String,
     pub reply: String,
+    #[serde(default)]
+    pub data: bool,
 }
 
 fn cut(text: &str) -> String {

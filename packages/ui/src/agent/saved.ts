@@ -45,6 +45,9 @@ export function unpack(content: unknown, session_id: string): { root: string | n
   }
 }
 
+/** The conversation holds something from the person's server, so it never goes to a model outside. */
+export const fromServer = (event: AgentEvent) => event.type === 'result_shown' ? event.private : event.type === 'task_finished' && event.data === true
+
 /** What the model is told about earlier requests when a saved conversation goes on. */
 export function turns(events: AgentEvent[]): Turn[] {
   return events.filter(event => event.type === 'task_started').map(({ task_id, prompt }) => {
@@ -55,6 +58,7 @@ export function turns(events: AgentEvent[]): Turn[] {
     const end = own.findLast(event => event.type === 'task_finished')
     return {
       prompt,
+      ...own.some(fromServer) && { data: true },
       reply: [answer, paths.length && `(Arquivos alterados: ${paths.join(', ')})`,
         (!answer || end?.status !== 'completed') && `(${end?.message || 'Sem resposta'})`].filter(Boolean).join('\n'),
     }

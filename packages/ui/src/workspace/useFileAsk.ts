@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { WorkspacePort } from './contract'
+import type { QueryResult, WorkspacePort } from './contract'
 import { today, useLocalModel } from './localModel'
 import { message } from './saving'
 import { outputOf, type FilesState } from './useFiles'
@@ -14,7 +14,7 @@ export interface Turn {
   reply?: string
   failure?: string
   /** The file was rewritten. */
-  change?: { /** What it was. */ before: string; code: string; rows?: number; failed: boolean; undone?: boolean }
+  change?: { /** What it was. */ before: string; code: string; title: string; rows?: number; data?: QueryResult; failed: boolean; undone?: boolean }
 }
 type Own = { text: string; turns: Turn[] }
 const nothing: Own = { text: '', turns: [] }
@@ -62,7 +62,7 @@ export function useFileAsk(port: WorkspacePort | undefined, files: FilesState, m
       files.place(id, answer.resultado ? outputOf(answer.codigo, answer.resultado) : { code: answer.codigo, running: false, error: answer.erro ?? undefined })
       finish(id, {
         reply: answer.leitura || answer.titulo || 'Pronto.',
-        change: { before: now.texto, code: answer.codigo, rows: answer.resultado?.colunas.length ? answer.resultado.linhas.length : undefined, failed: Boolean(answer.erro) },
+        change: { before: now.texto, code: answer.codigo, title: answer.titulo || 'Resultado', rows: answer.resultado?.colunas.length ? answer.resultado.linhas.length : undefined, data: answer.resultado?.colunas.length ? answer.resultado : undefined, failed: Boolean(answer.erro) },
       })
     } catch (reason) {
       if (turn.current === mine) finish(id, { failure: message(reason, 'A IA não respondeu.') })

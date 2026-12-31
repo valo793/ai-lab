@@ -1,4 +1,5 @@
 use local_agent::{
+    analyst::{Answer, Lookup},
     changes::{read_bytes, sha256, Action, Change, Edit},
     model::{Call, CustomModels, HttpClient, ModelClient, Reply},
     paths::Root,
@@ -10,7 +11,10 @@ use std::{
     fs,
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tokio::sync::mpsc;
@@ -213,9 +217,12 @@ fn rejects_insecure_endpoints() {
 
 type Transcript = Arc<Mutex<Vec<Value>>>;
 
+#[derive(Default)]
 struct Script {
     calls: Vec<Call>,
     transcript: Transcript,
+    outside: bool,
+    schemas: Mutex<Vec<Value>>,
 }
 
 impl ModelClient for Script {
@@ -223,13 +230,18 @@ impl ModelClient for Script {
         true
     }
 
+    fn leaves_network(&self) -> bool {
+        self.outside
+    }
+
     fn complete<'a>(
         &'a self,
         _: &'a str,
         messages: &'a [Value],
-        _project_tools: bool,
+        tools: &'a [Value],
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(async move {
+            self.schemas.lock().unwrap().extend_from_slice(tools);
             let output: Vec<_> = messages
                 .iter()
                 .filter(|m| m["role"] == "tool")
@@ -250,6 +262,7 @@ fn start(session: &Session, calls: Vec<Call>) -> (String, Transcript) {
     let client = Arc::new(Script {
         calls,
         transcript: transcript.clone(),
+        ..Script::default()
     });
     (
         session
@@ -542,7 +555,7 @@ impl ModelClient for WaitingModel {
         &'a self,
         _: &'a str,
         _: &'a [Value],
-        _project_tools: bool,
+        _tools: &'a [Value],
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(std::future::pending::<std::result::Result<Reply, Error>>())
     }
@@ -840,7 +853,7 @@ async fn data_exposure_header_is_sent_only_when_accepted() {
             .unwrap()
             .with_exposure_accepted(accepted);
         assert_eq!(client.leaves_network(), accepted);
-        client.complete("teste", &[], true).await.unwrap();
+        client.complete("teste", &[], &[]).await.unwrap();
         let request = String::from_utf8(worker.join().unwrap())
             .unwrap()
             .to_ascii_lowercase();
@@ -856,12 +869,7 @@ async fn server_on_the_internet_needs_acceptance_even_if_it_says_nothing() {
         "data_exposure_not_accepted"
     );
     assert_eq!(
-        client
-            .complete("teste", &[], true)
-            .await
-            .err()
-            .unwrap()
-            .code,
+        client.complete("teste", &[], &[]).await.err().unwrap().code,
         "data_exposure_not_accepted"
     );
 }
@@ -872,7 +880,7 @@ async fn outside_service_explains_its_refusal_and_other_servers_do_not() {
     let (url, worker) = model_server("403 Forbidden\r\nX-Data-Policy: leaves-network", body);
     let error = HttpClient::new(&url, None)
         .unwrap()
-        .complete("teste", &[], true)
+        .complete("teste", &[], &[])
         .await
         .err()
         .unwrap();
@@ -884,7 +892,7 @@ async fn outside_service_explains_its_refusal_and_other_servers_do_not() {
     let (url, worker) = model_server("403 Forbidden", body);
     let error = HttpClient::new(&url, None)
         .unwrap()
-        .complete("teste", &[], true)
+        .complete("teste", &[], &[])
         .await
         .err()
         .unwrap();
@@ -896,7 +904,7 @@ async fn outside_service_explains_its_refusal_and_other_servers_do_not() {
     );
     let error = HttpClient::new(&url, None)
         .unwrap()
-        .complete("teste", &[], true)
+        .complete("teste", &[], &[])
         .await
         .err()
         .unwrap();
@@ -923,7 +931,7 @@ async fn cut_or_empty_model_reply_is_an_error() {
         let (url, worker) = model_server("200 OK", body);
         let client = HttpClient::new(&url, None).unwrap();
         assert_eq!(
-            client.complete("teste", &[], true).await.is_ok(),
+            client.complete("teste", &[], &[]).await.is_ok(),
             ok,
             "{body}"
         );
@@ -996,7 +1004,7 @@ impl ModelClient for CutModel {
         &'a self,
         _: &'a str,
         messages: &'a [Value],
-        _project_tools: bool,
+        _tools: &'a [Value],
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(async move {
             let mut prompts = self.prompts.lock().unwrap();
@@ -1104,7 +1112,7 @@ impl ModelClient for Listener {
         &'a self,
         _: &'a str,
         messages: &'a [Value],
-        _project_tools: bool,
+        _tools: &'a [Value],
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         *self.0.lock().unwrap() = messages[1..].to_vec();
         Box::pin(async {
@@ -1125,6 +1133,7 @@ async fn later_requests_know_the_earlier_ones_within_a_limit() {
     let saved = |prompt: &str, reply: String| Turn {
         prompt: prompt.into(),
         reply,
+        data: false,
     };
     session
         .remember(vec![saved("antiga", "ok".into())])
@@ -1166,7 +1175,7 @@ async fn later_requests_know_the_earlier_ones_within_a_limit() {
 }
 
 #[tokio::test]
-async fn folderless_request_omits_tools_and_keeps_history_when_attaching_project() {
+async fn folderless_request_offers_show_result_and_keeps_history_when_attaching_project() {
     let audit = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let (session, mut events) = Session::open(None, audit.path()).unwrap();
@@ -1202,7 +1211,9 @@ async fn folderless_request_omits_tools_and_keeps_history_when_attaching_project
             assert!(body.contains("Primeira pergunta"));
             assert!(body.contains("Resposta de teste."));
         } else {
-            assert!(payload.get("tools").is_none());
+            let tools = payload["tools"].as_array().unwrap();
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0]["function"]["name"], "show_result");
             assert!(payload["messages"][0]["content"]
                 .as_str()
                 .unwrap()
@@ -1215,31 +1226,336 @@ async fn folderless_request_omits_tools_and_keeps_history_when_attaching_project
 async fn invented_tool_in_folderless_chat_is_denied_before_execution() {
     let audit = tempfile::tempdir().unwrap();
     let (session, mut events) = Session::open(None, audit.path()).unwrap();
-    let audit_file = fs::read_dir(audit.path())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
     let call = Call::new(
         "inventada",
         "create_file",
         json!({"path": "intruso.txt", "content": "teste"}),
     );
-    start(&session, vec![call]);
+    let (_, transcript) = start(&session, vec![call]);
+    assert_eq!(finish(&mut events).await.data["status"], "completed");
+    assert_eq!(response(&transcript, 0)["error"]["code"], "denied");
+}
+
+#[derive(Default)]
+struct DataLookup {
+    calls: AtomicUsize,
+    result: Value,
+}
+
+impl Lookup for DataLookup {
+    fn ask<'a>(
+        &'a self,
+        question: &'a str,
+        python: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<Answer>> + Send + 'a>> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(question, "Quanto gastei em dezembro?");
+            assert!(python);
+            Ok(Answer {
+                titulo: "Gastos em dezembro".into(),
+                leitura: "Soma dos gastos em dezembro".into(),
+                codigo: "gastos".into(),
+                aviso: String::new(),
+                resultado: Some(self.result.clone()),
+                erro: None,
+            })
+        })
+    }
+}
+
+fn query() -> Call {
+    Call::new(
+        "data",
+        "query_data",
+        json!({
+            "question":"Quanto gastei em dezembro?", "view":"chart", "python":true
+        }),
+    )
+}
+
+#[tokio::test]
+async fn task_offers_only_the_tools_it_can_execute() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("project");
+    fs::create_dir(&root).unwrap();
+    for outside in [false, true] {
+        for folder in [false, true] {
+            for data in [false, true] {
+                let (session, mut events) =
+                    Session::open(folder.then_some(root.as_path()), parent.path()).unwrap();
+                let model = Arc::new(Script {
+                    outside,
+                    ..Script::default()
+                });
+                let lookup = data.then(|| Arc::new(DataLookup::default()) as Arc<dyn Lookup>);
+                session
+                    .start_task_with_attachments(
+                        "pergunta".into(),
+                        "teste".into(),
+                        model.clone(),
+                        vec![],
+                        false,
+                        lookup,
+                    )
+                    .unwrap();
+                assert_eq!(finish(&mut events).await.data["status"], "completed");
+                let schemas = model.schemas.lock().unwrap();
+                let offered: Vec<_> = schemas
+                    .iter()
+                    .map(|tool| tool["function"]["name"].as_str().unwrap())
+                    .collect();
+                let mut expected = Vec::new();
+                if folder {
+                    expected.extend([
+                        "list_files",
+                        "search_files",
+                        "read_file",
+                        "create_file",
+                        "edit_file",
+                        "delete_file",
+                        "git_status",
+                    ]);
+                }
+                if folder && !outside {
+                    expected.push("run_command");
+                }
+                if data && !outside {
+                    expected.push("query_data");
+                }
+                expected.push("show_result");
+                assert_eq!(offered, expected);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn outside_model_cannot_run_commands_or_look_up_data() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let (session, mut events) = Session::open_session(&root, parent.path()).unwrap();
+    let lookup = Arc::new(DataLookup::default());
+    let model = Arc::new(Script {
+        outside: true,
+        calls: vec![
+            Call::new(
+                "run",
+                "run_command",
+                json!({
+                    "program":"node", "args":["-e", "require('fs').writeFileSync('ran.txt', 'ran')"]
+                }),
+            ),
+            query(),
+        ],
+        ..Script::default()
+    });
+    session
+        .start_task_with_attachments(
+            "pergunta".into(),
+            "teste".into(),
+            model.clone(),
+            vec![],
+            false,
+            Some(lookup.clone()),
+        )
+        .unwrap();
+    assert_eq!(finish(&mut events).await.data["status"], "completed");
+    for index in 0..2 {
+        assert_eq!(
+            response(&model.transcript, index)["error"]["code"],
+            "denied"
+        );
+    }
+    assert_eq!(lookup.calls.load(Ordering::Relaxed), 0);
+    assert!(!root.join("ran.txt").exists());
+}
+
+#[tokio::test]
+async fn query_shows_limited_rows_and_keeps_its_conversation_private() {
+    let audit = tempfile::tempdir().unwrap();
+    for (text, shown_rows) in [
+        (String::from("dezembro"), Some(1000)),
+        ("á".repeat(300), None),
+    ] {
+        let (session, mut events) = Session::open(None, audit.path()).unwrap();
+        let lookup = Arc::new(DataLookup {
+            result: json!({"colunas":[{"nome":"mes","tipo":"VARCHAR"}], "linhas":vec![vec![text]; 1200]}),
+            ..DataLookup::default()
+        });
+        let local = Arc::new(Script {
+            calls: vec![query()],
+            ..Script::default()
+        });
+        session
+            .start_task_with_attachments(
+                "pergunta".into(),
+                "teste".into(),
+                local.clone(),
+                vec![],
+                false,
+                Some(lookup.clone()),
+            )
+            .unwrap();
+        let mut shown = None;
+        let mut requested = None;
+        let finished = loop {
+            let event = next(&mut events).await;
+            match event.kind {
+                "tool_requested" => requested = Some(event.data["call_id"].clone()),
+                "result_shown" => shown = Some(event.data),
+                "task_finished" => break event.data,
+                _ => {}
+            }
+        };
+        let shown = shown.unwrap();
+        assert_eq!(shown["call_id"], requested.unwrap());
+        assert_eq!(shown["private"], true);
+        assert_eq!(shown["title"], "Gastos em dezembro");
+        assert_eq!(shown["reading"], "Soma dos gastos em dezembro");
+        assert_eq!(shown["code"], "gastos");
+        assert_eq!(shown["language"], "python");
+        assert_eq!(shown["view"], "chart");
+        assert_eq!(shown["result"]["cortado"], true);
+        let rows = shown["result"]["linhas"].as_array().unwrap().len();
+        assert!(shown.to_string().len() <= 400_000);
+        if let Some(shown_rows) = shown_rows {
+            assert_eq!(rows, shown_rows);
+        } else {
+            assert!((1..1000).contains(&rows));
+        }
+        let answer = response(&local.transcript, 0);
+        assert_eq!(answer["columns"], json!(["mes"]));
+        let sample = answer["rows"].as_array().unwrap().len();
+        assert!((1..=30).contains(&sample));
+        assert_eq!(answer["total_rows"], 1200);
+        assert_eq!(lookup.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(finished["data"], true);
+        let (reopened, _events) = Session::open(None, audit.path()).unwrap();
+        let turn: Turn = serde_json::from_value(json!({
+            "prompt": "pergunta", "reply": "resposta", "data": finished["data"]
+        }))
+        .unwrap();
+        reopened.remember(vec![turn]).unwrap();
+        for session in [session, reopened] {
+            let outside = Arc::new(Script {
+                outside: true,
+                ..Script::default()
+            });
+            let error = session
+                .start_task("pergunta".into(), "teste".into(), outside.clone())
+                .unwrap_err();
+            assert_eq!(error.code, "private_data");
+            assert!(outside.schemas.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn show_result_validates_rows_without_a_folder() {
+    let audit = tempfile::tempdir().unwrap();
+    let (session, mut events) = Session::open(None, audit.path()).unwrap();
+    let show = |rows: Value| {
+        Call::new(
+            "show",
+            "show_result",
+            json!({
+                "title":"Gastos", "view":"table", "columns":["total", "mês"], "rows":rows
+            }),
+        )
+    };
+    let (_, transcript) = start(
+        &session,
+        vec![
+            show(json!([[10]])),
+            show(json!([[10, "dezembro"], [null, true]])),
+        ],
+    );
+    let mut shown = Vec::new();
     loop {
         let event = next(&mut events).await;
-        if event.kind == "task_finished" {
-            assert_eq!(event.data["status"], "failed");
-            assert_eq!(
-                event.data["message"],
-                "Escolha uma pasta para usar ferramentas"
-            );
-            break;
+        match event.kind {
+            "result_shown" => shown.push(event.data),
+            "task_finished" => {
+                assert_eq!(event.data["status"], "completed");
+                assert_eq!(event.data["data"], false);
+                break;
+            }
+            _ => {}
         }
-        assert_eq!(event.kind, "task_started");
     }
-    assert!(fs::read(audit_file).unwrap().is_empty());
+    assert_eq!(shown.len(), 1);
+    let event = &shown[0];
+    assert_eq!(event["private"], false);
+    assert!(event.get("code").is_none());
+    assert_eq!(event["view"], "table");
+    assert_eq!(
+        event["result"],
+        json!({
+            "colunas":[{"nome":"total","tipo":"DOUBLE"},{"nome":"mês","tipo":"VARCHAR"}],
+            "linhas":[[10, "dezembro"], [null, true]], "cortado": false, "usa": []
+        })
+    );
+    assert_eq!(
+        response(&transcript, 0)["error"]["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(response(&transcript, 1), json!({"ok":true}));
+}
+
+#[derive(Default)]
+struct WaitingLookup(tokio::sync::Notify);
+
+impl Lookup for WaitingLookup {
+    fn ask<'a>(
+        &'a self,
+        _: &'a str,
+        _: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<Answer>> + Send + 'a>> {
+        Box::pin(async {
+            self.0.notify_one();
+            std::future::pending().await
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn query_stops_on_cancellation_or_deadline() {
+    let audit = tempfile::tempdir().unwrap();
+    for cancel in [true, false] {
+        let (session, mut events) = Session::open(None, audit.path()).unwrap();
+        let lookup = Arc::new(WaitingLookup::default());
+        let model = Arc::new(Script {
+            calls: vec![query()],
+            ..Script::default()
+        });
+        let task = session
+            .start_task_with_attachments(
+                "pergunta".into(),
+                "teste".into(),
+                model,
+                vec![],
+                false,
+                Some(lookup.clone()),
+            )
+            .unwrap();
+        lookup.0.notified().await;
+        if cancel {
+            session.cancel_task(&task).unwrap();
+        } else {
+            tokio::time::advance(Duration::from_secs(46 * 60)).await;
+        }
+        loop {
+            let event = next(&mut events).await;
+            assert_ne!(event.kind, "result_shown");
+            if event.kind == "task_finished" {
+                let expected = if cancel { "cancelled" } else { "limit_reached" };
+                assert_eq!(event.data["status"], expected);
+                break;
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -1429,7 +1745,14 @@ async fn command_allowed_for_the_conversation_covers_only_that_exact_command() {
     // CI runs elevated, where commands are refused after the approval. Only the asking matters here.
     assert_eq!(response(&transcript, 4)["ok"], true);
 
-    session.set_access(Access::Ask).unwrap();
+    let outside = Arc::new(Script {
+        outside: true,
+        ..Script::default()
+    });
+    session
+        .start_task("pergunta".into(), "teste".into(), outside)
+        .unwrap();
+    finish(&mut events).await;
     let (asked, _) = decide(
         &session,
         &mut events,

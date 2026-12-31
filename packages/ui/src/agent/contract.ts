@@ -1,3 +1,5 @@
+import type { Language, QueryResult } from '../workspace/contract'
+
 /** `edit` changes files without asking; deleting and running commands ask in `ask` and `edit` alike. */
 export type Access = 'read_only' | 'ask' | 'edit'
 
@@ -34,6 +36,12 @@ export type Approval = {
   | { kind: 'command'; command: Command; change?: never }
 )
 
+/** A chart or table the model put in the conversation. `private`: the rows came from the person's server. */
+export interface ShownResult {
+  call_id: string; title: string; private: boolean; result: QueryResult
+  view?: 'chart' | 'table'; reading?: string; code?: string; language?: Language
+}
+
 export type TaskStatus = 'completed' | 'cancelled' | 'failed' | 'limit_reached'
 
 export interface EventPayloads {
@@ -41,13 +49,15 @@ export interface EventPayloads {
   attachment_notice: { message: string }
   assistant_text: { text: string }
   tool_requested: { call_id: string; tool: string; summary: string }
+  result_shown: ShownResult
   tool_finished: { call_id: string; ok: boolean; error_code?: string; duration_ms: number }
   approval_requested: Approval
   command_output: { call_id: string; stream: 'stdout' | 'stderr'; chunk: string }
   command_finished: { call_id: string; exit_code: number | null; duration_ms: number; truncated: boolean; timed_out: boolean }
   change_applied: { change_id: string; path: string; action: ChangeAction }
   change_reverted: { change_id: string; path: string }
-  task_finished: { status: TaskStatus; message: string }
+  /** `data`: something from the person's server is in the conversation, even if only a notice or an error. */
+  task_finished: { status: TaskStatus; message: string; data?: boolean }
 }
 
 export type AgentEvent = {
@@ -137,6 +147,8 @@ export interface ModelInfo {
 export interface Turn {
   prompt: string
   reply: string
+  /** It brought rows from the person's server, which never go to a model outside. */
+  data?: boolean
 }
 
 export interface ConversationSummary {
@@ -164,7 +176,7 @@ export interface AgentPort {
   read_code?(input: { session_id: string; path: string }): Promise<string>
   open_preview?(input: { session_id: string; path: string }): Promise<{ token: string; url: string }>
   close_preview?(input: { token: string }): Promise<void>
-  start_task(input: { session_id: string; prompt: string; model: string; effort?: string; data_exposure_accepted?: true; attachments?: AttachmentInput[] }): Promise<{ task_id: string }>
+  start_task(input: { session_id: string; prompt: string; model: string; effort?: string; /** The person's date, as `2026-12-31`. */ today?: string; data_exposure_accepted?: true; attachments?: AttachmentInput[] }): Promise<{ task_id: string }>
   /** `approve_session` allows every edit, or that exact command, until the conversation closes. Deletions refuse it. */
   resolve_approval(input: { approval_id: string; decision: 'approve' | 'approve_session' | 'deny' }): Promise<void>
   cancel_task(input: { task_id: string }): Promise<void>

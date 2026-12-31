@@ -63,9 +63,9 @@
 .output .ws-error { margin: 0 0 14px; }
 .output .data-scroll[data-tall] { max-height: none; overflow-y: visible; }
 .output .data-scroll[data-tall] thead th { background: var(--background); }
-.output table { width: 100%; border-collapse: collapse; }
-.output :is(th, td) { padding: 8px 20px 8px 0; text-align: left; font-weight: 400; border-top: 1px solid var(--line); }
-.output thead th { padding-top: 0; border: 0; font-size: 12.5px; color: var(--muted); }
+:is(.output, .result-card) table { width: 100%; border-collapse: collapse; }
+:is(.output, .result-card) :is(th, td) { padding: 8px 20px 8px 0; text-align: left; font-weight: 400; border-top: 1px solid var(--line); }
+:is(.output, .result-card) thead th { padding-top: 0; border: 0; font-size: 12.5px; color: var(--muted); }
 .output .ws-bars { grid-template-columns: fit-content(200px) 1fr auto; gap: 10px 16px; }
 .output .ws-bars b { transform-origin: left; animation: grow 420ms var(--ease) backwards; }
 @keyframes grow { from { transform: scaleX(0); } }
@@ -243,3 +243,19 @@
   .split:has(> .assistant) > .split-bar { display: none; }
   .assistant { position: absolute; z-index: 5; inset: 0 0 0 auto; width: min(420px, 100%); box-shadow: var(--shadow); }
 }
+
+/* Resultado dentro da conversa */
+.result-card { min-width: 0; margin: 12px 0; padding: 14px 16px 12px; border: 1px solid var(--line); border-radius: 14px; background: #14151a; animation: rise 220ms var(--ease); }
+.result-card figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 14px; }
+.result-card figcaption strong { flex: 1 1 200px; min-width: 0; font-size: 14.5px; font-weight: 600; line-height: 1.4; }
+.result-card :is(th, td):last-child { padding-right: 0; }
+.result-card .data-scroll[data-tall] { max-height: 460px; }
+.result-reading { margin: 12px 0 0; font-size: 13px; line-height: 1.55; color: var(--muted); }
+.result-card footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 12px; font-size: 12.5px; color: var(--muted); }
+.result-card footer:empty { display: none; }
+.result-card summary { cursor: pointer; list-style: none; border-radius: 6px; }
+.result-card summary:hover { color: var(--text); }
+.result-card details[open] { flex: 1 0 100%; }
+.result-card pre { max-height: 260px; margin: 8px 0 0; padding: 11px 13px; overflow: auto; border-radius: 9px; background: #0000002e; color: #c9cbd3; font-size: 12.5px; scrollbar-width: thin; scrollbar-color: #ffffff26 transparent; }
+.assistant .result-card { padding: 12px 13px 10px; }
+.assistant .result-card .data-scroll[data-tall] { max-height: 280px; }

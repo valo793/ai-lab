@@ -1,4 +1,5 @@
 use crate::{
+    analyst::Lookup,
     attachments::{Attachment, Attachments},
     audit::Audit,
     changes::Change,
@@ -90,9 +91,20 @@ pub(crate) struct State {
     pub changes: HashMap<String, (String, Change)>,
     pub programs: Programs,
     pub history: Vec<Turn>,
+    pub data: bool,
 }
 
 impl State {
+    fn check_model(&self, leaves_network: bool) -> Result<()> {
+        if leaves_network && self.data {
+            return Err(Error::new(
+                "private_data",
+                "Esta conversa tem dados do seu servidor. Abra uma nova para usar um modelo de fora.",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn drop_approvals(&mut self) {
         self.approvals.clear();
     }
@@ -181,6 +193,7 @@ impl Session {
                     changes: HashMap::new(),
                     programs,
                     history: Vec::new(),
+                    data: false,
                 }),
             })),
             receiver,
@@ -189,8 +202,20 @@ impl Session {
 
     /// Continues a saved conversation: the model hears about its earlier requests.
     pub fn remember(&self, turns: Vec<Turn>) -> Result<()> {
-        self.open_state()?.history = turns;
+        let mut state = self.open_state()?;
+        if state.active.is_some() {
+            return Err(Error::new(
+                "denied",
+                "Aguarde a tarefa terminar para carregar a conversa",
+            ));
+        }
+        state.data |= turns.iter().any(|turn| turn.data);
+        state.history = turns;
         Ok(())
+    }
+
+    pub fn check_model(&self, leaves_network: bool) -> Result<()> {
+        self.open_state()?.check_model(leaves_network)
     }
 
     pub fn session_id(&self) -> &str {
@@ -291,7 +316,7 @@ impl Session {
         model: String,
         client: Arc<dyn ModelClient>,
     ) -> Result<String> {
-        self.start_task_with_attachments(prompt, model, client, Vec::new(), false)
+        self.start_task_with_attachments(prompt, model, client, Vec::new(), false, None)
     }
 
     pub fn start_task_with_attachments(
@@ -301,15 +326,21 @@ impl Session {
         client: Arc<dyn ModelClient>,
         attachments: Vec<Attachment>,
         images: bool,
+        lookup: Option<Arc<dyn Lookup>>,
     ) -> Result<String> {
         let attachments = Attachments::validate(attachments, images)?;
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| Error::new("io", "Runtime Tokio indisponível"))?;
         let mut state = self.open_state()?;
+        let leaves_network = client.leaves_network();
+        state.check_model(leaves_network)?;
         if state.active.is_some() {
             return Err(Error::new("denied", "Já há uma tarefa na sessão"));
         }
         let task_id = id();
+        if leaves_network {
+            state.commands.clear();
+        }
         let cancel = Cancellation::default();
         state.active = Some(Active {
             id: task_id.clone(),
@@ -338,6 +369,7 @@ impl Session {
                 client,
                 cancel,
                 attachments,
+                lookup,
             )
             .await;
             watcher.abort();

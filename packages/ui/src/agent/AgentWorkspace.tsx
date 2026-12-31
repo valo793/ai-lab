@@ -9,6 +9,8 @@ import { commandLine, CommandBlock, Diff, Elapsed, fullCommand, toolLabel, ToolR
 import type { AgentEvent, AgentPort, Command, CustomModels, ConversationStore, Dictation, ConversationSummary, ModelInfo, Access, Session, TaskStatus, RestartRisk } from './contract'
 import { accessLevel, accessLevels, defaultAccess } from './access'
 import type { ModelSettingsPreview } from './ModelSettings'
+import { today } from '../workspace/localModel'
+import { ResultCard } from '../workspace/ResultCard'
 import { services } from './Connections'
 import { Settings, type SettingsSection } from './Settings'
 import type { ConnectionsState } from './useConnections'
@@ -36,7 +38,7 @@ import { useAsk } from '../workspace/useAsk'
 import { useFileAsk } from '../workspace/useFileAsk'
 import { useFiles } from '../workspace/useFiles'
 import { useWorkspace } from '../workspace/useWorkspace'
-import { isRestored, turns, unpack, useSaved, type WaitForSaves } from './saved'
+import { fromServer, isRestored, turns, unpack, useSaved, type WaitForSaves } from './saved'
 
 type Update = AgentEvent | { type: 'open'; id: string; events?: AgentEvent[] }
   | { type: 'retire'; id: string; root: string | null } | { type: 'close'; id: string }
@@ -102,6 +104,8 @@ function collect(states: Record<string, SessionState>, event: Update) {
 }
 
 const projectName = (root: string | null) => root?.split(/[/\\]/).filter(Boolean).at(-1) || root || 'Conversa'
+/** Tools whose result is already part of the answer. */
+const talking = new Set(['query_data', 'show_result'])
 const conversationTitle = (events: AgentEvent[]) =>
   Array.from(events.find(event => event.type === 'task_started')?.prompt.trim().replace(/\s+/g, ' ') ?? '').slice(0, 200).join('') || 'Nova sessão'
 
@@ -232,6 +236,8 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const policy = modelInfo?.data_policy
   const consentKey = [draftId, Boolean(session?.root), currentModel].join(' ')
   const needsConsent = Boolean(policy && !consents.has(consentKey))
+  // The executor refuses it too: rows from the server never go to a model outside.
+  const keepsData = Boolean(policy && events.some(fromServer))
   const effort = modelInfo && (modelInfo.efforts.includes(efforts[currentModel]) ? efforts[currentModel] : modelInfo.default_effort ?? undefined)
   const effortLevels = (modelInfo?.efforts ?? []).map(value => ({ value, ...effortText[value] ?? { label: value, hint: '' } }))
   const effortAt = effortLevels.findIndex(item => item.value === effort)
@@ -482,7 +488,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   }
 
   function submit() {
-    if (session?.saved || busy || running || !draft.trim() || !modelInfo || needsConsent || badImages || readingFiles) return
+    if (session?.saved || busy || running || !draft.trim() || !modelInfo || needsConsent || keepsData || badImages || readingFiles) return
     const attachments = files.flatMap(({ name, data, error }) => error || data === undefined ? [] : [{ name, data }])
     scroll.jump()
     void act(async () => {
@@ -498,7 +504,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
         updateFiles(() => [], '')
         if (policy) setConsents(items => new Set([...items].filter(key => !key.startsWith(' '))).add([id, false, currentModel].join(' ')))
       }
-      const { task_id } = await port.start_task({ session_id: id, prompt: draft.trim(), model: currentModel, effort, ...attachments.length > 0 && { attachments }, ...policy && { data_exposure_accepted: true } })
+      const { task_id } = await port.start_task({ session_id: id, prompt: draft.trim(), model: currentModel, effort, today: today(), ...attachments.length > 0 && { attachments }, ...policy && { data_exposure_accepted: true } })
       setStarts(items => ({ ...items, [id]: Date.now() }))
       setTasks(items => ({ ...items, [id]: task_id }))
       setDraft('', id)
@@ -519,7 +525,9 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
         {event.leaves_network && <p className="prompt-away"><Icon name="alert" />Enviado para fora da sua rede: {modelOption(event.model).label}</p>}</Fragment>
       case 'attachment_notice': return <p className="muted" role="status" key={event.seq}>{event.message}</p>
       case 'assistant_text': return <div className="answer" key={event.seq}><Markdown>{event.text}</Markdown></div>
+      case 'result_shown': return <ResultCard key={event.seq} title={event.title} data={event.result} view={event.view} reading={event.reading} code={event.code} language={event.language} download={dataPort && workspace.download} />
       case 'tool_requested': {
+        if (related.some(item => item.type === 'result_shown' && item.call_id === event.call_id)) return null
         if (related.some(item => item.type === 'approval_requested' && item.call_id === event.call_id)) return null
         const previous = events[index - 1]
         const previousRequest = events[index - 2]
@@ -561,7 +569,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
         const proof = verifiedCommand(snapshot)
         const good = event.status === 'completed'
         // Uma resposta de conversa já é o resultado: só há o que resumir quando a IA usou alguma ferramenta.
-        if (good && !applied.length && !related.some(item => item.type === 'tool_requested')) return null
+        if (good && !applied.length && !related.some(item => item.type === 'tool_requested' && !talking.has(item.tool))) return null
         return <div className="task-summary" key={event.seq} data-state={good ? proof || !applied.length ? 'ok' : 'warn' : 'failed'}>
           <p className="summary-title"><Icon name={good ? 'check' : 'alert'} />{canInspect && applied.length ?
             <button type="button" className="delivery-link" onClick={() => inspect(applied[0].path, 'diff')}>{statusText[event.status]}</button> : statusText[event.status]}</p>
@@ -747,7 +755,14 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
           })}</div>}
           {failure && <Notice onClose={() => setFailure('')}>{failure}</Notice>}
           {awayModel && <Notice>O {modelOption(awayModel).label} não está disponível agora. Escolha outro modelo ou espere.</Notice>}
-          {!session?.saved && policy && needsConsent && !running && <section className="approval-card approval-wide" aria-label="Aviso de privacidade">
+          {!session?.saved && keepsData && !running && <section className="approval-card approval-wide" aria-label="Conversa com dados do servidor">
+            <span className="approval-icon"><Icon name="shield" /></span>
+            <div className="approval-body"><strong>Esta conversa tem dados do seu servidor</strong>
+              <p>Um modelo de fora nunca pode ver esses dados. Use o seu modelo aqui ou comece outra sessão.</p></div>
+            <div className="actions"><button type="button" className="button-outline" onClick={newSession}>Nova sessão</button>
+              <button type="button" className="primary" onClick={() => chooseModel('')}>Voltar ao meu modelo</button></div>
+          </section>}
+          {!session?.saved && policy && needsConsent && !keepsData && !running && <section className="approval-card approval-wide" aria-label="Aviso de privacidade">
             <span className="approval-icon"><Icon name="alert" /></span>
             <div className="approval-body">
               <strong>{modelInfo?.policy === 'unknown' ? 'O uso dos dados é desconhecido' :
@@ -814,7 +829,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
               {running && taskId ? <button type="button" className="send-button" aria-label="Parar tarefa" title="Parar" disabled={busy}
                 onClick={() => void act(() => port.cancel_task({ task_id: taskId }), 'Não foi possível parar a tarefa.')}><Icon name="stop" /></button> :
                 <button type="submit" className="primary send-button" aria-label="Enviar tarefa" title="Enviar"
-                  disabled={busy || !draft.trim() || !modelInfo || needsConsent || badImages || readingFiles > 0}><Icon name="send" /></button>}
+                  disabled={busy || !draft.trim() || !modelInfo || needsConsent || keepsData || badImages || readingFiles > 0}><Icon name="send" /></button>}
             </div>}
           </form>}
         </div>

@@ -12,6 +12,7 @@ import { codigoDaEtapa, execucoes, rodar } from './execucoes.mjs'
 import { ErroDeDados } from './erro.mjs'
 import { abrirLab } from './lab.mjs'
 import { abrirMotor } from './motor.mjs'
+import { abrirOntologias } from './ontologia.mjs'
 import { abrirPonte } from './ponte.mjs'
 import { abrirPython, FIM_GRAVACAO, prepararPython } from './python.mjs'
 import { abrirWorkspace } from './workspace.mjs'
@@ -58,7 +59,7 @@ const consultas = celulas => celulas.filter(celula => celula.tipo === 'sql')
 const sqlDe = celulas => consultas(celulas).map(celula => celula.sql).join('\n;\n')
 
 /** Caminho, com `*` no lugar do identificador, e o que cada método faz. */
-function rotas(dados, workspace, python, ponte, lab, naVez, baixar, log) {
+function rotas(dados, workspace, python, ponte, lab, ontologias, naVez, baixar, log) {
   /** De quando são os dados. `parada` avisa que não deu para ler a fonte agora e que estes são os últimos guardados. */
   const conferidas = (usa, desde) => {
     const datas = dados.motor.definicao.fontes.filter(({ nome }) => usa.some(({ fontes }) => fontes.some(fonte => fonte.nome === nome))).map(({ id }) => dados.conferida(id)).filter(Boolean)
@@ -86,6 +87,8 @@ function rotas(dados, workspace, python, ponte, lab, naVez, baixar, log) {
     } },
     '/v1/ponte/*/*/consulta': { PUT: (fonte, corpo, _, pedido) => ponte.consulta(fonte, pedido, corpo, log) },
     '/v1/ponte/*/*': { PUT: (fonte, corpo, _, pedido) => ponte.respondeu(fonte, pedido, corpo) },
+    '/v1/ontologias': { GET: doAgora(ontologias.listar), POST: (_, corpo) => ontologias.criar(corpo) },
+    '/v1/ontologias/*': { PUT: ontologias.salvar, DELETE: ontologias.apagar },
     '/v1/lab/pipelines': { GET: lab.listar, POST: (_, corpo) => lab.criar(corpo) },
     '/v1/lab/pipelines/*': { PUT: lab.salvar, DELETE: lab.apagar },
     '/v1/lab/pipelines/*/rodar': { POST: lab.rodar },
@@ -132,7 +135,7 @@ export const fixo = motor => ({ motor, conferida: () => undefined })
 
 /** `dados` é o motor de uma pasta pronta ou a entrada que recebe leituras. Só com `chave` o serviço aceita pacotes, e `python` é a opção de execução local. */
 export function criarServidor(dados, workspace, { chave, python, ponte = abrirPonte(dados.conferida), agora, log = console.error } = {}) {
-  // Escolhas, tabelas do lab e trocas de motor usam a mesma vez.
+  // Escolhas, tabelas do lab, ontologias e trocas de motor usam a mesma vez.
   let vez = Promise.resolve()
   const naVez = acao => {
     const resultado = vez.then(acao)
@@ -141,8 +144,9 @@ export function criarServidor(dados, workspace, { chave, python, ponte = abrirPo
   }
   const codigoPython = prepararPython(dados, python, ponte)
   const lab = abrirLab({ dados, workspace, ponte, executarPython: codigoPython.executar, naVez, agora, log })
+  const ontologias = abrirOntologias({ dados, workspace, naVez, agora })
   const baixar = abrirBaixar({ dados, executarPython: codigoPython.executar, estado: workspace.estado, log })
-  const tabela = Object.entries(rotas(dados, workspace, codigoPython, ponte, lab, naVez, baixar, log)).map(([caminho, metodos]) =>
+  const tabela = Object.entries(rotas(dados, workspace, codigoPython, ponte, lab, ontologias, naVez, baixar, log)).map(([caminho, metodos]) =>
     [new RegExp('^' + caminho.replaceAll('*', '([a-z0-9_.-]+)') + '$', 'i'), metodos, DA_PONTE.includes(caminho)])
   const app = createServer(async (req, res) => {
     const responder = (status, corpo) => {

@@ -22,7 +22,7 @@ export const tableFrom = (name: string) => {
   const plain = name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60)
   return !plain ? 'tabela' : /^\d/.test(plain) ? `t_${plain}` : plain
 }
-function freeName(base: string, taken: string[]) {
+export function freeName(base: string, taken: string[]) {
   for (let at = 1; ; at++) {
     const name = at === 1 ? base : `${base}_${at}`
     if (!taken.includes(name)) return name
@@ -110,7 +110,7 @@ function AddStep({ disabled, files, workspace, onChoose }: Pick<Props, 'files' |
 
 type Action = Option & { onChoose: () => void }
 /** A menu whose last item takes something away, and says what goes before doing it. */
-function MoreMenu({ label, actions, removal, disabled }: { label: string; actions: Action[]; removal: { label: string; warning: string; confirm: string; onConfirm: () => void }; disabled: boolean }) {
+export function MoreMenu({ label, actions, removal, disabled }: { label: string; actions: Action[]; removal: { label: string; warning: string; confirm: string; onConfirm: () => void }; disabled: boolean }) {
   const [step, setStep] = useState<'closed' | 'open' | 'removing'>('closed')
   return <Popover label={label} title={label} role={step === 'removing' ? 'dialog' : 'menu'} side="bottom" align="end" className="icon-button" disabled={disabled} open={step !== 'closed'} onOpenChange={open => setStep(open ? 'open' : 'closed')} trigger={<Icon name="more" />}>
     {step === 'removing' ? <div className="lab-confirm"><p>{removal.warning}</p><button type="button" className="button-outline" autoFocus onClick={() => { setStep('closed'); removal.onConfirm() }}><Icon name="trash" />{removal.confirm}</button></div> :

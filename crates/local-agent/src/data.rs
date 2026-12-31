@@ -51,6 +51,17 @@ pub enum Workspace {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Pipelines {
     List,
+    OntologyList,
+    OntologyCreate {
+        input: Value,
+    },
+    OntologySave {
+        id: String,
+        input: Value,
+    },
+    OntologyDelete {
+        id: String,
+    },
     LabList,
     LabCreate {
         input: Value,
@@ -122,6 +133,20 @@ impl Data {
         };
         let path = match action {
             Pipelines::List => "/v1/pipelines".into(),
+            Pipelines::OntologyList => "/v1/ontologias".into(),
+            Pipelines::OntologyCreate { input } => {
+                return self.ask(Method::POST, "/v1/ontologias", Some(input)).await;
+            }
+            Pipelines::OntologySave { id, input } => {
+                return self
+                    .ask(Method::PUT, &path("ontologias", &id)?, Some(input))
+                    .await;
+            }
+            Pipelines::OntologyDelete { id } => {
+                return self
+                    .ask(Method::DELETE, &path("ontologias", &id)?, None)
+                    .await;
+            }
             Pipelines::LabList => "/v1/lab/pipelines".into(),
             Pipelines::LabCreate { input } => {
                 return self

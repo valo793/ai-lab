@@ -25,6 +25,8 @@ import { PipelinePane } from '../data/PipelinePane'
 import { usePipelines } from '../data/usePipelines'
 import { Dot, LabPane } from '../data/LabPane'
 import { useLab } from '../data/useLab'
+import { OntologyPane } from '../data/OntologyPane'
+import { useOntologies } from '../data/useOntologies'
 import type { WorkspacePort } from '../workspace/contract'
 import { FilesTree } from '../workspace/FilesTree'
 import { QueriesPane } from '../workspace/QueriesPane'
@@ -36,8 +38,8 @@ import { isRestored, turns, unpack, useSaved, type WaitForSaves } from './saved'
 
 type Update = AgentEvent | { type: 'open'; id: string; events?: AgentEvent[] }
   | { type: 'retire'; id: string; root: string | null } | { type: 'close'; id: string }
-type Area = 'queries' | 'catalog' | 'pipeline' | 'chat'
-const areas: { id: Area; name: string; icon: IconName }[] = [{ id: 'queries', name: 'Consultas', icon: 'query' }, { id: 'catalog', name: 'Catálogo', icon: 'data' }, { id: 'pipeline', name: 'Pipeline', icon: 'pipeline' }, { id: 'chat', name: 'Conversas', icon: 'chat' }]
+type Area = 'queries' | 'catalog' | 'ontology' | 'pipeline' | 'chat'
+const areas: { id: Area; name: string; icon: IconName }[] = [{ id: 'queries', name: 'Consultas', icon: 'query' }, { id: 'catalog', name: 'Catálogo', icon: 'data' }, { id: 'ontology', name: 'Ontologia', icon: 'ontology' }, { id: 'pipeline', name: 'Pipeline', icon: 'pipeline' }, { id: 'chat', name: 'Conversas', icon: 'chat' }]
 type SessionState = AgentState & { closedRoot?: string | null }
 /** A saved conversation is read-only until resumed. */
 type Entry = Session & { saved?: boolean; /** Commands that no longer ask here. */ allowed?: string[] }
@@ -138,11 +140,13 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const inCatalog = area === 'catalog'
   const inQueries = area === 'queries'
   const inPipeline = area === 'pipeline'
+  const inOntology = area === 'ontology'
   const inChat = area === 'chat'
   const [tables, setTables] = useState(false)
-  const data = useData(dataPort, inCatalog ? 'item' : inQueries && tables ? 'tree' : undefined)
+  const data = useData(dataPort, inCatalog ? 'item' : inOntology || inQueries && tables ? 'tree' : undefined)
   const pipelines = usePipelines(dataPort, inPipeline)
   const lab = useLab(workspacePort && dataPort, inPipeline)
+  const ontologies = useOntologies(dataPort, inOntology)
   // Without an automation to show first, the person's own pipelines come first.
   const labAt = lab.creating || lab.pipeline || pipelines.pipelines?.length !== 0 ? undefined : lab.pipelines?.[0]
   if (labAt && inPipeline) lab.show(labAt.id)
@@ -254,14 +258,15 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const { waitForSaves: conversationSaves } = saved
   const { waitForSaves: notebookSaves } = workspace
   const { waitForSaves: fileSaves } = codeFiles
+  const { waitForSaves: ontologySaves } = ontologies
   // Questions about the person's data stay with models of their own network.
   const ownModels = models.filter(item => !item.data_policy).map(item => item.id)
   const notebookAsk = useAsk(workspacePort, workspace, ownModels)
   const fileAsk = useFileAsk(workspacePort, codeFiles, ownModels)
   const waitForSaves = useCallback<WaitForSaves>(() => {
-    const waiting = [conversationSaves(), notebookSaves(), fileSaves()].filter(item => item !== undefined)
+    const waiting = [conversationSaves(), notebookSaves(), fileSaves(), ontologySaves()].filter(item => item !== undefined)
     return waiting.length ? Promise.all(waiting).then(() => {}) : undefined
-  }, [conversationSaves, notebookSaves, fileSaves])
+  }, [conversationSaves, notebookSaves, fileSaves, ontologySaves])
   useLayoutEffect(() => { onSaveQueue?.(waitForSaves) }, [onSaveQueue, waitForSaves])
   useEffect(() => {
     for (const item of open) {
@@ -578,6 +583,11 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
     setArea(next)
   }
 
+  function queryTable(id: string) {
+    go('queries')
+    void codeFiles.create('sql', { nome: tableName(id), texto: `SELECT *\nFROM ${id}\nLIMIT 100` }).then(made => { if (made) void codeFiles.run(made) })
+  }
+
   const matches = (text: string) => text.toLocaleLowerCase('pt-BR').includes(query.trim().toLocaleLowerCase('pt-BR'))
   const shown = sessions.filter(item => matches(`${title(item)} ${projectName(item.root)}`))
   const openIds = sessions.map(item => saved.entry(item.session_id))
@@ -619,7 +629,13 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
               {lab.pipelines?.map(({ id, nome, rodando, ultima }) => <li key={id}><button type="button" className="session" data-depth="0" aria-current={id === lab.pipeline?.id ? 'true' : undefined}
                 onClick={() => { lab.go(id); settle() }}><Icon name="pipeline" /><span>{nome}</span>{(rodando || ultima?.situacao === 'falhou') && <Dot of={rodando ? 'rodando' : 'falhou'} />}</button></li>)}
               {pipelines.pipelines?.map(({ id, nome }) => <li key={id}><button type="button" className="session" data-depth="0" aria-current={!inLab && id === pipelines.pipeline?.id ? 'true' : undefined}
-                onClick={() => { lab.go(undefined); pipelines.go(id); settle() }}><Icon name="pipeline" /><span>{nome}</span></button></li>)}</ul></div></> : undefined} open={sidebar} onClose={() => setSidebar(false)} newLabel="Nova sessão"
+                onClick={() => { lab.go(undefined); pipelines.go(id); settle() }}><Icon name="pipeline" /><span>{nome}</span></button></li>)}</ul></div></> :
+          inOntology ? <>
+            {ontologies.docs && <button type="button" className="sidebar-new" aria-pressed={ontologies.creating} onClick={() => { ontologies.go('new'); settle() }}><Icon name="plus" />Nova ontologia</button>}
+            <div className="sidebar-lists tree"><ul>{ontologies.docs?.map(({ id, nome, conceitos }) => { const open = !ontologies.creating && id === ontologies.ontology?.id
+              return <li key={id}><button type="button" className="session" data-depth="0" aria-current={open && !ontologies.concept ? 'true' : undefined} onClick={() => { ontologies.go(id); settle() }}><Icon name="ontology" /><span>{nome}</span>{!open && <small>{conceitos.length}</small>}</button>
+                {open && <ul>{conceitos.map(concept => <li key={concept.id}><button type="button" className="session" data-depth="1" aria-current={concept.id === ontologies.concept?.id ? 'true' : undefined}
+                  onClick={() => { ontologies.go(id, concept.id); settle() }}><span>{concept.nome}</span></button></li>)}</ul>}</li> })}</ul></div></> : undefined} open={sidebar} onClose={() => setSidebar(false)} newLabel="Nova sessão"
         onNew={newSession}
         searchLabel="Buscar sessões" query={query} onQuery={setQuery} listLabel="Abertas agora" empty="Suas sessões aparecem aqui."
         more={store && <>
@@ -662,7 +678,8 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
           }, 'Não foi possível fechar a sessão.')}><Icon name="close" /></button></li>)}
       </Sidebar>
       {inCatalog && <DataPane data={data} onFile={id => { go('queries'); void codeFiles.open(id) }} onNotebook={id => { go('queries'); void codeFiles.openNotebook(id) }}
-        onQuery={workspacePort && (({ id }) => { go('queries'); void codeFiles.create('sql', { nome: tableName(id), texto: `SELECT *\nFROM ${id}\nLIMIT 100` }).then(made => { if (made) void codeFiles.run(made) }) })} />}
+        onQuery={workspacePort && (({ id }) => queryTable(id))} />}
+      {inOntology && dataPort && <OntologyPane state={ontologies} port={dataPort} catalog={data.catalog} onTable={id => { go('catalog'); void data.select(id) }} onQuery={workspacePort && queryTable} />}
       {inPipeline && inLab && dataPort && <LabPane lab={lab} port={dataPort.lab} files={codeFiles} workspace={workspace} ask={fileAsk} onTable={id => { go('catalog'); void data.select(id) }} />}
       {inPipeline && !inLab && dataPort && <PipelinePane state={pipelines} port={dataPort} onTable={id => { go('catalog'); void data.select(id) }} />}
       {inQueries && <QueriesPane files={codeFiles} workspace={workspace} fileAsk={fileAsk} notebookAsk={notebookAsk} onOpenData={id => { go('catalog'); void data.select(id) }} />}

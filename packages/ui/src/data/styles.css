@@ -148,7 +148,7 @@
 .pipe-code { white-space: pre; overflow-wrap: normal; }
 .pipe-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .pipe-pdf { display: block; width: 100%; height: calc(100vh - 250px); min-height: 420px; border: 1px solid var(--line); border-radius: var(--round); background: var(--surface); }
-.data-links button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.data-links button > span:not(.file-badge) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .data-links small { flex: none; font-size: 13px; }
 .pipe-files small:last-child { width: 158px; text-align: right; }
 
@@ -247,3 +247,70 @@
 .lab-choices strong { font-weight: 600; }
 .lab-choices small { font-size: 12.5px; line-height: 1.45; color: var(--muted); }
 @media (max-width: 620px) { .lab-choices { grid-template-columns: 1fr; } .lab-top { flex-wrap: wrap; } .lab-top > div:first-child { flex-basis: 100%; } }
+
+/* Ontologia */
+.onto-board { flex: 1; min-width: 0; min-height: 0; overflow: auto; background: radial-gradient(circle, #ffffff24 1px, transparent 1.4px) 6px 6px / 18px 18px local, #0a0b0e; scrollbar-width: thin; scrollbar-color: #ffffff26 transparent; }
+.lab > .onto-board { margin-top: 14px; border-top: 1px solid var(--line-strong); }
+.lab > .split[data-beside] { margin-top: 14px; border-top: 1px solid var(--line-strong); }
+.lab > .split[data-beside] > .split-bar { background: linear-gradient(90deg, #0a0b0e 50%, transparent 0); }
+.onto-map { position: relative; min-width: 100%; min-height: 100%; }
+.onto-map > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; fill: none; stroke: #ffffff59; stroke-width: 1.4; }
+.onto-map > svg [data-on], .onto-arrow-on { stroke: var(--rose); }
+.onto-arrow { stroke: #ffffff8c; }
+.onto-link { position: absolute; z-index: 1; max-width: 150px; padding: 1px 7px; transform: translate(-50%, -50%); border-radius: 6px; background: #0a0b0e; color: var(--muted); font-size: 12.5px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+.onto-link[data-on] { color: var(--text); }
+.onto-map ul { list-style: none; margin: 0; padding: 0; }
+.onto-map li { position: absolute; }
+.onto-map li button { scroll-margin: 24px; }
+.onto-map li button { display: grid; align-content: center; justify-content: stretch; gap: 1px; width: 100%; height: 100%; padding: 0 14px; border-color: var(--line-strong); background: #14151a; text-align: left; line-height: 1.45; touch-action: none; }
+.onto-map li button:hover:not(:disabled) { background: #1b1d24; }
+.onto-map li button[aria-pressed="true"] { border-color: var(--rose); background: #22131c; }
+.onto-map li button[data-moving] { cursor: grabbing; transform: none; box-shadow: var(--shadow); }
+.onto-map :is(strong, small) { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.onto-map strong { font-weight: 600; }
+.onto-map strong .dot { margin-left: auto; }
+.onto-map small { font-size: 12.5px; }
+.onto-map small svg { width: 14px; height: 14px; }
+.onto-map :is(strong, small) > span:not([class]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.onto-map em { flex: none; margin-left: auto; font-style: normal; }
+.onto-empty { display: grid; justify-items: center; align-content: start; padding-top: 11vh; text-align: center; }
+.onto-empty > div { display: grid; justify-items: center; max-width: 420px; padding: 24px; }
+.onto-empty h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
+.onto-new { width: 330px; text-align: left; }
+.onto-new .tree { max-height: 340px; overflow: auto; }
+.onto-new .tree ul { list-style: none; margin: 0; padding: 0; }
+.onto-new .lab-form { width: auto; }
+.onto-actions { display: flex; justify-content: space-between; align-items: center; }
+.onto-hint { margin: 14px 0 22px; font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }
+
+.onto-panel { min-width: 0; overflow: auto; padding: 16px 24px 48px 18px; scrollbar-width: thin; scrollbar-color: #ffffff26 transparent; }
+.onto-panel > header { display: flex; align-items: center; gap: 2px; }
+.onto-panel > header > .editable { flex: 1; width: auto; margin: 0 6px 0 -8px; }
+.onto-name { font-size: 19px; font-weight: 650; }
+.onto-panel textarea.editable { display: block; resize: none; field-sizing: content; }
+.onto-panel .data-address { margin: 4px 0 10px; }
+.onto-facts { margin: 0; color: var(--muted); }
+.onto-key { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; min-height: 32px; margin-top: 2px; color: var(--muted); }
+.onto-panel .pill { height: 28px; min-height: 28px; border-color: var(--line-strong); color: var(--text); }
+.onto-late { color: var(--amber); }
+.onto-panel .data-tabs { margin: 16px 0 8px; }
+.onto-panel ul { list-style: none; margin: 0; padding: 0; }
+.onto-fields li { display: grid; grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1.25fr); gap: 0 18px; align-items: start; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.onto-fields input[type="checkbox"] { width: 15px; height: 15px; margin: 6px 0 0; accent-color: var(--rose); }
+.onto-fields code { display: block; padding: 3px 0; }
+.onto-fields small { display: block; font-size: 12px; line-height: 1.4; }
+.onto-fields textarea.editable { font-size: 14px; }
+.onto-fields [data-off] code { color: #7c7f8a; }
+.onto-code { font: 350 12.5px/1.65 'Cascadia Code', 'Cascadia Mono', ui-monospace, Consolas, monospace; }
+.onto-rules > p { margin: 6px 0 12px; }
+.onto-rules > .button-outline, .onto-rules > .popover-anchor { margin-top: 12px; }
+.onto-rules > ul > li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 0; }
+.onto-rules li > input { flex: 1; min-width: 90px; height: 28px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); outline: none; }
+.onto-rules li > input::-webkit-calendar-picker-indicator { display: none !important; }
+.onto-rules li > input:focus { border-color: var(--rose); }
+.onto-rules .icon-button { width: 28px; height: 28px; min-height: 28px; margin-left: auto; }
+.onto-rules .icon-button svg { width: 15px; height: 15px; }
+.onto-rules > .onto-links > li { display: block; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.onto-sentence { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.onto-sentence > .editable { flex: 1; min-width: 80px; max-width: 320px; width: auto; margin: 0; font-weight: 400; border-color: var(--line-strong); }
+.onto-links p { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; margin: 6px 0 0; color: var(--muted); font-size: 13.5px; }

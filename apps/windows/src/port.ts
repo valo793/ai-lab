@@ -52,6 +52,12 @@ export const data: DataPort = {
     run: id => pipeline('lab_run', { id }),
     runs: id => pipeline('lab_runs', { id }),
   },
+  ontologies: {
+    list: () => pipeline('ontology_list'),
+    create: nome => pipeline('ontology_create', { input: { nome } }),
+    save: (id, input) => pipeline('ontology_save', { id, input }),
+    remove: id => pipeline('ontology_delete', { id }),
+  },
 }
 
 const ask = <T>(action: string, rest: object = {}) => invoke<T>('workspace', { request: { action, ...rest } })

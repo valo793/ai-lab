@@ -25,6 +25,14 @@ DADOS_PASTA=./dados-exemplo PORT=18095 npm start -w @ai-lab/dados
 
 No PowerShell, defina antes `$env:DADOS_PASTA` e `$env:PORT`. O exemplo também cria a pasta `dados-exemplo-estado`, com arquivos e notebooks prontos. O aplicativo mostra as áreas Consultas e Catálogo quando `AI_LAB_DADOS_URL` aponta para o serviço, por exemplo `http://127.0.0.1:18095`.
 
+## Ontologias próprias
+
+Uma ontologia reúne conceitos e ligações entre eles. Cada conceito escolhe campos, nomes e filtros de uma tabela do catálogo, de um conceito de pacote ou de uma tabela do lab. A visão fica em `ontologia.<id da ontologia>.<id do conceito>`. A chave e as ligações ajudam a escrever consultas com JOIN.
+
+`GET /v1/ontologias` lista por nome. `POST /v1/ontologias` recebe `{nome}` e cria uma ontologia vazia. `PUT /v1/ontologias/{id}` recebe a `revisao` atual e pode trocar `nome`, `descricao` e `conceitos`. `DELETE /v1/ontologias/{id}` apaga a ontologia e suas visões.
+
+As definições ficam em `workspace.sqlite`. As contagens são feitas na leitura. Se uma base ou coluna sumir ou um filtro ficar incompatível, o conceito continua guardado e informa o erro.
+
 ## Rodar Python
 
 Para ligar o Python local, aponte `DADOS_PYTHON` para um executável com o pandas instalado, por exemplo `DADOS_PYTHON=python`. O código lê os dados pelo módulo `ailab`:

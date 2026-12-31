@@ -16,8 +16,6 @@ import { abrirWorkspace } from './workspace.mjs'
 const DA_PONTE = ['/v1/fontes', '/v1/ponte/*']
 const HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i
 const LIMITE = 1024 * 1024
-// A leitura é pedida antes de cada resposta: se a última tem mais de uma hora, a fonte parou de responder.
-const HORA = 3_600_000
 const PACOTE = 16 * LIMITE
 const PACOTE_ABERTO = 64 * LIMITE
 
@@ -64,23 +62,24 @@ function rotas(dados, workspace, python, ponte) {
     vez = resultado.catch(() => {})
     return resultado
   }
-  const conferidas = usa => {
+  /** De quando são os dados. `parada` avisa que não deu para ler a fonte agora e que estes são os últimos guardados. */
+  const conferidas = (usa, desde) => {
     const datas = dados.motor.definicao.fontes.filter(({ nome }) => usa.some(({ fontes }) => fontes.some(fonte => fonte.nome === nome))).map(({ id }) => dados.conferida(id)).filter(Boolean)
     if (!datas.length) return {}
     const [atualizado_em] = datas.sort()
-    return { atualizado_em, ...(Date.now() - Date.parse(atualizado_em) > HORA && { parada: true }) }
+    return { atualizado_em, ...(Date.parse(atualizado_em) < desde && { parada: true }) }
   }
-  const item = async nome => {
+  const item = async (nome, desde) => {
     const achado = await dados.motor.item(nome)
     const usa = (texto, linguagem) => dados.motor.usados(texto, linguagem).some(({ id }) => id === achado.id)
     const { notebooks, arquivos } = workspace.listar()
     return {
-      ...achado, ...conferidas(dados.motor.usados(achado.id)),
+      ...achado, ...conferidas(dados.motor.usados(achado.id), desde),
       notebooks: notebooks.filter(({ celulas }) => usa(sqlDe(celulas))).map(({ id, titulo, descricao }) => ({ id, nome: titulo, descricao })),
       arquivos: arquivos.filter(({ texto, tipo }) => usa(texto, tipo)).map(({ id, nome, tipo }) => ({ id, nome, tipo }))
     }
   }
-  const doAgora = acao => async (...pedido) => { await ponte.atualizar(); return acao(...pedido) }
+  const doAgora = acao => async (id, corpo) => { const desde = await ponte.atualizar(); return acao(id ?? corpo, desde) }
   return {
     '/v1/ponte/*': { GET: (fonte, _, res) => ponte.esperar(fonte, res) },
     '/v1/fontes': { PUT: async (_, pacote) => {
@@ -94,19 +93,19 @@ function rotas(dados, workspace, python, ponte) {
     }) },
     '/v1/itens/*': { GET: doAgora(item) },
     '/v1/itens/*/decisao': { PUT: async (id, { opcao }) => { await naVez(() => dados.motor.decidir(id, opcao)); return item(id) } },
-    '/v1/consulta': { POST: doAgora(async (_, { sql }) => {
+    '/v1/consulta': { POST: doAgora(async ({ sql }, desde) => {
       const resultado = await dados.motor.consultar(sql)
-      return { ...resultado, ...conferidas(resultado.usa) }
+      return { ...resultado, ...conferidas(resultado.usa, desde) }
     }) },
-    '/v1/python': { POST: doAgora(async (_, { codigo }) => {
+    '/v1/python': { POST: doAgora(async ({ codigo }, desde) => {
       if (!python) throw new ErroDeDados(409, 'python_desligado', 'O Python ainda não está ligado neste serviço.')
       const comecou = performance.now()
       const consultas = []
       const { colunas, ...resultado } = await python(codigo, sql => { consultas.push(sql); return dados.motor.exportar(sql) })
       const usa = dados.motor.usados(consultas.join('\n;\n'))
-      return { ...resultado, ...dados.motor.descrever(colunas, usa), ms: Math.round(performance.now() - comecou), ...conferidas(usa) }
+      return { ...resultado, ...dados.motor.descrever(colunas, usa), ms: Math.round(performance.now() - comecou), ...conferidas(usa, desde) }
     }) },
-    '/v1/contexto': { POST: doAgora((_, { pergunta }) => dados.motor.contexto(pergunta)) },
+    '/v1/contexto': { POST: doAgora(({ pergunta }) => dados.motor.contexto(pergunta)) },
     '/v1/workspace': { GET: () => {
       const { pastas, notebooks, arquivos } = workspace.listar()
       return { python: Boolean(python), pastas, arquivos: arquivos.map(({ id, pasta, nome, tipo, alterado_em }) => ({ id, pasta, nome, tipo, alterado_em })), notebooks: notebooks.map(({ celulas, ...notebook }) => ({

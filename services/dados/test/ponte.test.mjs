@@ -54,8 +54,8 @@ const entregar = valor => enviar(FONTE, { 'vendas.itens': [{ valor }] })
 const consultar = async (sql = 'SELECT valor FROM vendas.itens') => {
   const comecou = performance.now()
   const resposta = await fetch(base + '/v1/consulta', { method: 'POST', body: JSON.stringify({ sql }), headers: { 'content-type': 'application/json' } })
-  const { linhas } = await resposta.json()
-  return { linhas, ms: performance.now() - comecou }
+  const { linhas, parada } = await resposta.json()
+  return { linhas, parada, ms: performance.now() - comecou }
 }
 /** O pedido da ponte precisa ter chegado ao serviço antes de alguém consultar. */
 const naEspera = async () => { const pedido = esperar(); await pausa(50); return { pedido } }
@@ -66,7 +66,7 @@ test('a consulta acorda a ponte e já mostra o que ela acabou de ler', async () 
   const juntas = [consultar(), consultar()]
   assert.deepEqual(await pedido, { ler: true })
   await entregar(2)
-  for (const { linhas } of await Promise.all(juntas)) assert.deepEqual(linhas, [[2]])
+  for (const { linhas, parada } of await Promise.all(juntas)) assert.deepEqual([linhas, parada], [[[2]], undefined])
 })
 
 test('dentro da validade não lê de novo, e sem ponte ninguém espera', async () => {
@@ -97,8 +97,8 @@ test('se a leitura falha, a ponte volta a esperar e quem consultou segue com o q
   const consulta = consultar()
   await pedido
   const volta = esperar()
-  const { linhas, ms } = await consulta
-  assert.deepEqual(linhas, [[1]])
+  const { linhas, ms, parada } = await consulta
+  assert.deepEqual([linhas, parada], [[[1]], true])
   assert.ok(ms < LIMITE, `${ms} ms`)
   ponte.fechar()
   await volta
@@ -123,7 +123,9 @@ test('a ponte que caiu deixa de contar', async () => {
   parar.abort()
   await pedido
   await pausa(50)
-  assert.ok((await consultar()).ms < LIMITE)
+  const { ms, parada } = await consultar()
+  assert.ok(ms < LIMITE)
+  assert.equal(parada, true)
 })
 
 test('só a chave certa espera, e fechar o serviço solta quem espera', async () => {
@@ -134,16 +136,6 @@ test('só a chave certa espera, e fechar o serviço solta quem espera', async ()
   assert.deepEqual(await pedido, { ler: false })
   servidor.closeIdleConnections()
   await fechado
-})
-
-test('diz que a fonte parou só quando a última leitura tem mais de uma hora', async () => {
-  await entregar(1)
-  const item = async () => (await fetch(base + '/v1/itens/loja.vendas.itens')).json()
-  assert.equal((await item()).parada, undefined)
-  const { conferida } = entrada
-  entrada.conferida = () => new Date(Date.now() - 2 * 3_600_000).toISOString()
-  assert.equal((await item()).parada, true)
-  entrada.conferida = conferida
 })
 
 async function parquet(caminho, sql) {

@@ -55,7 +55,7 @@ function Tabs({ files, workspace }: { files: FilesState; workspace: WorkspaceSta
 function Origin({ data, onOpen }: { data: QueryResult; onOpen: (id: string) => void }) {
   return <p>{data.cortado ? `Só as primeiras ${count(data.linhas.length, 'linha', 'linhas')}` : count(data.linhas.length, 'linha', 'linhas')}{data.ms !== undefined && ` em ${seconds(data.ms)}`}
     {data.usa.length > 0 && <> de {data.usa.map((item, at) => <span key={item.id}>{at > 0 && ', '}<button type="button" className="ws-link" title={item.id} onClick={() => onOpen(item.id)}>{item.nome}</button></span>)}</>}
-    {data.parada && data.atualizado_em && <span className="ws-stale"> · dados de {readAt(data.atualizado_em)}</span>}</p>
+    {data.parada && data.atualizado_em && <span className="ws-stale"> · não foi possível ler a fonte agora, dados de {readAt(data.atualizado_em)}</span>}</p>
 }
 
 function Result({ file, files, ask, onOpenData }: { file: CodeFile; files: FilesState; ask: FileAskState; onOpenData: (id: string) => void }) {

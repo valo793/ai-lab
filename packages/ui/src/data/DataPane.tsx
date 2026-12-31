@@ -109,7 +109,7 @@ export function DataPane({ data, onQuery, ...uses }: { data: DataState; onQuery?
         <Address key={item.id} id={item.id} />
         {item.descricao && <p className="data-lead">{item.descricao}</p>}
         <p className="muted">{count(item.linhas, 'linha', 'linhas')}{item.periodo && ` ${period(item.periodo)}`}{read && !item.parada && ` · atualizada ${read}`}</p>
-        {read && item.parada && <p className="ws-late"><Icon name="alert" />Os dados pararam de chegar. Os últimos são de {read}.</p>}
+        {read && item.parada && <p className="ws-late"><Icon name="alert" />Não foi possível ler a fonte agora. Estes dados são de {read}.</p>}
         {item.tipo === 'conceito' && <Decision item={item} data={data} />}
         <Tabs tabs={[
           { name: 'Amostra', content: <Sample item={item} /> },

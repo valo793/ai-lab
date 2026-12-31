@@ -109,7 +109,7 @@ export function NotebookPane({ workspace, ask, doc, onOpenData, onDelete }: { wo
         { label: 'Mover para outra pasta', icon: 'folder', onChoose: () => setAsking('move') },
         { label: 'Apagar notebook', icon: 'trash', onChoose: () => setAsking('delete') }]} />
     </div>
-    {stopped && <p className="ws-late"><Icon name="alert" />Os dados pararam de chegar. Estes números são de {readAt(stopped)}.</p>}
+    {stopped && <p className="ws-late"><Icon name="alert" />Não foi possível ler a fonte agora. Há números de {readAt(stopped)}.</p>}
     {used.size > 0 && <p className="ws-uses"><Icon name="table" />Usa {[...used.values()].map(item => <button type="button" className="ws-link" key={item.id} onClick={() => onOpenData(item.id)}>{item.nome}</button>)}
       {[...used.values()].map(({ id, regra }) => regra && <span key={id} className="ws-rule">{regra.pergunta} <b>{regra.resposta}</b>
         <button type="button" className="ws-link" data-pending={regra.pendente || undefined} onClick={() => onOpenData(id)}>{regra.pendente ? 'decidir' : 'mudar'}</button></span>)}</p>}

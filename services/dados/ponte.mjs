@@ -2,7 +2,8 @@
  * A ponte roda ao lado da fonte e é ela que liga para cá: fica esperando em `GET /v1/ponte/<fonte>`.
  * Quando alguém vai ler, o serviço a acorda e aguarda a entrega. Assim ele mostra a fonte de agora sem precisar alcançá-la.
  */
-export function abrirPonte(conferida, { espera = 25_000, limite = 5_000, validade = 10_000 } = {}) {
+export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, validade = 2_000 } = {}) {
+  // Abrir uma tela faz vários pedidos seguidos: a validade só evita ler a fonte inteira para cada um deles.
   /** fonte -> `chamar` acorda a ponte que está esperando; `leitura` é o pedido ainda sem entrega. */
   const pontes = new Map()
 
@@ -55,8 +56,12 @@ export function abrirPonte(conferida, { espera = 25_000, limite = 5_000, validad
       })
     },
     entregue(fonte) { const ponte = pontes.get(fonte); if (ponte) terminar(ponte) },
-    /** Espera a leitura de agora de cada fonte com ponte. Sem ponte, ou se ela falhar, vale o que já está guardado. */
-    async atualizar() { await Promise.all([...pontes].map(([fonte, ponte]) => atualizar(fonte, ponte))) },
+    /** Espera a leitura de agora de cada fonte com ponte. Devolve o momento a partir do qual uma leitura conta como de agora. */
+    async atualizar() {
+      const desde = Date.now() - validade
+      await Promise.all([...pontes].map(([fonte, ponte]) => atualizar(fonte, ponte)))
+      return desde
+    },
     fechar() { for (const ponte of pontes.values()) { terminar(ponte); ponte.chamar?.(false) } }
   }
 }

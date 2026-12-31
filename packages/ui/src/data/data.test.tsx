@@ -153,7 +153,7 @@ it('diz de quando são os dados e avisa quando param de chegar', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Catálogo' }))
   expect(await screen.findByText(/· atualizada (?:hoje|ontem), /)).toBeVisible()
   await userEvent.click(screen.getByRole('button', { name: 'receitas' }))
-  expect(await screen.findByText(/^Os dados pararam de chegar\. Os últimos são de /)).toBeVisible()
+  expect(await screen.findByText(/^Não foi possível ler a fonte agora\. Estes dados são de /)).toBeVisible()
 })
 
 it('com um serviço antigo, diz o que falta atualizar', async () => {

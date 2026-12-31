@@ -79,7 +79,7 @@ Numa conexão de arquivos, a tabela diz também quais são, em `arquivos`, e pod
 }
 ```
 
-Só as colunas de `tipos` ficam no serviço. Cada entrega troca a fonte inteira de uma vez; se algo falhar, a leitura anterior continua no ar. Uma leitura vale por 10 segundos. Quem consulta espera até 5 segundos pela leitura nova; depois disso, recebe a anterior com a hora dela.
+Só as colunas de `tipos` ficam no serviço. Cada entrega troca a fonte inteira de uma vez; se algo falhar, a leitura anterior continua no ar. Cada consulta lê a fonte de novo; só pedidos feitos no mesmo instante, com até 2 segundos entre eles, dividem uma leitura. Se a fonte não responder em 15 segundos, a resposta traz os últimos dados guardados, a hora deles e `parada: true`, e o aplicativo avisa.
 
 ## Pasta de dados
 

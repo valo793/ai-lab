@@ -6,8 +6,10 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 const LIMIT: usize = 2 * 1024 * 1024;
-/// The service stops the code after one minute; this leaves time for its answer.
-const PYTHON_TIME: Duration = Duration::from_secs(75);
+/// A 10 MiB file travels as base64.
+const FILE_LIMIT: usize = 14 * 1024 * 1024;
+/// A code may wait one minute for its turn and run for two.
+const PYTHON_TIME: Duration = Duration::from_secs(195);
 
 /// What the app can ask of the folders, files and notebooks.
 #[derive(Deserialize)]
@@ -27,6 +29,32 @@ pub enum Workspace {
     DeleteFile { id: String },
     Query { sql: String },
     RunPython { code: String },
+}
+
+/// What the app can ask of the automations that feed the data.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Pipelines {
+    List,
+    Runs {
+        source: String,
+    },
+    Start {
+        source: String,
+    },
+    Code {
+        source: String,
+        stage: String,
+    },
+    Files {
+        source: String,
+        stage: String,
+    },
+    File {
+        source: String,
+        stage: String,
+        file: String,
+    },
 }
 
 pub struct Data {
@@ -53,6 +81,34 @@ impl Data {
         let path = format!("{}/decisao", path("itens", id)?);
         self.ask(Method::PUT, &path, Some(json!({ "opcao": option })))
             .await
+    }
+
+    pub async fn pipelines(&self, action: Pipelines) -> Result<Value> {
+        let pipeline = |source: String| path("pipelines", &source);
+        let stage = |source: String, stage: String| -> Result<String> {
+            Ok(format!("{}/{}", pipeline(source)?, segment(&stage)?))
+        };
+        let path = match action {
+            Pipelines::List => "/v1/pipelines".into(),
+            Pipelines::Runs { source } => format!("{}/execucoes", pipeline(source)?),
+            Pipelines::Start { source } => {
+                let path = format!("{}/rodar", pipeline(source)?);
+                return self.ask(Method::POST, &path, Some(json!({}))).await;
+            }
+            Pipelines::Code { source, stage: id } => format!("{}/codigo", stage(source, id)?),
+            Pipelines::Files { source, stage: id } => format!("{}/arquivos", stage(source, id)?),
+            Pipelines::File {
+                source,
+                stage: id,
+                file,
+            } => {
+                let mut url = self.base.clone();
+                url.set_path(&format!("{}/arquivo", stage(source, id)?));
+                url.query_pairs_mut().append_pair("caminho", &file);
+                return self.send(self.client.get(url), FILE_LIMIT).await;
+            }
+        };
+        self.ask(Method::GET, &path, None).await
     }
 
     pub async fn workspace(&self, action: Workspace) -> Result<Value> {
@@ -95,15 +151,6 @@ impl Data {
     }
 
     async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
-        #[derive(Deserialize)]
-        struct Refusal {
-            erro: Reason,
-        }
-        #[derive(Deserialize)]
-        struct Reason {
-            codigo: String,
-            mensagem: String,
-        }
         let mut url = self.base.clone();
         url.set_path(path);
         let mut request = self.client.request(method, url);
@@ -113,11 +160,24 @@ impl Data {
         if let Some(body) = body {
             request = request.json(&body);
         }
+        self.send(request, LIMIT).await
+    }
+
+    async fn send(&self, request: reqwest::RequestBuilder, limit: usize) -> Result<Value> {
+        #[derive(Deserialize)]
+        struct Refusal {
+            erro: Reason,
+        }
+        #[derive(Deserialize)]
+        struct Reason {
+            codigo: String,
+            mensagem: String,
+        }
         let mut response = request.send().await.map_err(|_| unavailable())?;
         let accepted = response.status().is_success();
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-            if bytes.len() + chunk.len() > LIMIT {
+            if bytes.len() + chunk.len() > limit {
                 return Err(Error::new(
                     "too_large",
                     "A resposta dos dados é grande demais",
@@ -143,6 +203,10 @@ impl Data {
 }
 
 fn path(kind: &str, id: &str) -> Result<String> {
+    Ok(format!("/v1/{kind}/{}", segment(id)?))
+}
+
+fn segment(id: &str) -> Result<&str> {
     let valid = !id.is_empty()
         && !id.starts_with('.')
         && id
@@ -151,7 +215,7 @@ fn path(kind: &str, id: &str) -> Result<String> {
     if !valid {
         return Err(Error::new("invalid_arguments", "Item de dados inválido"));
     }
-    Ok(format!("/v1/{kind}/{id}"))
+    Ok(id)
 }
 
 fn unavailable() -> Error {

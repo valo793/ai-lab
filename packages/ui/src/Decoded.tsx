@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 
 const signs = [...'アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン設計未来情報変換探索技術世界信号知識電力機構星海形態創造研究分析開発山川水空心花夢語文字']
 const sign = () => signs[Math.floor(Math.random() * signs.length)]
 const step = 42
+const time = 420
 
 /** The letters settle from left to right out of changing Japanese signs. The real letters are always there, so width and reading do not change. */
-function decode(node: HTMLElement, text: string, time: number): () => void {
+function decode(node: HTMLElement, text: string): () => void {
   const letters = [...text].map(letter => {
     const span = document.createElement('span')
     span.className = 'glyph'
@@ -44,31 +45,24 @@ function decode(node: HTMLElement, text: string, time: number): () => void {
   return end
 }
 
-/** Text that arrives as Japanese signs: when `trigger` changes, and when the button around it is pointed at. */
-export function Decoded({ children: text, trigger, time = 420 }: { children: string; trigger?: unknown; time?: number }) {
+/** Text that turns into Japanese signs and back when the button around it is pointed at. */
+export function Decoded({ children: text }: { children: string }) {
   const node = useRef<HTMLSpanElement>(null)
-  const stop = useRef<() => void>(undefined)
-  const start = useCallback(() => {
-    if (!node.current || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    stop.current?.()
-    stop.current = decode(node.current, text, time)
-  }, [text, time])
-  const before = useRef(trigger)
-  useEffect(() => {
-    if (before.current === trigger) return
-    before.current = trigger
-    start()
-  }, [trigger, start])
   useEffect(() => {
     const button = node.current?.closest('button')
+    let stop: (() => void) | undefined
+    function start() {
+      if (!node.current || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+      stop?.()
+      stop = decode(node.current, text)
+    }
     button?.addEventListener('pointerenter', start)
     button?.addEventListener('focus', start)
     return () => {
       button?.removeEventListener('pointerenter', start)
       button?.removeEventListener('focus', start)
-      stop.current?.()
-      stop.current = undefined
+      stop?.()
     }
-  }, [start])
+  }, [text])
   return <span ref={node} className="decoded">{text}</span>
 }

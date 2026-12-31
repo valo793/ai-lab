@@ -8,7 +8,7 @@ mod update;
 use local_agent::{
     analyst::{self, Answer, Question},
     conversations::{Conversations, Draft, Page, Saved},
-    data::{Data, Workspace},
+    data::{Data, Pipelines, Workspace},
     model::{CustomModels, DataPolicy, HttpClient, ModelClient, ModelInfo},
     session::{Access, Decision, Session},
     Error, Turn,
@@ -472,6 +472,11 @@ async fn data_item(id: String) -> Reply<serde_json::Value> {
 }
 
 #[tauri::command]
+async fn pipelines(request: Pipelines) -> Reply<serde_json::Value> {
+    Ok(data()?.pipelines(request).await?)
+}
+
+#[tauri::command]
 async fn decide_concept(id: String, option: String) -> Reply<serde_json::Value> {
     Ok(data()?.decide(&id, &option).await?)
 }
@@ -615,6 +620,7 @@ fn main() {
             data_enabled,
             data_catalog,
             data_item,
+            pipelines,
             decide_concept,
             workspace,
             ask_data,

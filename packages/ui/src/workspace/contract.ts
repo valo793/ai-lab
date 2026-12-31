@@ -27,7 +27,7 @@ export type Cell = TextCell | SqlCell
 export interface NotebookDraft { titulo: string; descricao: string; pasta: string | null; celulas: Cell[] }
 export interface Notebook extends NotebookDraft { id: string; revisao: number; alterado_em: string }
 export type ResultColumn = Pick<DataField, 'nome' | 'tipo' | 'formato'>
-export interface QueryResult { colunas: ResultColumn[]; linhas: DataValue[][]; /** There were more rows than these. */ cortado: boolean; usa: UsedData[]; /** Oldest copy among the sources it read. */ atualizado_em?: string; ms?: number }
+export interface QueryResult { colunas: ResultColumn[]; linhas: DataValue[][]; /** There were more rows than these. */ cortado: boolean; usa: UsedData[]; /** Oldest reading among its sources. */ atualizado_em?: string; /** One of them stopped answering. */ parada?: boolean; ms?: number }
 export interface PythonResult extends QueryResult { /** What the code printed. */ saida: string; /** Why it stopped, with the line. */ erro?: string }
 export interface WorkspaceIndex { pastas: Folder[]; notebooks: NotebookSummary[]; arquivos: FileSummary[]; /** The service can run Python. */ python: boolean }
 

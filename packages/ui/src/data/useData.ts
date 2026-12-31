@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { outdated } from '../workspace/useWorkspace'
 import type { DataCatalog, DataItem, DataPort } from './contract'
 
-const reason = (error: unknown, otherwise: string) =>
+export const reason = (error: unknown, otherwise: string) =>
   error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message : otherwise
 
 /** Reads nothing until something on the screen needs it: the tree of tables, or also the open table. */

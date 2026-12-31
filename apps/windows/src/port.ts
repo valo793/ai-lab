@@ -33,9 +33,16 @@ export const store: ConversationStore = {
 }
 
 export const dataEnabled = () => invoke<boolean>('data_enabled')
+const pipeline = <T>(action: string, rest: object = {}) => invoke<T>('pipelines', { request: { action, ...rest } })
 export const data: DataPort = {
   catalog: () => invoke('data_catalog'),
   item: id => invoke('data_item', { id }),
+  pipelines: () => pipeline('list'),
+  runs: source => pipeline('runs', { source }),
+  start: source => pipeline('start', { source }),
+  code: (source, stage) => pipeline('code', { source, stage }),
+  files: (source, stage) => pipeline('files', { source, stage }),
+  file: (source, stage, file) => pipeline('file', { source, stage, file }),
   decide: (id, option) => invoke('decide_concept', { id, option }),
 }
 

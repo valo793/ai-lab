@@ -10,6 +10,29 @@ import { ErroDeDados } from './erro.mjs'
 const RODANDO = 2
 const CODIGO = 100_000
 
+export function validarCodigo(codigo) {
+  if (typeof codigo !== 'string' || !codigo.trim()) throw new ErroDeDados(400, 'python_invalido', 'Escreva um código para rodar.')
+  if (codigo.length > CODIGO) throw new ErroDeDados(413, 'python_invalido', 'Este código é grande demais.')
+}
+
+export async function consultarPython(buscar, consulta, log = console.error) {
+  try { return await buscar(consulta) } catch (erro) {
+    if (!(erro instanceof ErroDeDados)) log(erro)
+    return { erro: erro instanceof ErroDeDados ? erro.message : 'A consulta falhou.' }
+  }
+}
+
+export const pythonDemorou = segundos => new ErroDeDados(504, 'demorou',
+  `O código passou ${segundos === undefined ? 'do prazo' : 'de ' + segundos + ' segundos'} e foi interrompido.`)
+export const pythonFalhou = () => new ErroDeDados(502, 'python_falhou', 'O Python parou antes de terminar. Pode ter faltado memória.')
+
+export function fimValido(fim) {
+  return Array.isArray(fim?.colunas) && fim.colunas.every(coluna => typeof coluna?.nome === 'string' && typeof coluna.tipo === 'string')
+    && Array.isArray(fim.linhas) && fim.linhas.every(linha => Array.isArray(linha) && linha.length === fim.colunas.length)
+    && typeof fim.saida === 'string' && typeof fim.cortado === 'boolean'
+    && (!Object.hasOwn(fim, 'erro') || typeof fim.erro === 'string')
+}
+
 /**
  * Roda código Python num processo à parte, que só alcança os dados pedindo por aqui.
  * O processo tem o mesmo acesso ao computador que este serviço: ligue apenas num ambiente isolado ou no seu próprio PC.
@@ -17,39 +40,41 @@ const CODIGO = 100_000
 export function abrirPython({ comando, prazoMs = 60_000, log = console.error }) {
   let rodando = 0
   /** `buscar` recebe um SQL e devolve as colunas dele. */
-  return async function executar(codigo, buscar) {
-    if (typeof codigo !== 'string' || !codigo.trim()) throw new ErroDeDados(400, 'python_invalido', 'Escreva um código para rodar.')
-    if (codigo.length > CODIGO) throw new ErroDeDados(413, 'python_invalido', 'Este código é grande demais.')
+  return async function executar(codigo, buscar, tabelas = []) {
+    validarCodigo(codigo)
     if (rodando >= RODANDO) throw new ErroDeDados(429, 'ocupado', 'Já há códigos Python rodando. Espere um terminar.')
-    rodando++
     const pasta = mkdtempSync(join(tmpdir(), 'ai-lab-python-'))
-    // As variáveis do serviço não passam: podem ter caminhos e chaves.
-    const processo = spawn(comando, ['-I', '-X', 'utf8', fileURLToPath(new URL('executar.py', import.meta.url))], {
-      cwd: pasta, windowsHide: true, env: env.SYSTEMROOT ? { SYSTEMROOT: env.SYSTEMROOT } : {}
-    })
-    const saiu = new Promise(pronto => processo.once('close', pronto).once('error', erro => { log(erro.message); pronto() }))
-    let demorou = false
-    const relogio = setTimeout(() => { demorou = true; processo.kill('SIGKILL') }, prazoMs)
-    let queixa = ''
-    processo.stderr.setEncoding('utf8').on('data', parte => { queixa = (queixa + parte).slice(-2000) })
-    processo.stdin.on('error', () => {})
-    const enviar = mensagem => processo.stdin.write(JSON.stringify(mensagem) + '\n')
+    rodando++
+    let processo, saiu, relogio
     try {
-      enviar({ codigo })
+      // As variáveis do serviço não passam: podem ter caminhos e chaves.
+      processo = spawn(comando, ['-I', '-X', 'utf8', fileURLToPath(new URL('executar.py', import.meta.url))], {
+        cwd: pasta, windowsHide: true, env: env.SYSTEMROOT ? { SYSTEMROOT: env.SYSTEMROOT } : {}
+      })
+      saiu = new Promise(pronto => processo.once('close', pronto).once('error', erro => { log(erro.message); pronto() }))
+      let demorou = false
+      relogio = setTimeout(() => { demorou = true; processo.kill('SIGKILL') }, prazoMs)
+      let queixa = ''
+      processo.stderr.setEncoding('utf8').on('data', parte => { queixa = (queixa + parte).slice(-2000) })
+      processo.stdin.on('error', () => {})
+      const enviar = mensagem => processo.stdin.write(JSON.stringify(mensagem) + '\n')
+      enviar({ codigo, tabelas })
       for await (const linha of createInterface({ input: processo.stdout })) {
         const mensagem = JSON.parse(linha)
-        if (mensagem.fim) return mensagem.fim
-        enviar(await buscar(mensagem.consulta).catch(erro => {
-          if (!(erro instanceof ErroDeDados)) log(erro)
-          return { erro: erro instanceof ErroDeDados ? erro.message : 'A consulta falhou.' }
-        }))
+        if (fimValido(mensagem.fim)) return mensagem.fim
+        if (typeof mensagem.consulta !== 'string') break
+        enviar(await consultarPython(buscar, mensagem.consulta, log))
       }
-      if (demorou) throw new ErroDeDados(504, 'demorou', `O código passou de ${prazoMs / 1000} segundos e foi interrompido.`)
+      if (demorou) throw pythonDemorou(prazoMs / 1000)
       if (queixa) log(queixa)
-      throw new ErroDeDados(502, 'python_falhou', 'O Python parou antes de terminar. Pode ter faltado memória.')
+      throw pythonFalhou()
+    } catch (erro) {
+      if (erro instanceof ErroDeDados) throw erro
+      log(erro.message)
+      throw pythonFalhou()
     } finally {
       clearTimeout(relogio)
-      processo.kill('SIGKILL')
+      processo?.kill('SIGKILL')
       await saiu
       rodando--
       rmSync(pasta, { recursive: true, force: true, maxRetries: 3 })

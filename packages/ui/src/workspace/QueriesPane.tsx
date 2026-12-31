@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { modelOption } from '../agent/models'
 import { Notice, Select } from '../controls'
 import { Icon } from '../conversation'
-import { copied, count } from '../data/format'
+import { readAt, count } from '../data/format'
 import { Writing } from './AskBar'
 import { drawn } from './chartModel'
 import { CodeEditor } from './CodeEditor'
@@ -52,11 +52,17 @@ function Tabs({ files, workspace }: { files: FilesState; workspace: WorkspaceSta
   })}</div>
 }
 
+const pythonExample = `# com Spark
+spark.table("catalogo.esquema.tabela")
+
+# com pandas
+import ailab
+ailab.tabela("catalogo.esquema.tabela")`
+
 function Origin({ data, onOpen }: { data: QueryResult; onOpen: (id: string) => void }) {
-  const copy = data.atualizado_em && copied(data.atualizado_em)
   return <p>{data.cortado ? `Só as primeiras ${count(data.linhas.length, 'linha', 'linhas')}` : count(data.linhas.length, 'linha', 'linhas')}{data.ms !== undefined && ` em ${seconds(data.ms)}`}
     {data.usa.length > 0 && <> de {data.usa.map((item, at) => <span key={item.id}>{at > 0 && ', '}<button type="button" className="ws-link" title={item.id} onClick={() => onOpen(item.id)}>{item.nome}</button></span>)}</>}
-    {copy && copy.late && <span className="ws-stale"> · dados de {copy.when}</span>}</p>
+    {data.parada && data.atualizado_em && <span className="ws-stale"> · não foi possível ler a fonte agora, dados de {readAt(data.atualizado_em)}</span>}</p>
 }
 
 function Result({ file, files, ask, onOpenData }: { file: CodeFile; files: FilesState; ask: FileAskState; onOpenData: (id: string) => void }) {
@@ -120,7 +126,7 @@ function FileEditor({ file, files, ask, onOpenData }: { file: CodeFile; files: F
     {own.before !== undefined && <p className="ws-removed queries-note" role="status">A IA {own.before.trim() ? 'mudou' : 'escreveu'} este arquivo.<button type="button" className="ws-link" onClick={() => ask.undo(file.id)}>Voltar ao que estava</button></p>}
     <Split beside={beside} label="Dividir código e resultado">
       <CodeEditor numbered language={file.tipo} label={fileName(file)} value={file.texto} field={files.field} onChange={texto => files.write(file.id, texto)} onRun={run}
-        placeholder={file.tipo === 'sql' ? 'SELECT …' : 'import ailab'} />
+        placeholder={file.tipo === 'sql' ? 'SELECT …' : pythonExample} />
       <Result file={file} files={files} ask={ask} onOpenData={onOpenData} />
     </Split>
   </>

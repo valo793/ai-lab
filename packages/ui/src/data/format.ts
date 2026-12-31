@@ -7,16 +7,24 @@ const longDay = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long'
 
 export const count = (total: number, one: string, many: string) => `${whole.format(total)} ${total === 1 ? one : many}`
 
-const HOUR = 3_600_000
+const DAY = 86_400_000
 const clock = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' })
 const shortDay = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long' })
-/** Copies arrive every few minutes, so an hour without one means that they stopped. */
-export function copied(at: string, now = new Date()) {
-  const when = new Date(at)
-  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(when).setHours(0, 0, 0, 0)) / (24 * HOUR))
-  const day = days === 0 ? 'hoje' : days === 1 ? 'ontem' : shortDay.format(when)
-  return { late: now.getTime() - when.getTime() > HOUR, when: `${day}, ${clock.format(when)}` }
+/** How long something took, in words. */
+export function lasted(ms: number) {
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min${seconds % 60 ? ` ${seconds % 60} s` : ''}`
 }
+
+/** When the data was read from its source, in words. */
+export function readAt(at: string, now = new Date()) {
+  const when = new Date(at)
+  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(when).setHours(0, 0, 0, 0)) / DAY)
+  const day = days === 0 ? 'hoje' : days === 1 ? 'ontem' : shortDay.format(when)
+  return `${day}, ${clock.format(when)}`
+}
+
+export const size = (bytes: number) => bytes < 1024 ? count(bytes, 'byte', 'bytes') : bytes < 1024 * 1024 ? `${whole.format(Math.round(bytes / 1024))} KB` : `${decimal.format(Math.round(bytes / 104857.6) / 10)} MB`
 
 type Kind = Pick<DataField, 'tipo' | 'formato'>
 export const isNumber = (field: Kind) => /INT|DOUBLE|FLOAT|DECIMAL/.test(field.tipo)

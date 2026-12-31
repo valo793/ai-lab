@@ -20,6 +20,7 @@ const icons = {
   more: 'M5 11h2v2H5z M11 11h2v2h-2z M17 11h2v2h-2z',
   folder: 'M3 19V5h7l2 3h9v11z',
   query: 'M4 5h16v14H4z M7.5 9.5l3 2.5-3 2.5 M12.5 15h4',
+  pipeline: 'M3 9h5v6H3z M16 9h5v6h-5z M8 12h8 m-3-3 3 3-3 3',
   schema: 'M12 4l8 4-8 4-8-4z M4 12l8 4 8-4 M4 16l8 4 8-4',
   beside: 'M4 5h16v14H4z M12 5v14',
   below: 'M4 5h16v14H4z M4 12h16',

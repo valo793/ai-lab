@@ -8,19 +8,18 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import traceback
 import types
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+import pandas as pd
 
 LINHAS, TAMANHO, TEXTO, SAIDA = 1000, 1_500_000, 200, 100_000
 ARQUIVO = '<arquivo>'
-
-# O código da pessoa fica sem a entrada e a saída do processo: elas são só desta conversa.
-recebe = os.fdopen(os.dup(0), encoding='utf-8')
-envia = os.fdopen(os.dup(1), 'w', encoding='utf-8', newline='\n')
-nada = os.open(os.devnull, os.O_RDWR)
-os.dup2(nada, 0)
-os.dup2(nada, 1)
 
 
 def enviar(mensagem):
@@ -55,22 +54,120 @@ def coluna(tipo, valores):
     return pd.Series(valores, dtype='object')
 
 
-def sql(consulta):
-    """Roda uma consulta de leitura e devolve um DataFrame."""
+def consultar(consulta):
     enviar({'consulta': consulta})
     resposta = json.loads(recebe.readline())
     if 'erro' in resposta:
         raise Erro(resposta['erro'])
+    return resposta
+
+
+def sql(consulta):
+    """Roda uma consulta de leitura e devolve um DataFrame."""
+    resposta = consultar(consulta)
     tabela = pd.DataFrame(dict(enumerate(map(coluna, resposta['tipos'], resposta['valores']))))
     tabela.columns = resposta['nomes']
     return tabela
 
 
-def tabela(nome):
-    """Lê uma tabela inteira pelo nome completo, como catalogo.esquema.tabela."""
+def selecionar(nome):
     if not isinstance(nome, str) or not all(parte.isidentifier() for parte in nome.split('.')):
         raise Erro('Use o nome completo da tabela, como catalogo.esquema.tabela.')
-    return sql('SELECT * FROM ' + nome)
+    return 'SELECT * FROM ' + nome
+
+
+def tabela(nome):
+    """Lê uma tabela inteira pelo nome completo, como catalogo.esquema.tabela."""
+    return sql(selecionar(nome))
+
+
+TIPOS_SPARK = {
+    'TINYINT': ('tinyint', int), 'SMALLINT': ('smallint', int), 'INTEGER': ('int', int),
+    'BIGINT': ('bigint', int), 'BOOLEAN': ('boolean', bool), 'DATE': ('date', date.fromisoformat),
+    'DOUBLE': ('double', float), 'FLOAT': ('double', float),
+}
+TIPOS_SAIDA_SPARK = {'tinyint': 'BIGINT', 'smallint': 'BIGINT', 'int': 'BIGINT', 'bigint': 'BIGINT',
+                    'float': 'DOUBLE', 'double': 'DOUBLE', 'boolean': 'BOOLEAN', 'date': 'DATE',
+                    'timestamp': 'TIMESTAMP', 'timestamp_ntz': 'TIMESTAMP'}
+TRECHO_SQL = re.compile(
+    r"""--[^\n]*|/\*.*?\*/|'(?:''|\\.|[^'])*'|"(?:""|\\.|[^"])*"|\x60(?:\x60\x60|[^\x60])*\x60"""
+    r"|(?<![\w.])(?:[a-z_]\w*\.){1,2}[a-z_]\w*(?!\w)", re.I | re.S)
+
+
+def instante(valor):
+    valor = datetime.fromisoformat(valor)
+    return valor if valor.tzinfo is not None else valor.replace(tzinfo=timezone.utc)
+
+
+class Spark:
+    def __init__(self, tabelas):
+        self._tabelas = {nome.lower(): nome for nome in tabelas}
+        self._visoes = {}
+        self._sessao = None
+
+    def _abrir(self):
+        if self._sessao is None:
+            try:
+                from pyspark.sql import SparkSession
+            except ImportError:
+                raise Erro('O Spark não está disponível aqui.') from None
+            self._sessao = (SparkSession.builder.master('local[2]').appName('Python')
+                            .config('spark.ui.enabled', 'false')
+                            .config('spark.driver.memory', '1g')
+                            .config('spark.sql.shuffle.partitions', '2')
+                            .config('spark.sql.session.timeZone', 'UTC')
+                            .config('spark.sql.execution.arrow.pyspark.enabled', 'true')
+                            .getOrCreate())
+            self._sessao.sparkContext.setLogLevel('ERROR')
+            # O mesmo erro já volta como resposta; aqui ele sairia de novo, com a pilha inteira.
+            from pyspark.logger import PySparkLogger
+            for nome in ('DataFrameQueryContextLogger', 'SQLQueryContextLogger'):
+                PySparkLogger.getLogger(nome).disabled = True
+        return self._sessao
+
+    def table(self, nome):
+        sessao = self._abrir()
+        if nome.count('.') != 2 and nome.lower() not in self._tabelas:
+            return sessao.table(nome)
+        resposta = consultar(selecionar(nome))
+        esquema, dados = [], []
+        for nome, tipo, valores in zip(resposta['nomes'], resposta['tipos'], resposta['valores']):
+            if tipo.startswith('TIMESTAMP'):
+                campo, converter = 'timestamp', instante
+            elif tipo.startswith('DECIMAL'):
+                campo, converter = 'double', float
+            else:
+                campo, converter = TIPOS_SPARK.get(tipo, ('string', str))
+            esquema.append('`' + nome.replace('`', '`' * 2) + '`' + ' ' + campo)
+            dados.append([None if valor is None else converter(valor) for valor in valores])
+        return sessao.createDataFrame(zip(*dados), ', '.join(esquema))
+
+    def sql(self, consulta, *args, **opcoes):
+        sessao = self._abrir()
+
+        def substituir(trecho):
+            nome = trecho.group()
+            chave = nome.lower()
+            if chave not in self._tabelas:
+                return nome
+            if chave not in self._visoes:
+                visao = '_ailab_' + uuid4().hex
+                self.table(self._tabelas[chave]).createOrReplaceTempView(visao)
+                self._visoes[chave] = visao
+            return self._visoes[chave]
+
+        return sessao.sql(TRECHO_SQL.sub(substituir, consulta), *args, **opcoes)
+
+    def __getattr__(self, nome):
+        return getattr(self._abrir(), nome)
+
+
+def tabela_spark(valor):
+    colunas = [{'nome': nome, 'tipo': 'DOUBLE' if tipo.startswith('decimal(') else TIPOS_SAIDA_SPARK.get(tipo, 'VARCHAR')}
+               for nome, tipo in valor.dtypes]
+    amostra = valor.limit(LINHAS + 1).collect()
+    return limitar(colunas, ([celula(float(item) if isinstance(item, Decimal) else item, False) for item in linha]
+                                    for linha in amostra[:LINHAS]), len(amostra))
 
 
 def celula(valor, dia):
@@ -106,13 +203,17 @@ def em_tabela(valor):
                     else 'DOUBLE' if pd.api.types.is_float_dtype(serie) else 'VARCHAR')
         colunas.append({'nome': '_'.join(map(str, nome)).strip('_') if isinstance(nome, tuple) else str(nome), 'tipo': tipo})
         dados.append([celula(item, dia) for item in serie])
+    return limitar(colunas, zip(*dados), len(valor))
+
+
+def limitar(colunas, dados, total):
     linhas, tamanho = [], 0
-    for linha in zip(*dados):
+    for linha in dados:
         tamanho += len(json.dumps(linha, ensure_ascii=False).encode())
         if tamanho > TAMANHO:
             break
         linhas.append(linha)
-    return {'colunas': colunas, 'linhas': linhas, 'cortado': len(linhas) < len(valor)}
+    return {'colunas': colunas, 'linhas': linhas, 'cortado': len(linhas) < total}
 
 
 def explicar(erro):
@@ -120,19 +221,30 @@ def explicar(erro):
         return f'Linha {erro.lineno}: {erro.msg}'
     onde = [quadro.lineno for quadro in traceback.extract_tb(erro.__traceback__) if quadro.filename == ARQUIVO]
     texto = str(erro) if isinstance(erro, Erro) else f'{type(erro).__name__}: {erro}'
+    if type(erro).__module__.startswith(('pyspark.', 'py4j.')):
+        mensagem = str(erro)
+        if mensagem.startswith('An error occurred while calling ') and '\n' in mensagem:
+            mensagem = mensagem.split('\n', 1)[1].lstrip(': ')
+        texto = re.split(r'\s*SQLSTATE: |\n\s*(?:JVM stacktrace:|at |== SQL|== DataFrame)', mensagem, maxsplit=1)[0].strip()
     return (f'Linha {onde[-1]}: ' if onde else '') + texto[:2000]
 
 
-def rodar(codigo):
+def rodar(codigo, tabelas=()):
     resultado = {'colunas': [], 'linhas': [], 'cortado': False}
     try:
         arvore = ast.parse(codigo, ARQUIVO)
         ultima = arvore.body.pop() if arvore.body and isinstance(arvore.body[-1], ast.Expr) else None
-        nomes = {'__name__': '__main__'}
+        spark = Spark(tabelas)
+        ailab = types.ModuleType('ailab', 'Leitura das tabelas do catálogo.')
+        ailab.__dict__.update(tabela=tabela, sql=sql, Erro=Erro, spark=spark)
+        sys.modules['ailab'] = ailab
+        nomes = {'__name__': '__main__', 'spark': spark}
         exec(compile(arvore, ARQUIVO, 'exec'), nomes)
         valor = eval(compile(ast.Expression(ultima.value), ARQUIVO, 'eval'), nomes) if ultima else None
         if isinstance(valor, (pd.DataFrame, pd.Series)):
             resultado = em_tabela(valor)
+        elif isinstance(valor, getattr(sys.modules.get('pyspark.sql'), 'DataFrame', ())):
+            resultado = tabela_spark(valor)
         elif valor is not None:
             print(valor)
     except BaseException as erro:  # sys.exit() e KeyboardInterrupt também voltam como resposta
@@ -140,10 +252,15 @@ def rodar(codigo):
     return resultado
 
 
-pedido = json.loads(recebe.readline())
-mostrado = sys.stdout = sys.stderr = Saida()
-import pandas as pd  # noqa: E402 — depois do pedido, para o erro de instalação voltar como resposta
-
-sys.modules['ailab'] = types.ModuleType('ailab', 'Leitura das tabelas do AI Lab.')
-sys.modules['ailab'].__dict__.update(tabela=tabela, sql=sql, Erro=Erro)
-enviar({'fim': {**rodar(pedido['codigo']), 'saida': mostrado.getvalue()}})
+if __name__ == '__main__':
+    # A entrada e a saída do processo são reservadas para o protocolo.
+    recebe = os.fdopen(os.dup(0), encoding='utf-8')
+    envia = os.fdopen(os.dup(1), 'w', encoding='utf-8', newline='\n')
+    nada = os.open(os.devnull, os.O_RDWR)
+    os.dup2(nada, 0)
+    os.dup2(nada, 1)
+    os.close(nada)
+    pedido = json.loads(recebe.readline())
+    mostrado = sys.stdout = sys.stderr = Saida()
+    fim = rodar(pedido['codigo'], pedido.get('tabelas', []))
+    enviar({'fim': {**fim, 'saida': mostrado.getvalue()}})

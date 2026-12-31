@@ -2,6 +2,14 @@ import { useState } from 'react'
 import { Icon } from '../conversation'
 import type { DataCatalog, DataEntry } from './contract'
 
+const medals = ['bronze', 'silver', 'gold']
+export const isMedal = (id: string) => medals.includes(id.toLowerCase())
+/** The layers sign, in its own colour, belongs only to bronze, silver and gold. Any other schema is a folder. */
+export const SchemaIcon = ({ id }: { id: string }) => {
+  const medal = medals.find(name => name === id.toLowerCase())
+  return <span className="schema-icon" data-layer={medal}><Icon name={medal ? 'schema' : 'folder'} /></span>
+}
+
 const lower = (text: string) => text.toLocaleLowerCase('pt-BR')
 export const tableName = (id: string) => id.slice(id.lastIndexOf('.') + 1)
 
@@ -31,7 +39,7 @@ export function CatalogTree({ catalog, selected, onPick, hint }: { catalog?: Dat
       {isOpen(id) && <ul>{esquemas.map(schema => {
         const path = `${id}.${schema.id}`
         return <li key={path}>
-          <button type="button" className="session" data-depth="1" aria-expanded={isOpen(path)} title={schema.descricao || undefined} onClick={() => toggle(path)}><Icon name="chevron" /><Icon name="schema" /><span>{schema.id}</span>
+          <button type="button" className="session" data-depth="1" aria-expanded={isOpen(path)} title={schema.descricao || undefined} onClick={() => toggle(path)}><Icon name="chevron" /><SchemaIcon id={schema.id} /><span>{schema.id}</span>
             {schema.erro ? <span className="dot" data-state="failed" role="img" aria-label={schema.erro} title={schema.erro} /> : !isOpen(path) && (schema.tabelas.some(table => table.pendente) ? waiting : total(schema.tabelas.length))}</button>
           {isOpen(path) && (schema.erro && !schema.tabelas.length ? <p className="sidebar-empty">{schema.erro}</p> : <ul>{schema.tabelas.map(table => <li key={table.id}>
             <button type="button" className="session" data-depth="2" aria-current={table.id === selected ? 'true' : undefined} title={hint ? `${hint}: ${table.id}` : table.id}

@@ -1,12 +1,12 @@
 import { useId, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Notice } from '../controls'
 import { Icon } from '../conversation'
-import { Decoded } from '../Decoded'
+import { SchemaIcon } from './CatalogTree'
 import { FileBadge } from '../workspace/parts'
 import { Code } from '../workspace/CodeEditor'
 import { fileName } from '../workspace/useFiles'
 import type { DataConcept, DataItem } from './contract'
-import { copied, count, period, typeName } from './format'
+import { readAt, count, period, typeName } from './format'
 import { Rows, Value } from './Rows'
 import type { DataState } from './useData'
 
@@ -23,7 +23,6 @@ function Sample({ item }: { item: DataItem }) {
   {item.linhas > item.amostra.length && <p className="data-note">Mostrando {item.amostra.length} de {count(item.linhas, 'linha', 'linhas')}.</p>}</>
 }
 
-const layer = /^(?:bronze|silver|gold)$/i
 const schemaOf = (id: string) => id.split('.')[1]
 
 function Lineage({ item, onSelect }: { item: DataItem; onSelect: (id: string) => void }) {
@@ -31,8 +30,8 @@ function Lineage({ item, onSelect }: { item: DataItem; onSelect: (id: string) =>
   return <div className="flow-scroll"><ol className="flow" aria-label="Linhagem">{item.linhagem.map((column, at) => <li key={at}>{column.map(step => {
     const schema = schemaOf(step.id)
     return <button type="button" key={step.id} aria-current={step.id === item.id ? 'true' : undefined} title={step.id} onClick={() => onSelect(step.id)}>
-      <strong>{layer.test(schema) && <Icon name="schema" />}<span>{step.nome}</span></strong>
-      <small>{schema}</small><small>{step.linhas === null ? 'Fora do ar' : count(step.linhas, 'linha', 'linhas')}</small></button>
+      <strong>{step.nome}</strong>
+      <small className="flow-schema"><SchemaIcon id={schema} />{schema}</small><small>{step.linhas === null ? 'Fora do ar' : count(step.linhas, 'linha', 'linhas')}</small></button>
   })}</li>)}</ol></div>
 }
 
@@ -45,13 +44,13 @@ function Used({ item, onFile, onNotebook }: { item: DataItem } & Uses) {
   </ul></section>
 }
 
-function Address({ id }: { id: string }) {
+export function Address({ id, label = 'Copiar nome' }: { id: string; label?: string }) {
   const [done, setDone] = useState(false)
-  return <p className="data-address"><code>{id}</code><button type="button" className="icon-button" aria-label="Copiar nome" title={done ? 'Copiado' : 'Copiar nome'}
+  return <p className="data-address"><code>{id}</code><button type="button" className="icon-button" aria-label={label} title={done ? 'Copiado' : label}
     onClick={() => void navigator.clipboard?.writeText(id).then(() => setDone(true), () => {})}><Icon name={done ? 'check' : 'copy'} /></button></p>
 }
 
-function Tabs({ tabs }: { tabs: { name: string; content: ReactNode }[] }) {
+export function Tabs({ tabs }: { tabs: { name: string; content: ReactNode }[] }) {
   const [at, setAt] = useState(0)
   const id = useId()
   function move(event: KeyboardEvent<HTMLDivElement>) {
@@ -76,7 +75,7 @@ function Decision({ item, data }: { item: DataConcept; data: DataState }) {
     <button type="button" className="button-quiet" onClick={() => setChanging(true)}>Mudar</button></p>
   return <section className="data-decision" aria-labelledby={question} data-open={!decisao.decidida || undefined}>
     <div><h2 id={question}>{decisao.pergunta}</h2>
-      <p>{decisao.decidida ? 'A mudança vale para tudo que usa esta tabela.' : 'Só você pode decidir. Escolha uma opção para fechar esta definição.'}</p></div>
+      <p>{decisao.decidida ? 'A mudança vale para tudo que usa esta tabela.' : 'Sua resposta muda os números desta tabela. Até você escolher, vale a opção marcada.'}</p></div>
     {decisao.opcoes.map(option => <button type="button" key={option.id} disabled={data.deciding}
       onClick={() => void data.decide(item.id, option.id).then(() => setChanging(false))}>
       <strong>{option.nome}{option.id === decisao.em_uso && <em>{decisao.decidida ? 'sua escolha' : 'valendo agora'}</em>}</strong><span>{option.exemplo}</span></button>)}
@@ -95,22 +94,22 @@ export function DataPane({ data, onQuery, ...uses }: { data: DataState; onQuery?
   const { item, catalog, failure } = data
   const open = (id: string) => void data.select(id)
   const nothing = catalog && !data.selected
-  const copy = item?.atualizado_em && copied(item.atualizado_em)
+  const read = item?.atualizado_em && readAt(item.atualizado_em)
   return <section className="data-pane" aria-label="Catálogo" aria-busy={!item && !failure && !nothing}>
     <div className="data-column" key={item?.id}>
       {failure && <div className="data-failure"><Notice>{failure}</Notice>
         {!item && <button type="button" className="button-outline" onClick={() => void data.retry()}>Tentar de novo</button>}</div>}
       {nothing && <div className="data-empty"><h1>Nenhum dado chegou ainda</h1>
-        <p className="data-lead">O serviço está no ar, à espera da primeira cópia de uma fonte.</p>
+        <p className="data-lead">O serviço está no ar, mas nenhuma fonte respondeu ainda.</p>
         <button type="button" className="button-outline" onClick={() => void data.retry()}>Ver de novo</button></div>}
       {!item && !failure && !nothing && <p className="muted data-loading" role="status">Abrindo…</p>}
       {item && <>
-        <div className="data-title"><h1><Decoded key={item.id} time={520}>{item.nome}</Decoded></h1>
+        <div className="data-title"><h1>{item.nome}</h1>
           {onQuery && <button type="button" className="button-outline" onClick={() => onQuery(item)}><Icon name="query" />Consultar</button>}</div>
         <Address key={item.id} id={item.id} />
         {item.descricao && <p className="data-lead">{item.descricao}</p>}
-        <p className="muted">{count(item.linhas, 'linha', 'linhas')}{item.periodo && ` ${period(item.periodo)}`}{copy && !copy.late && ` · atualizada ${copy.when}`}</p>
-        {copy && copy.late && <p className="ws-late"><Icon name="alert" />Os dados pararam de chegar. Os últimos são de {copy.when}.</p>}
+        <p className="muted">{count(item.linhas, 'linha', 'linhas')}{item.periodo && ` ${period(item.periodo)}`}{read && !item.parada && ` · atualizada ${read}`}</p>
+        {read && item.parada && <p className="ws-late"><Icon name="alert" />Não foi possível ler a fonte agora. Estes dados são de {read}.</p>}
         {item.tipo === 'conceito' && <Decision item={item} data={data} />}
         <Tabs tabs={[
           { name: 'Amostra', content: <Sample item={item} /> },

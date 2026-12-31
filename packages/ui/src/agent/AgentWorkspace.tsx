@@ -21,6 +21,8 @@ import type { DataPort } from '../data/contract'
 import { DataPane } from '../data/DataPane'
 import { CatalogTree, tableName } from '../data/CatalogTree'
 import { useData } from '../data/useData'
+import { PipelinePane } from '../data/PipelinePane'
+import { usePipelines } from '../data/usePipelines'
 import type { WorkspacePort } from '../workspace/contract'
 import { FilesTree } from '../workspace/FilesTree'
 import { QueriesPane } from '../workspace/QueriesPane'
@@ -32,8 +34,8 @@ import { isRestored, turns, unpack, useSaved, type WaitForSaves } from './saved'
 
 type Update = AgentEvent | { type: 'open'; id: string; events?: AgentEvent[] }
   | { type: 'retire'; id: string; root: string | null } | { type: 'close'; id: string }
-type Area = 'queries' | 'catalog' | 'chat'
-const areas: { id: Area; name: string; icon: IconName }[] = [{ id: 'queries', name: 'Consultas', icon: 'query' }, { id: 'catalog', name: 'Catálogo', icon: 'data' }, { id: 'chat', name: 'Conversas', icon: 'chat' }]
+type Area = 'queries' | 'catalog' | 'pipeline' | 'chat'
+const areas: { id: Area; name: string; icon: IconName }[] = [{ id: 'queries', name: 'Consultas', icon: 'query' }, { id: 'catalog', name: 'Catálogo', icon: 'data' }, { id: 'pipeline', name: 'Pipeline', icon: 'pipeline' }, { id: 'chat', name: 'Conversas', icon: 'chat' }]
 type SessionState = AgentState & { closedRoot?: string | null }
 /** A saved conversation is read-only until resumed. */
 type Entry = Session & { saved?: boolean; /** Commands that no longer ask here. */ allowed?: string[] }
@@ -133,9 +135,11 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const [area, setArea] = useState<Area>('chat')
   const inCatalog = area === 'catalog'
   const inQueries = area === 'queries'
+  const inPipeline = area === 'pipeline'
   const inChat = area === 'chat'
   const [tables, setTables] = useState(false)
   const data = useData(dataPort, inCatalog ? 'item' : inQueries && tables ? 'tree' : undefined)
+  const pipelines = usePipelines(dataPort, inPipeline)
   const workspace = useWorkspace(workspacePort, inQueries)
   const codeFiles = useFiles(workspacePort, workspace)
   const [sessions, setSessions] = useState<Entry[]>([])
@@ -582,7 +586,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       <button className="icon-button" ref={sidebarToggle} aria-label={sidebar ? 'Recolher sessões' : 'Mostrar sessões'} aria-expanded={sidebar}
         aria-controls="agent-sessions" onClick={() => setSidebar(!sidebar)}><Icon name="sidebar" /></button>
       <Mark />
-      <h1><Decoded trigger={area}>{inChat ? session ? events.length ? title(session) : projectName(session.root) : 'AI Lab' : areaName}</Decoded></h1>
+      <h1>{inChat ? session ? events.length ? title(session) : projectName(session.root) : 'AI Lab' : areaName}</h1>
       {(simulated || events.some(event => event.type === 'task_started' && event.simulated)) && <span className="simulation-tag">Simulado</span>}
       <div className="top-actions" hidden={!inChat}>
         {canInspect && changes.length > 0 ? <button type="button" className="icon-button" aria-label="Mudanças"
@@ -601,7 +605,9 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
             <Icon name={icon} /><Decoded>{name}</Decoded></button>)}
         </nav>}
         content={inCatalog ? <CatalogTree catalog={data.catalog} selected={data.selected} onPick={({ id }) => { void data.select(id); settle() }} /> :
-          inQueries ? <FilesTree files={codeFiles} workspace={workspace} catalog={data.catalog} tables={tables} onTables={setTables} onPick={settle} /> : undefined} open={sidebar} onClose={() => setSidebar(false)} newLabel="Nova sessão"
+          inQueries ? <FilesTree files={codeFiles} workspace={workspace} catalog={data.catalog} tables={tables} onTables={setTables} onPick={settle} /> :
+          inPipeline ? <div className="sidebar-lists tree"><ul>{pipelines.pipelines?.map(({ id, nome }) => <li key={id}><button type="button" className="session" data-depth="0" aria-current={id === pipelines.pipeline?.id ? 'true' : undefined}
+            onClick={() => { pipelines.go(id); settle() }}><Icon name="pipeline" /><span>{nome}</span></button></li>)}</ul></div> : undefined} open={sidebar} onClose={() => setSidebar(false)} newLabel="Nova sessão"
         onNew={newSession}
         searchLabel="Buscar sessões" query={query} onQuery={setQuery} listLabel="Abertas agora" empty="Suas sessões aparecem aqui."
         more={store && <>
@@ -645,6 +651,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       </Sidebar>
       {inCatalog && <DataPane data={data} onFile={id => { go('queries'); void codeFiles.open(id) }} onNotebook={id => { go('queries'); void codeFiles.openNotebook(id) }}
         onQuery={workspacePort && (({ id }) => { go('queries'); void codeFiles.create('sql', { nome: tableName(id), texto: `SELECT *\nFROM ${id}\nLIMIT 100` }).then(made => { if (made) void codeFiles.run(made) }) })} />}
+      {inPipeline && dataPort && <PipelinePane state={pipelines} port={dataPort} onTable={id => { go('catalog'); void data.select(id) }} />}
       {inQueries && <QueriesPane files={codeFiles} workspace={workspace} fileAsk={fileAsk} notebookAsk={notebookAsk} onOpenData={id => { go('catalog'); void data.select(id) }} />}
       <section className="conversation-pane" aria-label="Conversa do agente" hidden={!inChat} inert={Boolean(panel && smallScreen)}
         data-file-drag={dragging || undefined}

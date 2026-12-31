@@ -35,7 +35,7 @@ const INTEIRO = /^(?:U?BIGINT|U?HUGEINT)$/
 const EM_REAIS = /_reais$/i
 
 /** O DuckDB devolve inteiros grandes e decimais como texto; volta a número quando cabe sem perder precisão. */
-function legivel(valor, tipo) {
+export function legivel(valor, tipo) {
   if (typeof valor === 'string' && INTEIRO.test(tipo) && Number.isSafeInteger(Number(valor))) return Number(valor)
   if (typeof valor === 'string' && tipo.startsWith('DECIMAL') && valor.replace(/^-?[0.]*|\.?0*$|\./g, '').length <= 15) return Number(valor)
   if (valor !== null && typeof valor === 'object') valor = JSON.stringify(valor)
@@ -62,7 +62,7 @@ function enderecar({ fontes, conceitos }) {
 /**
  * Lê uma pasta de dados: os arquivos e o `catalogo.json` que os descreve.
  * As fontes abrem só para leitura e o DuckDB não alcança nenhum arquivo fora da pasta.
- * Sem pasta, o motor abre vazio: é o serviço à espera da primeira cópia.
+ * Sem pasta, o motor abre vazio: é o serviço à espera da primeira leitura.
  */
 export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado', prazoMs = 15_000, memoria = '512MB', log = console.error }) {
   const pasta = caminho && resolve(caminho)
@@ -280,6 +280,44 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
 
   return {
     definicao,
+    pipelines: () => usar(async consulta => {
+      const pipelines = []
+      for (const { id, pipeline } of definicao.fontes) {
+        if (!pipeline) continue
+        const etapas = []
+        for (const { id, nome, descricao, codigo, tem_arquivos, tabelas: enderecos } of pipeline.etapas) {
+          const lista = []
+          for (const endereco of enderecos) {
+            const chave = nomes.get(endereco.toLowerCase())
+            if (!tabelas.has(chave)) continue
+            const { linhas: [[linhas]] } = await consulta(`SELECT count(*) FROM ${referencia(chave)}`)
+            lista.push({ id: chave, nome: tabelas.get(chave).nome, linhas })
+          }
+          etapas.push({ id, nome, descricao, codigo, tem_arquivos, tabelas: lista })
+        }
+        pipelines.push({ id, nome: pipeline.nome, descricao: pipeline.descricao, ...(pipeline.execucoes && { execucoes: { pode_rodar: pipeline.execucoes.pode_rodar } }), etapas })
+      }
+      return pipelines
+    }),
+    /** O que mudou em cada arquivo, e quando: `[quando, nome, texto]`. */
+    novidades: sql => usar(async (_, conexao) => {
+      try {
+        return await ler(conexao, `SELECT quando::VARCHAR, nome::VARCHAR, texto::VARCHAR FROM (${sql.trim().replace(/;$/, '')}\n) AS novidades WHERE quando IS NOT NULL ORDER BY quando, nome`,
+          async preparado => (await preparado.runAndReadAll()).getRowsJson())
+      } catch {
+        throw new ErroDeDados(502, 'novidades_invalidas', 'Não foi possível ver o que cada execução trouxe.')
+      }
+    }),
+    /** O nome que a pessoa conhece para cada caminho. `arquivo` é o pedaço do caminho que o identifica. */
+    titulos: (sql, caminhos) => usar(async (_, conexao) => {
+      try {
+        const consulta = `SELECT caminho, min(nome::VARCHAR) FROM unnest([${caminhos.map(texto).join(', ')}]) AS lista(caminho)
+          JOIN (${sql.trim().replace(/;$/, '')}\n) AS nomes ON contains(caminho, arquivo::VARCHAR) WHERE nome IS NOT NULL GROUP BY caminho`
+        return await ler(conexao, consulta, async preparado => new Map((await preparado.runAndReadAll()).getRowsJson()))
+      } catch {
+        throw new ErroDeDados(502, 'nomes_invalidos', 'Não foi possível consultar os títulos da etapa.')
+      }
+    }),
     /** O que não abriu. O serviço segue com o resto. */
     falhas,
 

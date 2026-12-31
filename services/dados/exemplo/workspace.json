@@ -14,13 +14,13 @@
               {
                 "tipo": "sql",
                 "titulo": "Quanto vale cada ativo?",
-                "sql": "SELECT ativo, tipo, investido_reais, valor_reais, resultado_reais\nFROM meu.carteira\nORDER BY valor_reais DESC",
+                "sql": "SELECT ativo, tipo, investido_reais, valor_reais, resultado_reais\nFROM financas.patrimonio.carteira\nORDER BY valor_reais DESC",
                 "vista": "tabela"
               },
               {
                 "tipo": "sql",
                 "titulo": "Como andou o preço da AAAA3?",
-                "sql": "SELECT date AS dia, close AS preco_reais\nFROM banco.prices\nWHERE ticker = 'AAAA3'\nORDER BY dia",
+                "sql": "SELECT date AS dia, close AS preco_reais\nFROM aplicativo.banco.prices\nWHERE ticker = 'AAAA3'\nORDER BY dia",
                 "vista": "grafico"
               }
             ]
@@ -36,7 +36,7 @@
           {
             "tipo": "sql",
             "titulo": "Quanto gastei por mês em 2026?",
-            "sql": "SELECT mes, sum(valor_reais) AS total_reais\nFROM meu.gastos\nWHERE ano = 2026\nGROUP BY mes\nORDER BY mes",
+            "sql": "SELECT mes, sum(valor_reais) AS total_reais\nFROM financas.dia_a_dia.gastos\nWHERE ano = 2026\nGROUP BY mes\nORDER BY mes",
             "vista": "grafico"
           },
           {
@@ -46,7 +46,7 @@
           {
             "tipo": "sql",
             "titulo": "O que mais pesou no ano?",
-            "sql": "SELECT coalesce(categoria_principal, 'Sem categoria') AS categoria,\n  sum(valor_reais) AS total_reais,\n  count(*) AS gastos\nFROM meu.gastos\nWHERE ano = 2026\nGROUP BY ALL\nORDER BY total_reais DESC",
+            "sql": "SELECT coalesce(categoria_principal, 'Sem categoria') AS categoria,\n  sum(valor_reais) AS total_reais,\n  count(*) AS gastos\nFROM financas.dia_a_dia.gastos\nWHERE ano = 2026\nGROUP BY ALL\nORDER BY total_reais DESC",
             "vista": "grafico",
             "recolhido": true
           }
@@ -59,7 +59,7 @@
           {
             "tipo": "sql",
             "titulo": "Quanto sobrou em cada mês?",
-            "sql": "WITH entrou AS (\n  SELECT mes, sum(valor_reais) AS total\n  FROM meu.receitas WHERE ano = 2026 GROUP BY mes\n), saiu AS (\n  SELECT mes, sum(valor_reais) AS total\n  FROM meu.gastos WHERE ano = 2026 GROUP BY mes\n)\nSELECT mes, entrou.total AS entrou_reais, saiu.total AS saiu_reais,\n  entrou.total - saiu.total AS sobrou_reais\nFROM entrou JOIN saiu USING (mes)\nORDER BY mes",
+            "sql": "WITH entrou AS (\n  SELECT mes, sum(valor_reais) AS total\n  FROM financas.dia_a_dia.receitas WHERE ano = 2026 GROUP BY mes\n), saiu AS (\n  SELECT mes, sum(valor_reais) AS total\n  FROM financas.dia_a_dia.gastos WHERE ano = 2026 GROUP BY mes\n)\nSELECT mes, entrou.total AS entrou_reais, saiu.total AS saiu_reais,\n  entrou.total - saiu.total AS sobrou_reais\nFROM entrou JOIN saiu USING (mes)\nORDER BY mes",
             "vista": "tabela",
             "grafico": {
               "x": "mes",
@@ -67,6 +67,18 @@
             }
           }
         ]
+      }
+    ],
+    "arquivos": [
+      {
+        "nome": "gastos_por_categoria",
+        "tipo": "sql",
+        "texto": "SELECT coalesce(categoria_principal, 'Sem categoria') AS categoria,\n  sum(valor_reais) AS total_reais\nFROM financas.dia_a_dia.gastos\nWHERE ano = 2026 AND mes = 12\nGROUP BY ALL\nORDER BY total_reais DESC\n"
+      },
+      {
+        "nome": "maiores_dias",
+        "tipo": "python",
+        "texto": "# Quais dias pesaram mais em dezembro?\nimport ailab\n\ngastos = ailab.tabela(\"financas.dia_a_dia.gastos\")\ndezembro = gastos[(gastos.ano == 2026) & (gastos.mes == 12)]\n\npor_dia = dezembro.groupby(\"dia\").valor_reais.sum()\nprint(\"Dias com gasto:\", len(por_dia))\npor_dia.nlargest(5)\n"
       }
     ]
   },
@@ -81,16 +93,23 @@
           {
             "tipo": "sql",
             "titulo": "Quais arquivos precisam de atenção?",
-            "sql": "SELECT arquivo, recebido_em, situacao, motivo\nFROM meu.arquivos\nWHERE situacao <> 'No banco'\nORDER BY recebido_em DESC",
+            "sql": "SELECT arquivo, recebido_em, situacao, motivo\nFROM financas.importacao.arquivos\nWHERE situacao <> 'No banco'\nORDER BY recebido_em DESC",
             "vista": "tabela"
           },
           {
             "tipo": "sql",
             "titulo": "Quantas vezes falhou por dia?",
-            "sql": "SELECT inicio::DATE AS dia, count(*) FILTER (NOT deu_certo) AS falhas\nFROM meu.execucoes\nGROUP BY dia\nORDER BY dia",
+            "sql": "SELECT inicio::DATE AS dia, count(*) FILTER (NOT deu_certo) AS falhas\nFROM financas.importacao.execucoes\nGROUP BY dia\nORDER BY dia",
             "vista": "grafico"
           }
         ]
+      }
+    ],
+    "arquivos": [
+      {
+        "nome": "arquivos_parados",
+        "tipo": "sql",
+        "texto": "SELECT name AS arquivo, reason AS motivo, received_at AS recebido_em\nFROM importador.bronze.files\nWHERE status = 'quarantined'\nORDER BY recebido_em DESC\n"
       }
     ]
   }

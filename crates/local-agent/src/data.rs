@@ -3,10 +3,13 @@ use crate::{conversations::loopback, Error, Result};
 use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::time::Duration;
 
 const LIMIT: usize = 2 * 1024 * 1024;
+/// The service stops the code after one minute; this leaves time for its answer.
+const PYTHON_TIME: Duration = Duration::from_secs(75);
 
-/// What the app can ask of the folders and notebooks.
+/// What the app can ask of the folders, files and notebooks.
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Workspace {
@@ -18,7 +21,12 @@ pub enum Workspace {
     OpenNotebook { id: String },
     SaveNotebook { id: String, input: Value },
     DeleteNotebook { id: String },
+    CreateFile { input: Value },
+    OpenFile { id: String },
+    SaveFile { id: String, input: Value },
+    DeleteFile { id: String },
     Query { sql: String },
+    RunPython { code: String },
 }
 
 pub struct Data {
@@ -50,6 +58,7 @@ impl Data {
     pub async fn workspace(&self, action: Workspace) -> Result<Value> {
         let folder = |id: String| path("pastas", &id);
         let notebook = |id: String| path("notebooks", &id);
+        let file = |id: String| path("arquivos", &id);
         let (method, path, body) = match action {
             Workspace::List => (Method::GET, "/v1/workspace".into(), None),
             Workspace::CreateFolder { input } => (Method::POST, "/v1/pastas".into(), Some(input)),
@@ -61,6 +70,15 @@ impl Data {
             Workspace::OpenNotebook { id } => (Method::GET, notebook(id)?, None),
             Workspace::SaveNotebook { id, input } => (Method::PUT, notebook(id)?, Some(input)),
             Workspace::DeleteNotebook { id } => (Method::DELETE, notebook(id)?, None),
+            Workspace::CreateFile { input } => (Method::POST, "/v1/arquivos".into(), Some(input)),
+            Workspace::OpenFile { id } => (Method::GET, file(id)?, None),
+            Workspace::SaveFile { id, input } => (Method::PUT, file(id)?, Some(input)),
+            Workspace::DeleteFile { id } => (Method::DELETE, file(id)?, None),
+            Workspace::RunPython { code } => (
+                Method::POST,
+                "/v1/python".into(),
+                Some(json!({ "codigo": code })),
+            ),
             Workspace::Query { sql } => (
                 Method::POST,
                 "/v1/consulta".into(),
@@ -89,6 +107,9 @@ impl Data {
         let mut url = self.base.clone();
         url.set_path(path);
         let mut request = self.client.request(method, url);
+        if path == "/v1/python" {
+            request = request.timeout(PYTHON_TIME);
+        }
         if let Some(body) = body {
             request = request.json(&body);
         }

@@ -1,8 +1,7 @@
-import { Fragment, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { OptionList, Popover, type Option } from '../controls'
 import { Icon, type IconName } from '../conversation'
-import type { Folder } from './contract'
-import { trail } from './format'
+import type { Language } from './contract'
 
 export type MenuItem = { label: string; icon: IconName; hint?: string; onChoose: () => void }
 export function Menu({ label, items, icon = 'more', text }: { label: string; items: MenuItem[]; icon?: IconName; text?: string }) {
@@ -24,7 +23,4 @@ export function Editable({ label, value, onChange, onDone, placeholder, classNam
     onChange={(event: { target: { value: string } }) => onChange(event.target.value.replaceAll('\n', ' '))} onBlur={onDone} onKeyDown={(event: KeyboardEvent<HTMLElement>) => { if (event.key === 'Enter' || event.key === 'Escape') { event.preventDefault(); event.currentTarget.blur() } }} />
 }
 
-export function Trail({ folders, at, onOpen }: { folders: Folder[]; at: string | null; onOpen: (id: string | null) => void }) {
-  return <nav className="ws-trail" aria-label="Onde está"><button type="button" onClick={() => onOpen(null)}>Workspace</button>
-    {trail(folders, at).map(folder => <Fragment key={folder.id}><Icon name="chevron" /><button type="button" onClick={() => onOpen(folder.id)}>{folder.nome}</button></Fragment>)}</nav>
-}
+export const FileBadge = ({ tipo }: { tipo: Language }) => <span className="file-badge" data-language={tipo} aria-hidden="true">{tipo === 'sql' ? 'SQL' : 'PY'}</span>

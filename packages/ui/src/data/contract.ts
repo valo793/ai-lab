@@ -1,18 +1,21 @@
 export type DataValue = string | number | boolean | null
-export interface DataSummary { id: string; nome: string; descricao: string }
-export interface DataLayer { id: string; nome: string; descricao: string; erro?: string; tabelas: DataSummary[] }
-export interface DataCatalog {
-  conceitos: (DataSummary & { /** A choice only the person can make is still open. */ pendente: boolean })[]
-  fontes: { id: string; nome: string; camadas: DataLayer[]; /** Last time a copied source was checked. Absent when the service reads the source itself. */ atualizado_em?: string }[]
-}
+export interface DataSummary { /** The whole address: catalog.schema.table. */ id: string; nome: string; descricao: string }
+export interface DataEntry extends DataSummary { tipo: 'conceito' | 'tabela'; /** A choice only the person can make is still open. */ pendente: boolean }
+export interface DataSchema { id: string; descricao: string; erro?: string; tabelas: DataEntry[] }
+export interface DataCatalog { catalogos: { id: string; esquemas: DataSchema[] }[] }
 export interface DataField { nome: string; tipo: string; descricao: string; formato?: 'reais'; exemplo: DataValue }
+export interface LineageStep extends DataSummary { tipo: DataEntry['tipo']; /** Null when it could not be counted. */ linhas: number | null }
 interface DataContent extends DataSummary {
   linhas: number
   periodo?: { de: string; ate: string }
   campos: DataField[]
   amostra: DataValue[][]
-  /** Notebooks that read from it. */
-  notebooks?: DataSummary[]
+  /** Columns from the origin to who uses it. This item is alone in one of them. */
+  linhagem: LineageStep[][]
+  notebooks: DataSummary[]
+  arquivos: { id: string; nome: string; tipo: 'sql' | 'python' }[]
+  /** Last time the copy was checked. Absent when the service reads the source itself. */
+  atualizado_em?: string
 }
 export interface DataDecision {
   pergunta: string; em_uso: string; decidida: boolean
@@ -21,10 +24,9 @@ export interface DataDecision {
 export interface DataConcept extends DataContent {
   tipo: 'conceito'; sql: string; entra: string[]
   fora: { texto: string; linhas: number }[]
-  origem: (DataSummary & { onde: string })[]
   decisao?: DataDecision
 }
-export interface DataTable extends DataContent { tipo: 'tabela'; onde: string; usado_em: DataSummary[] }
+export interface DataTable extends DataContent { tipo: 'tabela' }
 export type DataItem = DataConcept | DataTable
 
 export interface DataPort {

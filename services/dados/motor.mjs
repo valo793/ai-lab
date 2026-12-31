@@ -4,11 +4,17 @@ import { join, resolve } from 'node:path'
 import { ErroDeDados } from './erro.mjs'
 
 export const NOME = /^[a-z_][a-z0-9_]*$/i
+const ESQUEMA = /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/i
+const CITADO = /(?<![\w.])[a-z_]\w*(?:\s*\.\s*[a-z_]\w*){1,2}(?!\w)/gi
+export const RESERVADOS = ['meu', 'main', 'memory', 'system', 'temp']
 const AMOSTRA = 20
 const TEXTO = 200
 const LINHAS = 1000
 // O aplicativo aceita respostas de até 2 MiB.
 const TAMANHO = 1_500_000
+// O Python recebe tabelas inteiras, mas elas precisam caber na memória dele.
+const LINHAS_PYTHON = 500_000
+const VALORES_PYTHON = 5_000_000
 // Um campo com mais valores que isso é texto livre, não uma lista de nomes.
 const VALORES = 400
 // Cerca de 20 mil tokens: cabe no modelo local de menor contexto, com folga para a resposta.
@@ -19,6 +25,8 @@ export const id = nome => {
   return '"' + nome + '"'
 }
 const referencia = tabela => tabela.split('.').map(id).join('.')
+/** Uma coluna em reais: porque o conceito diz ou porque o nome termina assim. */
+const formato = (nome, formatos) => (formatos?.[nome] || EM_REAIS.test(nome)) && { formato: 'reais' }
 export const texto = valor => "'" + valor.replaceAll("'", "''") + "'"
 const simples = valor => valor.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 const INTEIRO = /^(?:U?BIGINT|U?HUGEINT)$/
@@ -35,6 +43,23 @@ function legivel(valor, tipo) {
 }
 
 /**
+ * O endereço de cada tabela e conceito: catálogo, esquema e nome.
+ * O nome curto (`banco.vendas`, `meu.gastos`) continua valendo para consultas antigas e para o SQL dos conceitos.
+ */
+function enderecar({ fontes, conceitos }) {
+  const camadas = fontes.flatMap(fonte => fonte.camadas.map(camada => ({ fonte, camada, esquema: camada.esquema ?? `${fonte.id}.${camada.id}` })))
+  const definicoes = conceitos.map(conceito => ({ conceito, esquema: conceito.esquema ?? 'conceitos.geral' }))
+  const curtos = [...RESERVADOS, ...camadas.map(({ camada }) => camada.id.toLowerCase())]
+  if (new Set(curtos).size !== curtos.length) throw new ErroDeDados(422, 'pacote_invalido', 'Há camadas com o mesmo id no catálogo.')
+  for (const { esquema } of [...camadas, ...definicoes]) {
+    if (!ESQUEMA.test(esquema)) throw new ErroDeDados(422, 'pacote_invalido', `O esquema ${esquema} precisa ter a forma catalogo.esquema.`)
+    const [catalogo] = esquema.toLowerCase().split('.')
+    if (curtos.includes(catalogo)) throw new ErroDeDados(422, 'pacote_invalido', `O catálogo ${catalogo} tem o mesmo nome de uma camada.`)
+  }
+  return { camadas, definicoes }
+}
+
+/**
  * Lê uma pasta de dados: os arquivos e o `catalogo.json` que os descreve.
  * As fontes abrem só para leitura e o DuckDB não alcança nenhum arquivo fora da pasta.
  * Sem pasta, o motor abre vazio: é o serviço à espera da primeira cópia.
@@ -45,13 +70,15 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
   mkdirSync(estado, { recursive: true })
   const decisoes = join(estado, 'decisoes.json')
   const escolhas = existsSync(decisoes) ? JSON.parse(readFileSync(decisoes, 'utf8')) : {}
-  const conceitos = new Map(definicao.conceitos.map(conceito => ['meu.' + conceito.id, conceito]))
+  const { camadas, definicoes } = enderecar(definicao)
+  const conceitos = new Map(definicoes.map(({ conceito, esquema }) => [`${esquema}.${conceito.id}`, { ...conceito, esquema }]))
+  if (conceitos.size !== definicoes.length) throw new ErroDeDados(422, 'pacote_invalido', 'Há conceitos com o mesmo nome no catálogo.')
   const banco = await DuckDBInstance.create(':memory:', {
     autoinstall_known_extensions: 'false', autoload_known_extensions: 'false', memory_limit: memoria, threads: '2'
   })
-  const camadas = definicao.fontes.flatMap(fonte => fonte.camadas)
-  if (new Set(camadas.map(camada => camada.id)).size !== camadas.length) throw new Error('Há camadas com o mesmo id no catálogo.')
   const tabelas = new Map()
+  /** Nome curto e nome completo, em minúsculas, para o nome completo. */
+  const nomes = new Map()
   const falhas = []
   let emUso = 0
   let aoSoltar
@@ -104,13 +131,31 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
 
   const sqlDo = (conceito, sql = conceito.sql) => sql.replaceAll('{{decisao}}', () => opcaoEmUso(conceito)?.valor ?? '')
 
-  const montar = (consulta, conceito) => consulta(`CREATE OR REPLACE VIEW meu.${id(conceito.id)} AS ${sqlDo(conceito)}`)
+  const publicar = (consulta, chave, curto) => {
+    nomes.set(chave.toLowerCase(), chave).set(curto.toLowerCase(), chave)
+    const [camada, nome] = curto.split('.')
+    const origem = camadas.some(outra => outra.camada.id === camada && outra.camada.tipo === 'duckdb') ? [camada, 'main', nome] : ['memory', camada, nome]
+    return consulta(`CREATE OR REPLACE VIEW ${referencia(chave)} AS SELECT * FROM ${origem.map(id).join('.')}`)
+  }
+  async function montar(consulta, chave, conceito) {
+    nomes.set(chave.toLowerCase(), chave).set('meu.' + conceito.id.toLowerCase(), chave)
+    await consulta(`CREATE OR REPLACE VIEW meu.${id(conceito.id)} AS ${sqlDo(conceito)}`)
+    await publicar(consulta, chave, 'meu.' + conceito.id)
+  }
 
   await usar(async consulta => {
     await consulta('CREATE SCHEMA meu')
-    for (const camada of camadas) {
+    const esquemas = [...definicoes, ...camadas].map(({ esquema }) => esquema)
+    for (const catalogo of new Set(esquemas.map(esquema => esquema.split('.')[0]))) await consulta(`ATTACH ':memory:' AS ${id(catalogo)}`)
+    for (const esquema of new Set(esquemas)) await consulta(`CREATE SCHEMA ${referencia(esquema)}`)
+    for (const { camada, esquema } of camadas) {
       try {
-        for (const [nome, tabela] of await abrirCamada(consulta, camada)) tabelas.set(`${camada.id}.${nome}`, { nome, camada, ...tabela })
+        for (const [nome, tabela] of await abrirCamada(consulta, camada)) {
+          const chave = `${esquema}.${nome}`
+          if (conceitos.has(chave) || tabelas.has(chave)) throw new Error('Nome repetido: ' + chave)
+          await publicar(consulta, chave, `${camada.id}.${nome}`)
+          tabelas.set(chave, { nome, camada, esquema, ...tabela })
+        }
       } catch (erro) {
         falhas.push(`Camada ${camada.id}: ${erro.message}`)
         log(falhas.at(-1))
@@ -121,20 +166,53 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
     if (pasta) await consulta(`SET allowed_directories = [${texto(pasta)}]`)
     await consulta('SET enable_external_access = false')
     await consulta('SET lock_configuration = true')
-    for (const conceito of conceitos.values()) {
-      await montar(consulta, conceito).catch(erro => { falhas.push(`Conceito ${conceito.id}: ${erro.message}`); log(falhas.at(-1)) })
+    for (const [chave, conceito] of conceitos) {
+      await montar(consulta, chave, conceito).catch(erro => { falhas.push(`Conceito ${conceito.id}: ${erro.message}`); log(falhas.at(-1)) })
     }
   })
 
-  /** Os itens que um SQL cita, para mostrar de onde os dados vêm sem alguém ter de escrever isso à mão. */
-  function citados(itens, sql) {
-    const limpo = sql.replace(/--.*|\/\*[^]*?\*\/|'(?:[^']|'')*'/g, ' ').replaceAll('"', '')
-    return [...itens].filter(([chave]) => new RegExp(`(?<![\\w.])${chave.replace('.', '\\s*\\.\\s*')}(?!\\w)`, 'i').test(limpo))
+  /** Os itens que um texto cita, para mostrar de onde os dados vêm sem alguém ter de escrever isso à mão. */
+  function citados(itens, texto) {
+    const achados = new Set()
+    for (const [trecho] of texto.matchAll(CITADO)) {
+      const partes = trecho.toLowerCase().split('.').map(parte => parte.trim())
+      achados.add(nomes.get(partes.join('.')) ?? nomes.get(partes.slice(0, 2).join('.')))
+    }
+    return [...itens].filter(([chave]) => achados.has(chave))
   }
-  const origem = conceito => citados(tabelas, sqlDo(conceito))
+  const semTextos = sql => sql.replace(/--.*|\/\*[^]*?\*\/|'(?:[^']|'')*'/g, ' ').replaceAll('"', '')
+  const origem = conceito => citados(tabelas, semTextos(sqlDo(conceito)))
+
+  /** De onde cada item vem: a tabela diz em `vem_de`, o conceito diz no próprio SQL. */
+  function pais(chave) {
+    const conceito = conceitos.get(chave)
+    if (conceito) return citados([...conceitos, ...tabelas], semTextos(sqlDo(conceito))).map(([pai]) => pai).filter(pai => pai !== chave)
+    return (tabelas.get(chave)?.vem_de ?? []).map(pai => nomes.get(pai.toLowerCase())).filter(pai => pai && pai !== chave)
+  }
+  const filhos = chave => [...conceitos.keys(), ...tabelas.keys()].filter(outro => pais(outro).includes(chave))
+
+  /** Colunas da esquerda para a direita, da origem até quem usa. Cada item fica na coluna do caminho mais longo. */
+  function linhagem(chave) {
+    const lado = vizinhos => {
+      const distancia = new Map()
+      const andar = (atual, passo, caminho) => {
+        for (const outro of vizinhos(atual)) {
+          if (caminho.includes(outro)) continue
+          distancia.set(outro, Math.max(passo, distancia.get(outro) ?? 0))
+          andar(outro, passo + 1, [...caminho, outro])
+        }
+      }
+      andar(chave, 1, [chave])
+      const ordenados = [...conceitos.keys(), ...tabelas.keys()].filter(outro => distancia.has(outro))
+      return Object.entries(Object.groupBy(ordenados, outro => distancia.get(outro))).sort(([a], [b]) => a - b).map(([, itens]) => itens)
+    }
+    return [...lado(pais).reverse(), [chave], ...lado(filhos)]
+  }
 
   /** Conceitos e tabelas de um SQL, com a fonte de cada um. */
-  function usados(sql) {
+  function usados(texto, linguagem = 'sql') {
+    // No Python o nome da tabela é justamente um texto entre aspas.
+    const sql = linguagem === 'python' ? texto.replace(/#.*/g, ' ') : semTextos(texto)
     const fontes = itens => [...Map.groupBy(itens, ([, { camada }]) => camada)].map(([camada, lista]) => ({
       nome: definicao.fontes.find(fonte => fonte.camadas.includes(camada)).nome, camada: camada.nome, tabelas: lista.length
     }))
@@ -150,10 +228,54 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
   const resumo = ([chave, { nome, descricao = '' }]) => ({ id: chave, nome, descricao })
   const pendente = conceito => Boolean(conceito.decisao) && !escolhida(conceito)
 
-  function achar(chave) {
+  function achar(nome) {
+    const chave = nomes.get(nome.toLowerCase())
     const item = conceitos.get(chave) ?? tabelas.get(chave)
     if (!item) throw new ErroDeDados(404, 'nao_encontrado', 'Este item não existe no catálogo.')
-    return item
+    return { chave, item }
+  }
+
+  /** Prepara uma única consulta de leitura. O erro do DuckDB volta inteiro: quem escreveu o SQL precisa dele para corrigir. */
+  async function ler(conexao, sql, receber) {
+    if (typeof sql !== 'string' || !sql.trim()) throw new ErroDeDados(400, 'sql_invalido', 'Escreva uma consulta para rodar.')
+    try {
+      const comandos = await conexao.extractStatements(sql)
+      if (comandos.count !== 1) throw new ErroDeDados(400, 'sql_invalido', 'Rode uma consulta por vez.')
+      const preparado = await comandos.prepare(0)
+      if (preparado.statementType !== StatementType.SELECT) {
+        throw new ErroDeDados(400, 'so_leitura', 'Aqui só dá para consultar. Este comando mudaria alguma coisa.')
+      }
+      return await receber(preparado)
+    } catch (erro) {
+      if (erro instanceof ErroDeDados || /^INTERRUPT/i.test(erro.message)) throw erro
+      throw new ErroDeDados(400, 'sql_invalido', erro.message.replace(/^Failed to extract statements: /, '').slice(0, 2000))
+    }
+  }
+
+  /** Dá aos resultados o formato das colunas e diz de quais dados eles vieram. */
+  function descrever(colunas, usa) {
+    const formatos = Object.assign({}, ...usa.map(({ id: chave }) => conceitos.get(chave)?.formatos))
+    return { colunas: colunas.map(({ nome, tipo }) => ({ nome, tipo, ...formato(nome, formatos) })), usa }
+  }
+
+  function arvore() {
+    const catalogos = new Map()
+    const abrir = (esquema, dados) => {
+      const [catalogo, nome] = esquema.split('.')
+      if (!catalogos.has(catalogo)) catalogos.set(catalogo, new Map())
+      const esquemas = catalogos.get(catalogo)
+      if (!esquemas.has(nome)) esquemas.set(nome, { id: nome, descricao: '', tabelas: [] })
+      return Object.assign(esquemas.get(nome), dados)
+    }
+    const descricoes = Object.assign({}, ...definicao.fontes.map(fonte => fonte.esquemas))
+    for (const [chave, conceito] of conceitos) {
+      abrir(conceito.esquema, { descricao: descricoes[conceito.esquema] ?? '' }).tabelas.push({ ...resumo([chave, conceito]), tipo: 'conceito', pendente: pendente(conceito) })
+    }
+    for (const { camada, esquema } of camadas) {
+      abrir(esquema, { descricao: camada.descricao ?? '', ...(camada.erro && { erro: camada.erro }) })
+        .tabelas.push(...[...tabelas].filter(([, tabela]) => tabela.camada === camada).map(tabela => ({ ...resumo(tabela), tipo: 'tabela', pendente: false })))
+    }
+    return [...catalogos].map(([catalogo, esquemas]) => ({ id: catalogo, esquemas: [...esquemas.values()] }))
   }
 
   return {
@@ -162,6 +284,8 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
     falhas,
 
     catalogo: () => ({
+      catalogos: arvore(),
+      // Quem ainda não atualizou o aplicativo lê os dois campos abaixo, e `origem` e `usado_em` de cada item.
       conceitos: [...conceitos].map(([chave, conceito]) => ({ ...resumo([chave, conceito]), pendente: pendente(conceito) })),
       fontes: definicao.fontes.map(fonte => ({
         id: fonte.id, nome: fonte.nome,
@@ -172,8 +296,8 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
       }))
     }),
 
-    item: chave => usar(async consulta => {
-      const item = achar(chave)
+    item: nome => usar(async consulta => {
+      const { chave, item } = achar(nome)
       const conceito = conceitos.has(chave) ? item : undefined
       const alvo = referencia(chave)
       const ordem = item.ordem ? ` ORDER BY ${id(item.ordem)} DESC` : ''
@@ -184,10 +308,16 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
         ...resumo([chave, item]), linhas, ...(de && { periodo: { de, ate } }),
         campos: amostra.colunas.map((nome, i) => ({
           nome, tipo: amostra.tipos[i], descricao: item.campos?.[nome] ?? '',
-          ...((item.formatos?.[nome] || EM_REAIS.test(nome)) && { formato: 'reais' }),
+          ...formato(nome, item.formatos),
           exemplo: amostra.linhas.find(linha => linha[i] !== null)?.[i] ?? null
         })),
-        amostra: amostra.linhas
+        amostra: amostra.linhas,
+        linhagem: await Promise.all(linhagem(chave).map(coluna => Promise.all(coluna.map(async outro => {
+          const dados = conceitos.get(outro) ?? tabelas.get(outro)
+          // Uma origem fora do ar não pode esconder a ligação.
+          const total = outro === chave ? linhas : await consulta(`SELECT count(*) FROM ${referencia(outro)}`).then(({ linhas: [[n]] }) => n, () => null)
+          return { ...resumo([outro, dados]), tipo: conceitos.has(outro) ? 'conceito' : 'tabela', linhas: total }
+        }))))
       }
       if (!conceito) {
         return { ...comum, tipo: 'tabela', onde: item.camada.nome,
@@ -209,37 +339,35 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
 
     usados,
 
-    /** Aceita uma única consulta de leitura. O erro do DuckDB volta inteiro: quem escreveu o SQL precisa dele para corrigir. */
-    consultar: sql => usar(async (_, conexao) => {
-      if (typeof sql !== 'string' || !sql.trim()) throw new ErroDeDados(400, 'sql_invalido', 'Escreva uma consulta para rodar.')
-      try {
-        const comandos = await conexao.extractStatements(sql)
-        if (comandos.count !== 1) throw new ErroDeDados(400, 'sql_invalido', 'Rode uma consulta por bloco.')
-        const preparado = await comandos.prepare(0)
-        if (preparado.statementType !== StatementType.SELECT) {
-          throw new ErroDeDados(400, 'so_leitura', 'Aqui só dá para consultar. Este comando mudaria alguma coisa.')
-        }
-        const leitor = await preparado.streamAndReadUntil(LINHAS + 1)
-        const tipos = leitor.columnTypes().map(String)
-        const linhas = []
-        let tamanho = 0
-        for (const linha of leitor.getRowsJson().slice(0, LINHAS)) {
-          const pronta = linha.map((valor, i) => legivel(valor, tipos[i]))
-          tamanho += Buffer.byteLength(JSON.stringify(pronta))
-          if (tamanho > TAMANHO) break
-          linhas.push(pronta)
-        }
-        const usa = usados(sql)
-        const formatos = Object.assign({}, ...usa.map(({ id: chave }) => conceitos.get(chave)?.formatos))
-        return {
-          colunas: leitor.columnNames().map((nome, i) => ({ nome, tipo: tipos[i], ...((formatos[nome] || EM_REAIS.test(nome)) && { formato: 'reais' }) })),
-          linhas, cortado: linhas.length < leitor.currentRowCount, usa
-        }
-      } catch (erro) {
-        if (erro instanceof ErroDeDados || /^INTERRUPT/i.test(erro.message)) throw erro
-        throw new ErroDeDados(400, 'sql_invalido', erro.message.replace(/^Failed to extract statements: /, '').slice(0, 2000))
+    /** Roda uma consulta e devolve até mil linhas, prontas para mostrar. */
+    consultar: sql => usar((_, conexao) => ler(conexao, sql, async preparado => {
+      const comecou = performance.now()
+      const leitor = await preparado.streamAndReadUntil(LINHAS + 1)
+      const tipos = leitor.columnTypes().map(String)
+      const linhas = []
+      let tamanho = 0
+      for (const linha of leitor.getRowsJson().slice(0, LINHAS)) {
+        const pronta = linha.map((valor, i) => legivel(valor, tipos[i]))
+        tamanho += Buffer.byteLength(JSON.stringify(pronta))
+        if (tamanho > TAMANHO) break
+        linhas.push(pronta)
       }
-    }),
+      return {
+        ...descrever(leitor.columnNames().map((nome, i) => ({ nome, tipo: tipos[i] })), usados(sql)),
+        linhas, cortado: linhas.length < leitor.currentRowCount, ms: Math.round(performance.now() - comecou)
+      }
+    })),
+
+    /** As colunas inteiras de uma consulta, para o Python. */
+    exportar: sql => usar((_, conexao) => ler(conexao, sql, async preparado => {
+      const leitor = await preparado.streamAndReadUntil(LINHAS_PYTHON + 1)
+      if (leitor.currentRowCount > LINHAS_PYTHON || leitor.currentRowCount * leitor.columnCount > VALORES_PYTHON) {
+        throw new ErroDeDados(413, 'grande_demais', 'São linhas demais para o Python. Filtre com ailab.sql("SELECT …").')
+      }
+      return { nomes: leitor.columnNames(), tipos: leitor.columnTypes().map(String), valores: leitor.getColumnsJson() }
+    })),
+
+    descrever,
 
     /**
      * O que um modelo precisa saber para escrever o SQL de uma pergunta: tabelas, campos, regras e valores citados.
@@ -247,7 +375,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
      */
     contexto: pergunta => usar(async consulta => {
       if (typeof pergunta !== 'string' || !pergunta.trim() || pergunta.length > 4000) throw new ErroDeDados(400, 'invalido', 'Escreva uma pergunta de até 4.000 letras.')
-      const { linhas } = await consulta(`SELECT CASE WHEN database_name = 'memory' THEN schema_name ELSE database_name END || '.' || table_name, column_name, data_type
+      const { linhas } = await consulta(`SELECT database_name || '.' || schema_name || '.' || table_name, column_name, data_type
         FROM duckdb_columns() WHERE NOT internal ORDER BY column_index`)
       const colunas = Map.groupBy(linhas, ([chave]) => chave)
       const palavras = ` ${simples(pergunta)} `
@@ -274,7 +402,8 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
       return { catalogo, achados: achados.slice(0, 20) }
     }),
 
-    async decidir(chave, opcao) {
+    async decidir(nome, opcao) {
+      const chave = nomes.get(nome.toLowerCase())
       const conceito = conceitos.get(chave)
       if (!conceito?.decisao) throw new ErroDeDados(404, 'nao_encontrado', 'Este conceito não tem decisão a tomar.')
       if (!conceito.decisao.opcoes.some(item => item.id === opcao)) throw new ErroDeDados(400, 'opcao_invalida', 'Escolha uma das opções do conceito.')
@@ -289,7 +418,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
         log(erro.message)
         throw new ErroDeDados(500, 'nao_guardou', 'Não foi possível guardar a decisão.')
       }
-      await usar(consulta => montar(consulta, conceito))
+      await usar(consulta => montar(consulta, chave, conceito))
     },
 
     /** Espera as leituras em andamento. */

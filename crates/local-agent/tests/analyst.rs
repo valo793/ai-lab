@@ -89,7 +89,7 @@ async fn writes_the_query_with_the_context_and_runs_it() {
     )
     .await
     .unwrap();
-    assert_eq!(answer.sql, "SELECT 1");
+    assert_eq!(answer.codigo, "SELECT 1");
     assert_eq!(answer.aviso, "");
     assert_eq!(answer.resultado.unwrap(), json!({"linhas": [[1]]}));
     let asked = &model_server.join().unwrap()[0].1;
@@ -113,16 +113,16 @@ async fn fixes_once_and_then_shows_the_error() {
         &Data::new(&data).unwrap(),
         &client,
         "m",
-        &question(json!({"sql": "SELECT antigo", "erro": "falhou"})),
+        &question(json!({"codigo": "SELECT antigo", "erro": "falhou"})),
     )
     .await
     .unwrap();
-    assert_eq!(answer.sql, "SELECT valo2");
+    assert_eq!(answer.codigo, "SELECT valo2");
     assert_eq!(answer.erro.as_deref(), Some("Coluna valo não existe"));
     assert!(answer.resultado.is_none());
     let asked = model_server.join().unwrap();
     assert!(text(&asked[0].1, 1).contains("SELECT antigo"));
-    assert!(text(&asked[0].1, 1).contains("O banco respondeu:\nfalhou"));
+    assert!(text(&asked[0].1, 1).contains("A resposta foi:\nfalhou"));
     assert!(text(&asked[1].1, 3).contains("Coluna valo não existe"));
     data_server.join().unwrap();
 }
@@ -141,6 +141,36 @@ async fn says_when_the_data_does_not_exist_and_runs_nothing() {
     .await
     .unwrap();
     assert_eq!(answer.aviso, "Não há dados de sono.");
-    assert!(answer.sql.is_empty() && answer.resultado.is_none());
+    assert!(answer.codigo.is_empty() && answer.resultado.is_none());
     assert_eq!(data_server.join().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn writes_python_and_fixes_an_error_that_comes_with_the_output() {
+    let failed = (
+        200,
+        json!({"linhas": [], "saida": "", "erro": "Linha 2: KeyError: 'valo'"}),
+    );
+    let (data, data_server) = serve(vec![context(), failed, (200, json!({"linhas": [[1]]}))]);
+    let python = |code: &str| {
+        let content = json!({"leitura": "", "titulo": "", "codigo": code, "aviso": ""});
+        (
+            200,
+            json!({"choices": [{"message": {"content": content.to_string()}, "finish_reason": "stop"}]}),
+        )
+    };
+    let (model, model_server) = serve(vec![python("errado"), python("certo")]);
+    let client = HttpClient::new(&model, None).unwrap();
+    let question = question(json!({"linguagem": "python", "codigo": "antigo"}));
+    let answer = ask(&Data::new(&data).unwrap(), &client, "m", &question)
+        .await
+        .unwrap();
+    assert_eq!(answer.codigo, "certo");
+    assert_eq!(answer.resultado.unwrap(), json!({"linhas": [[1]]}));
+    let asked = model_server.join().unwrap();
+    assert!(text(&asked[0].1, 0).contains("import ailab"));
+    assert!(text(&asked[0].1, 1).contains("Mude este código"));
+    assert!(text(&asked[1].1, 3).contains("Linha 2: KeyError"));
+    let ran = data_server.join().unwrap();
+    assert_eq!(ran[1], ("/v1/python".into(), json!({"codigo": "errado"})));
 }

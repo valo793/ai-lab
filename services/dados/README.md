@@ -1,10 +1,12 @@
 # Dados
 
-Serviço HTTP em Node.js 24 que lê uma pasta de dados com o DuckDB e mostra o que há nela: tabelas, campos, amostras e conceitos. Ele também guarda as pastas e os notebooks de quem usa.
+Serviço HTTP em Node.js 24 que lê uma pasta de dados com o DuckDB e mostra o que há nela: catálogos, tabelas, colunas, amostras e de onde vem cada uma. Ele também guarda as pastas, os arquivos e os notebooks de quem usa.
 
 Um **conceito** é uma definição com nome, como "Gastos". Ele diz em SQL quais linhas contam e explica em português o que entra e o que fica de fora. Quando a regra depende de uma escolha da pessoa, o conceito traz a pergunta e as opções.
 
-Um **notebook** junta perguntas em SQL, textos e gráficos. O serviço guarda as consultas, não os resultados: eles são calculados de novo a cada abertura.
+Toda tabela tem um endereço de três partes, `catálogo.schema.tabela`, como `financas.dia_a_dia.gastos`. Conceitos seguem a mesma regra. Os nomes curtos das primeiras versões, como `meu.gastos`, continuam valendo nas consultas.
+
+Um **arquivo** guarda uma consulta em SQL ou um código em Python. Um **notebook** junta perguntas em SQL, textos e gráficos. O serviço guarda as consultas, não os resultados: eles são calculados de novo a cada abertura.
 
 ## Experimentar com dados inventados
 
@@ -13,7 +15,23 @@ npm run exemplo -w @ai-lab/dados -- ./dados-exemplo
 DADOS_PASTA=./dados-exemplo PORT=18095 npm start -w @ai-lab/dados
 ```
 
-No PowerShell, defina antes `$env:DADOS_PASTA` e `$env:PORT`. O exemplo também cria a pasta `dados-exemplo-estado`, com notebooks prontos. O aplicativo mostra as áreas Workspace e Dados quando `AI_LAB_DADOS_URL` aponta para o serviço, por exemplo `http://127.0.0.1:18095`.
+No PowerShell, defina antes `$env:DADOS_PASTA` e `$env:PORT`. O exemplo também cria a pasta `dados-exemplo-estado`, com arquivos e notebooks prontos. O aplicativo mostra as áreas Consultas e Catálogo quando `AI_LAB_DADOS_URL` aponta para o serviço, por exemplo `http://127.0.0.1:18095`.
+
+## Rodar Python
+
+Python vem desligado. Para ligar, aponte `DADOS_PYTHON` para um executável com o pandas instalado, por exemplo `DADOS_PYTHON=python`. O código lê os dados pelo módulo `ailab`:
+
+```python
+import ailab
+
+gastos = ailab.tabela("financas.dia_a_dia.gastos")
+maiores = ailab.sql("SELECT * FROM financas.dia_a_dia.gastos ORDER BY valor_reais DESC LIMIT 10")
+gastos.groupby("conta").valor_reais.sum()
+```
+
+As duas funções devolvem um DataFrame. O último valor do código vira a tabela do resultado, e o que ele imprime aparece acima.
+
+> **O código roda com as permissões do serviço.** Ele alcança os arquivos e a rede que o serviço alcança, então ligue o Python só no seu computador e com código que você leu. O processo recebe um ambiente limpo e para em 60 segundos, mas isso não é isolamento. A imagem Docker não traz Python.
 
 ## Receber cópias de fontes reais
 
@@ -49,6 +67,14 @@ Cada envio troca a fonte inteira de uma vez. Se algo no pacote falhar, a cópia 
 
 O arquivo `catalogo.json` descreve as fontes, as camadas, as tabelas e os conceitos. Veja [o exemplo](exemplo/catalogo.json). Uma camada pode ser um banco DuckDB (`duckdb`) ou arquivos Parquet (`parquet`) e JSON (`json`). Tabelas do banco que o catálogo não descreve também aparecem.
 
+Estes campos organizam a árvore e a linhagem:
+
+| Campo | Onde fica | Para que serve |
+| --- | --- | --- |
+| `esquema` | Camada ou conceito | O endereço `catálogo.schema`. Sem ele, a camada usa o nome da fonte e o seu, e o conceito fica em `conceitos.geral`. |
+| `esquemas` | Raiz do arquivo | Uma descrição para cada `catálogo.schema`. |
+| `vem_de` | Tabela | Os endereços das tabelas que a alimentam. A linhagem dos conceitos sai do SQL deles. |
+
 O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de consertar uma camada que não abriu.
 
 | Variável | Para que serve |
@@ -56,6 +82,7 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 | `DADOS_PASTA` | Pasta pronta, com o `catalogo.json`. |
 | `DADOS_ENTRADA` | Pasta onde o serviço guarda as cópias que recebe. Use esta ou `DADOS_PASTA`. |
 | `DADOS_CHAVE_ARQUIVO` | Arquivo com a chave de envio, de pelo menos 32 caracteres. Obrigatória com `DADOS_ENTRADA`. |
+| `DADOS_PYTHON` | Executável do Python. Sem ela, só há SQL. Veja [Rodar Python](#rodar-python). |
 | `DADOS_MEMORIA` | Quanto o DuckDB pode usar. O padrão é `512MB`. |
 | `DADOS_ESTADO` | Pasta onde ficam as escolhas da pessoa (`decisoes.json`) e o workspace (`workspace.sqlite`). O padrão é o nome da pasta de dados com `-estado` no fim. Deixe fora da pasta de dados. |
 | `PORT` e `DADOS_ENDERECO` | Porta e endereço do serviço. O padrão é `127.0.0.1:8080`. |
@@ -66,15 +93,17 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 | --- | --- |
 | `GET /health` | Indica se o serviço está no ar. |
 | `PUT /v1/fontes` | Troca a cópia de uma fonte. Exige `Authorization: Bearer <chave>` e o corpo em gzip. |
-| `GET /v1/catalogo` | Conceitos, fontes, camadas e tabelas. |
-| `GET /v1/itens/{id}` | Um conceito ou uma tabela, com campos, 20 linhas de amostra e ligações. |
+| `GET /v1/catalogo` | Catálogos, schemas e tabelas. |
+| `GET /v1/itens/{id}` | Um conceito ou uma tabela, com colunas, 20 linhas de amostra, a linhagem e onde é usado. |
 | `PUT /v1/itens/{id}/decisao` | Guarda a escolha enviada em `{"opcao": "…"}`. |
 | `POST /v1/consulta` | Roda o `{"sql": "…"}` e devolve até 1.000 linhas, com os conceitos e as tabelas que ele usa. |
+| `POST /v1/python` | Roda o `{"codigo": "…"}` e devolve a tabela, o que foi impresso e o erro com a linha. Responde 409 se o Python estiver desligado. |
 | `POST /v1/contexto` | Descreve tabelas, campos e regras para um modelo escrever o SQL da `{"pergunta": "…"}`. Leva nomes e valores que se repetem, nunca linhas inteiras. |
-| `GET /v1/workspace` | Pastas e resumo dos notebooks. |
+| `GET /v1/workspace` | Pastas, arquivos, resumo dos notebooks e se há Python. |
 | `POST /v1/pastas`, `PUT` e `DELETE /v1/pastas/{id}` | Cria, muda e apaga pastas. Só uma pasta vazia pode ser apagada. |
+| `POST /v1/arquivos`, `GET`, `PUT` e `DELETE /v1/arquivos/{id}` | Cria, abre, guarda e apaga arquivos. O `PUT` muda só o que recebe; um texto novo leva a `revisao` lida, como nos notebooks. |
 | `POST /v1/notebooks`, `GET`, `PUT` e `DELETE /v1/notebooks/{id}` | Cria, abre, guarda e apaga notebooks. O `PUT` leva a `revisao` lida; se outra janela guardou antes, a resposta é 409. |
 
 ## Limites
 
-As fontes abrem só para leitura, o DuckDB não alcança arquivos fora da pasta e a rota de consulta aceita só um comando de leitura por vez. Quem escreve o `catalogo.json` escreve SQL que o serviço executa: use só catálogos seus. O serviço não tem login; publique a porta só em `127.0.0.1`. Cada leitura tem 15 segundos.
+As fontes abrem só para leitura, o DuckDB não alcança arquivos fora da pasta e a rota de consulta aceita só um comando de leitura por vez. Quem escreve o `catalogo.json` escreve SQL que o serviço executa: use só catálogos seus. O serviço não tem login; publique a porta só em `127.0.0.1`. Cada leitura tem 15 segundos. Nada disso limita o Python, que é explicado acima.

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { ErroDeDados } from './erro.mjs'
-import { NOME, abrirMotor, id, texto } from './motor.mjs'
+import { NOME, RESERVADOS, abrirMotor, id, texto } from './motor.mjs'
 
 const TIPO = /^(?:VARCHAR|BIGINT|INTEGER|DOUBLE|BOOLEAN|DATE|TIMESTAMP|DECIMAL\([1-9]\d?,\d\d?\))$/
 const recusar = (mensagem, status = 422) => { throw new ErroDeDados(status, 'pacote_invalido', mensagem) }
@@ -14,7 +14,7 @@ function conferir({ fonte, linhas }) {
   const { camadas, conceitos = [] } = objeto(fonte)
   if (!NOME.test(fonte?.id ?? '') || typeof fonte.nome !== 'string' || !lista(camadas).length || !Array.isArray(conceitos)) recusar('O pacote precisa de uma fonte com id, nome e camadas.')
   for (const camada of camadas) {
-    if (!NOME.test(camada?.id ?? '') || ['meu', 'main', 'memory', 'system', 'temp'].includes(camada.id.toLowerCase())) recusar('Há uma camada com nome inválido.')
+    if (!NOME.test(camada?.id ?? '') || RESERVADOS.includes(camada.id.toLowerCase())) recusar('Há uma camada com nome inválido.')
     for (const [nome, tabela] of Object.entries(objeto(camada.tabelas))) {
       const tipos = Object.entries(objeto(tabela.tipos))
       if (!NOME.test(nome) || !tipos.length || tipos.some(([campo, tipo]) => !NOME.test(campo) || !TIPO.test(tipo))) recusar(`A tabela ${camada.id}.${nome} tem nome, campo ou tipo inválido.`)
@@ -99,8 +99,8 @@ export async function abrirEntrada({ pasta: caminho, estado, log = console.error
       mkdirSync(pasta)
       for (const camada of camadas) await gravarCamada(pasta, camada, linhas)
       for (const { arquivo } of outras.flatMap(outra => outra.camadas)) copyFileSync(join(pastaDa(atual.versao), arquivo), join(pasta, arquivo))
-      const { id: chave, nome } = fonte
-      writeFileSync(join(pasta, 'catalogo.json'), JSON.stringify({ fontes: [...outras, { id: chave, nome, camadas }], conceitos: [...outros, ...conceitos] }))
+      const { id: chave, nome, esquemas } = fonte
+      writeFileSync(join(pasta, 'catalogo.json'), JSON.stringify({ fontes: [...outras, { id: chave, nome, esquemas, camadas }], conceitos: [...outros, ...conceitos] }))
       novo = await abrir(versao)
       if (novo.falhas.length) recusar(novo.falhas.join('\n').slice(0, 2000))
       registrar({ versao, fontes: { ...atual.fontes, [chave]: { resumo, conferido_em } } })

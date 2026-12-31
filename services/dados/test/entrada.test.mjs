@@ -54,7 +54,7 @@ const pedir = async (caminho, corpo, method = corpo ? 'POST' : 'GET') => {
 const contar = async sql => (await pedir('/v1/consulta', { sql })).linhas
 
 test('começa vazio, recebe a primeira cópia e diz de quando ela é', async () => {
-  assert.deepEqual(await pedir('/v1/catalogo'), { conceitos: [], fontes: [] })
+  assert.deepEqual(await pedir('/v1/catalogo'), { catalogos: [], conceitos: [], fontes: [] })
   const { status, corpo } = await enviar(loja(LINHAS))
   assert.deepEqual([status, corpo], [200, { mudou: true, linhas: { 'vendas.itens': 2 } }])
   const { fontes } = await pedir('/v1/catalogo')

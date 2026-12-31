@@ -1,7 +1,7 @@
 import { DuckDBInstance } from '@duckdb/node-api'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -51,6 +51,18 @@ const enviar = async (fonte, linhas) => {
 }
 const FONTE = { id: 'loja', nome: 'Loja', camadas: [{ id: 'vendas', nome: 'Vendas', tabelas: { itens: { tipos: { valor: 'BIGINT' } } } }] }
 const entregar = valor => enviar(FONTE, { 'vendas.itens': [{ valor }] })
+const PIPELINE = { nome: 'Cargas', descricao: 'Arquivos da loja', etapas: [{
+  id: 'bronze', nome: 'Bronze', descricao: 'Arquivos de entrada', tabelas: ['vendas.itens']
+}] }
+const enviarPipeline = pipeline => enviar({ ...FONTE, pipeline }, { 'vendas.itens': [{ valor: 1 }] })
+const pedirArquivo = async (rota = 'arquivos', caminho, headers) => {
+  const busca = caminho === undefined ? '' : '?' + new URLSearchParams({ [rota === 'arquivo' ? 'caminho' : 'pasta']: caminho })
+  const resposta = await fetch(`${base}/v1/pipelines/loja/bronze/${rota}${busca}`, { headers })
+  return { status: resposta.status, corpo: await resposta.json() }
+}
+const responderArquivo = (pedido, corpo, headers = autorizado) => fetch(`${base}/v1/ponte/loja/${pedido.id}`, {
+  method: 'PUT', body: gzipSync(JSON.stringify(corpo)), headers: { ...headers, 'content-encoding': 'gzip' }
+})
 const consultar = async (sql = 'SELECT valor FROM vendas.itens') => {
   const comecou = performance.now()
   const resposta = await fetch(base + '/v1/consulta', { method: 'POST', body: JSON.stringify({ sql }), headers: { 'content-type': 'application/json' } })
@@ -138,6 +150,64 @@ test('só a chave certa espera, e fechar o serviço solta quem espera', async ()
   await fechado
 })
 
+test('guarda a pipeline, valida as etapas e mostra os endereços completos', async () => {
+  const etapa = { ...PIPELINE.etapas[0], conexao: 'privada', pasta: '/privada' }
+  for (const etapas of [[etapa, { ...etapa, id: 'BRONZE' }], [{ ...etapa, id: 'a/b' }], [{ ...etapa, nome: 2 }], [{ ...etapa, nomes: false }]]) {
+    assert.equal((await enviarPipeline({ ...PIPELINE, etapas })).status, 422)
+  }
+  assert.equal((await enviarPipeline({ ...PIPELINE, etapas: [etapa] })).status, 200)
+  assert.deepEqual(entrada.motor.definicao.fontes[0].pipeline, PIPELINE)
+  assert.deepEqual(await (await fetch(base + '/v1/pipelines')).json(), [{ ...PIPELINE, id: 'loja', etapas: [{
+    ...PIPELINE.etapas[0], tabelas: [{ id: 'loja.vendas.itens', nome: 'itens', linhas: 1 }]
+  }] }])
+  assert.equal((await pedirArquivo('arquivos', '', { origin: 'http://localhost' })).status, 403)
+  assert.equal((await pedirArquivo()).status, 503)
+  assert.equal((await fetch(base + '/v1/pipelines/loja/outra/arquivos')).status, 404)
+})
+
+test('os arquivos entram na fila entre esperas, e a falha e o prazo chegam a quem pediu', async () => {
+  await enviarPipeline(PIPELINE)
+  await descer()
+  await subir(0, { espera: 100 })
+  assert.deepEqual(await esperar(), { ler: false })
+  const lista = pedirArquivo('arquivos', 'sub')
+  await pausa(20)
+  const abrir = pedirArquivo('arquivo', 'sub/a')
+  await pausa(20)
+  const primeira = await esperar()
+  assert.equal(primeira.ler, false)
+  assert.deepEqual(primeira.pedido, { id: primeira.pedido.id, acao: 'listar', etapa: 'bronze', caminho: 'sub' })
+  assert.equal((await responderArquivo(primeira.pedido, {}, {})).status, 401)
+  const segunda = esperar()
+  const vazia = { pasta: 'sub', itens: [], cortado: false }
+  assert.equal((await responderArquivo(primeira.pedido, vazia)).status, 200)
+  assert.deepEqual(await lista, { status: 200, corpo: vazia })
+  const { pedido } = await segunda
+  assert.deepEqual(pedido, { id: pedido.id, acao: 'abrir', etapa: 'bronze', caminho: 'sub/a' })
+  await responderArquivo(pedido, { erro: 'falhou' })
+  assert.equal((await abrir).status, 502)
+  const { pedido: semResposta } = await naEspera()
+  const atraso = pedirArquivo()
+  assert.equal((await semResposta).pedido.acao, 'listar')
+  assert.equal((await atraso).status, 504)
+})
+
+test('um pedido de arquivo não encerra a leitura em andamento', async () => {
+  await enviarPipeline(PIPELINE)
+  const { pedido: leitura } = await naEspera()
+  const consulta = consultar()
+  assert.deepEqual(await leitura, { ler: true })
+  const lista = pedirArquivo()
+  await pausa(30)
+  const { ler, pedido } = await esperar()
+  assert.equal(ler, false)
+  await responderArquivo(pedido, { pasta: '', itens: [], cortado: false })
+  assert.equal((await lista).status, 200)
+  assert.equal(entrada.motor.definicao.fontes[0].pipeline.nome, 'Cargas')
+  await enviar({ ...FONTE, pipeline: PIPELINE }, { 'vendas.itens': [{ valor: 2 }] })
+  assert.deepEqual((await consulta).linhas, [[2]])
+})
+
 async function parquet(caminho, sql) {
   const banco = await DuckDBInstance.create(':memory:')
   const conexao = await banco.connect()
@@ -174,17 +244,39 @@ test('lê Parquet e JSON como a automação guarda, e recusa consulta que saia d
   assert.deepEqual((await consultar('SELECT count(*) FROM silver.linhas')).linhas, [[0]])
 })
 
-const python = ['python3', 'python'].find(nome => spawnSync(nome, ['--version']).status === 0)
-test('ponte.py lê na hora um SQLite em uso e os arquivos da automação, e volta sozinha quando o serviço cai', { skip: !python && 'sem Python' }, async t => {
+const interpretes = ['python3', 'python'].map(nome => ({ nome, teste: spawnSync(nome, ['--version']) }))
+const python = interpretes.find(({ teste }) => teste.status === 0)?.nome
+const bloqueado = interpretes.some(({ teste }) => teste.error?.code === 'EPERM')
+test('ponte.py lê na hora um SQLite em uso e os arquivos da automação, e volta sozinha quando o serviço cai', { skip: !python && (bloqueado ? 'o ambiente bloqueia iniciar o Python' : 'sem Python') }, async t => {
   const origem = join(pasta, 'origem')
-  for (const nome of ['silver/x', 'gold']) mkdirSync(join(origem, nome), { recursive: true })
+  for (const nome of ['silver/x', 'gold', 'bronze/ab', 'bronze/vazia', 'bronze/muitos']) mkdirSync(join(origem, nome), { recursive: true })
   const banco = new DatabaseSync(join(origem, 'loja.sqlite'))
   banco.exec("PRAGMA journal_mode = WAL; CREATE TABLE vendas (dia TEXT, centavos INTEGER, senha TEXT); INSERT INTO vendas VALUES ('2026-12-01', 12050, 'segredo')")
   await parquet(join(origem, 'silver/x/a.parquet'), "SELECT DATE '2026-12-01' AS dia, 1250 AS centavos")
   writeFileSync(join(origem, 'gold/l1.json'), JSON.stringify({ lote: 'l1', itens: [{ tipo: 'a', regra: null }] }))
   writeFileSync(join(origem, 'gold/l1.report.json'), '{"outra": "coisa"}')
+  const bronze = join(origem, 'bronze')
+  const pdf = '%PDF-1.7\nexemplo'
+  writeFileSync(join(bronze, 'ab/codigo'), pdf)
+  writeFileSync(join(bronze, 'dados.pdf'), 'cidade,valor\nSão Paulo,42\n')
+  writeFileSync(join(bronze, 'ocidental'), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x80]))
+  writeFileSync(join(bronze, 'grande-texto'), '😀'.repeat(200_001))
+  writeFileSync(join(bronze, 'dados.csv'), '{"n":9007199254740993}')
+  writeFileSync(join(bronze, 'binario'), Buffer.from([0, 1, 2, 255]))
+  writeFileSync(join(bronze, 'grande'), '')
+  truncateSync(join(bronze, 'grande'), 10 * 1024 * 1024 + 1)
+  await parquet(join(bronze, 'dados'), 'SELECT range AS n FROM range(201)')
+  for (let i = 0; i < 1001; i++) writeFileSync(join(bronze, 'muitos', String(i).padStart(4, '0')), '')
+  let atalho = true
+  try { symlinkSync(join(origem, 'gold'), join(bronze, 'atalho'), 'junction') } catch (erro) {
+    if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP'].includes(erro.code)) throw erro
+    atalho = false
+    t.diagnostic('sem permissão para criar atalho')
+  }
   const antes = readdirSync(origem, { recursive: true })
   const fonte = { id: 'loja', nome: 'Loja', camadas: [{ id: 'fila', nome: 'Fila', conexao: 'fila', tabelas: { vendas: { tipos: { dia: 'DATE', valor_reais: 'DECIMAL(19,4)' }, consulta: 'SELECT dia, centavos / 100.0 AS valor_reais FROM vendas' } } }, ...camadas()] }
+  fonte.pipeline = { ...PIPELINE, etapas: [{ ...PIPELINE.etapas[0], conexao: 'arquivos', pasta: 'bronze', tabelas: ['silver.linhas'],
+    nomes: "SELECT 'codigo' AS arquivo, 'Nota fiscal' AS nome FROM silver.linhas;" }] }
   writeFileSync(join(pasta, 'pacote.json'), JSON.stringify(fonte))
   writeFileSync(join(pasta, 'chave'), CHAVE + '\n')
   writeFileSync(join(pasta, 'config.json'), JSON.stringify({ destino: base, chave: 'chave', pacote: 'pacote.json', conexoes: { fila: { tipo: 'sqlite', arquivo: join(origem, 'loja.sqlite') }, arquivos: { tipo: 'arquivos', pasta: origem } } }))
@@ -211,6 +303,44 @@ test('ponte.py lê na hora um SQLite em uso e os arquivos da automação, e volt
     assert.fail('não chegou: ' + saida)
   }
   await ate('SELECT (SELECT sum(valor_reais) FROM fila.vendas), (SELECT sum(valor_reais) FROM silver.linhas), (SELECT count(*) FROM gold.itens)', [[120.5, 12.5, 1]])
+  assert.equal(entrada.motor.definicao.fontes[0].pipeline.etapas[0].pasta, undefined)
+  const abrir = async caminho => {
+    const { status, corpo } = await pedirArquivo('arquivo', caminho)
+    assert.equal(status, 200, JSON.stringify(corpo.erro))
+    return corpo
+  }
+  const { corpo: lista } = await pedirArquivo()
+  assert.deepEqual(lista.itens.slice(0, 3).map(({ nome, tipo }) => [nome, tipo]), [['ab', 'pasta'], ['muitos', 'pasta'], ['vazia', 'pasta']])
+  assert.ok(!lista.itens.some(({ nome }) => nome === 'atalho'))
+  assert.deepEqual((await pedirArquivo('arquivos', 'vazia')).corpo, { pasta: 'vazia', itens: [], cortado: false })
+  const { corpo: muitos } = await pedirArquivo('arquivos', 'muitos')
+  assert.deepEqual([muitos.itens.length, muitos.itens.at(-1).nome, muitos.cortado], [1000, '0999', true])
+  const { corpo: sub } = await pedirArquivo('arquivos', 'ab')
+  assert.deepEqual(sub.itens.map(({ caminho, titulo }) => [caminho, titulo]), [['ab/codigo', 'Nota fiscal']])
+  assert.equal(sub.itens[0].tamanho, pdf.length)
+  assert.match(sub.itens[0].alterado_em, /Z$/)
+  const nota = await abrir('ab/codigo')
+  assert.deepEqual([nota.formato, nota.titulo, Buffer.from(nota.base64, 'base64').toString()], ['pdf', 'Nota fiscal', pdf])
+  const dados = await abrir('dados')
+  assert.deepEqual([dados.formato, dados.colunas, dados.linhas.length, dados.linhas.at(-1), dados.cortado],
+    ['parquet', [{ nome: 'n', tipo: 'BIGINT' }], 200, [199], true])
+  const json = await abrir('dados.csv')
+  assert.deepEqual([json.formato, json.texto], ['json', '{\n  "n": 9007199254740993\n}'])
+  for (const [nome, esperado] of [['dados.pdf', 'cidade,valor\nSão Paulo,42\n'], ['ocidental', 'café €']]) {
+    const { formato, texto, cortado } = await abrir(nome)
+    assert.deepEqual([formato, texto, cortado], ['texto', esperado, false])
+  }
+  const longo = await abrir('grande-texto')
+  assert.deepEqual([longo.formato, longo.texto, longo.cortado], ['texto', '😀'.repeat(200_000), true])
+  assert.deepEqual(Object.keys(await abrir('binario')).sort(), ['alterado_em', 'formato', 'nome', 'tamanho'])
+  assert.equal((await abrir('binario')).formato, 'binario')
+  const grande = await abrir('grande')
+  assert.deepEqual(grande, { nome: 'grande', tamanho: 10 * 1024 * 1024 + 1, alterado_em: grande.alterado_em, grande: true })
+  for (const caminho of ['../gold/l1.json', join(origem, 'gold/l1.json'), '/gold/l1.json', ...(atalho ? ['atalho/l1.json'] : [])]) {
+    assert.equal((await pedirArquivo('arquivo', caminho)).status, 400)
+  }
+  assert.equal((await pedirArquivo('arquivo', 'ab')).status, 400)
+  assert.equal((await pedirArquivo('arquivo', 'ausente')).status, 404)
   banco.exec("INSERT INTO vendas VALUES ('2026-12-02', 50, 'segredo')")
   assert.deepEqual((await consultar('SELECT count(*) FROM fila.vendas')).linhas, [[2]])
 
@@ -222,7 +352,7 @@ test('ponte.py lê na hora um SQLite em uso e os arquivos da automação, e volt
   banco.close()
   assert.deepEqual(readdirSync(origem, { recursive: true }).filter(nome => !/-(?:wal|shm)$/.test(nome)), antes.filter(nome => !/-(?:wal|shm)$/.test(nome)))
   assert.match(saida, /não respondeu/)
-  assert.doesNotMatch(saida, /segredo|chave-de-teste/)
+  assert.doesNotMatch(saida, /segredo|chave-de-teste|Nota fiscal|codigo|dados\.pdf|São Paulo/)
   processo.kill()
   await fim
 })

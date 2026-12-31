@@ -11,6 +11,23 @@ const LEITORES = { parquet: 'read_parquet($)', json: 'read_json($, sample_size =
 const recusar = (mensagem, status = 422) => { throw new ErroDeDados(status, 'pacote_invalido', mensagem) }
 const lista = valor => Array.isArray(valor) ? valor : []
 const objeto = valor => valor && typeof valor === 'object' && !Array.isArray(valor) ? valor : {}
+const ENDERECO = /^(?:[a-z_]\w*\.){1,2}[a-z_]\w*$/i
+const escrito = valor => typeof valor === 'string' && valor.trim().length > 0
+
+function conferirPipeline(pipeline) {
+  if (pipeline === undefined) return
+  const { nome, descricao, etapas } = objeto(pipeline)
+  if (!escrito(nome) || typeof descricao !== 'string' || !Array.isArray(etapas)) recusar('A pipeline precisa de nome, descrição e etapas.')
+  const ids = new Set()
+  return { nome, descricao, etapas: etapas.map(etapa => {
+    const { id, nome, descricao, tabelas, nomes } = objeto(etapa)
+    if (typeof id !== 'string' || !NOME.test(id) || ids.has(id.toLowerCase())) recusar('Há uma etapa com id inválido ou repetido.')
+    if (!escrito(nome) || typeof descricao !== 'string' || (nomes !== undefined && !escrito(nomes))) recusar('Há uma etapa com texto inválido.')
+    if (!Array.isArray(tabelas) || tabelas.some(tabela => typeof tabela !== 'string' || !ENDERECO.test(tabela))) recusar('Há uma etapa com endereço de tabela inválido.')
+    ids.add(id.toLowerCase())
+    return { id, nome, descricao, tabelas, nomes }
+  }) }
+}
 
 function conferir({ fonte, linhas }) {
   const { camadas, conceitos = [] } = objeto(fonte)
@@ -98,6 +115,7 @@ export async function abrirEntrada({ pasta: caminho, estado, log = console.error
   async function receber(pacote) {
     conferir(pacote)
     const { fonte, linhas } = pacote
+    const pipeline = conferirPipeline(fonte.pipeline)
     const conferido_em = new Date().toISOString()
     const resumo = createHash('sha256').update(JSON.stringify([fonte, linhas])).digest('hex')
     const total = Object.fromEntries(Object.entries(linhas).map(([chave, itens]) => [chave, itens.length]))
@@ -125,7 +143,7 @@ export async function abrirEntrada({ pasta: caminho, estado, log = console.error
       for (const camada of fonte.camadas) await gravarCamada(pasta, camada, linhas)
       for (const { arquivo } of outras.flatMap(outra => outra.camadas)) copyFileSync(join(pastaDa(atual.versao), arquivo), join(pasta, arquivo))
       const { id: chave, nome, esquemas } = fonte
-      writeFileSync(join(pasta, 'catalogo.json'), JSON.stringify({ fontes: [...outras, { id: chave, nome, esquemas, camadas }], conceitos: [...outros, ...conceitos] }))
+      writeFileSync(join(pasta, 'catalogo.json'), JSON.stringify({ fontes: [...outras, { id: chave, nome, esquemas, camadas, pipeline }], conceitos: [...outros, ...conceitos] }))
       novo = await abrir(versao)
       if (novo.falhas.length) recusar(novo.falhas.join('\n').slice(0, 2000))
       registrar({ versao, fontes: { ...atual.fontes, [chave]: { resumo, conferido_em } } })

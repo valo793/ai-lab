@@ -81,6 +81,30 @@ Numa conexão de arquivos, a tabela diz também quais são, em `arquivos`, e pod
 
 Só as colunas de `tipos` ficam no serviço. Cada entrega troca a fonte inteira de uma vez; se algo falhar, a leitura anterior continua no ar. Cada consulta lê a fonte de novo; só pedidos feitos no mesmo instante, com até 2 segundos entre eles, dividem uma leitura. Se a fonte não responder em 15 segundos, a resposta traz os últimos dados guardados, a hora deles e `parada: true`, e o aplicativo avisa.
 
+### Arquivos de uma pipeline
+
+O pacote pode trazer `pipeline` na raiz:
+
+```json
+{
+  "nome": "Cargas",
+  "descricao": "Arquivos por etapa",
+  "etapas": [{
+    "id": "bronze",
+    "nome": "Bronze",
+    "descricao": "Arquivos de entrada",
+    "conexao": "camadas",
+    "pasta": "bronze",
+    "tabelas": ["bronze.arquivos"],
+    "nomes": "SELECT arquivo_id AS arquivo, nome FROM bronze.arquivos"
+  }]
+}
+```
+
+A etapa aponta para uma conexão de `arquivos` e uma pasta relativa a ela. `conexao` e `pasta` ficam na ponte. `tabelas` liga a etapa às tabelas do catálogo. O `SELECT` opcional em `nomes` roda no motor de leitura e dá um `titulo` ao arquivo pelo caminho relativo ou pelo nome no disco.
+
+Os caminhos das rotas são relativos à etapa e usam `/`. A listagem traz até 1.000 entradas, com pastas primeiro e ordem por nome. Ao abrir, o conteúdo define o formato. PDF vem em `base64`, Parquet em `colunas` e até 200 `linhas`, JSON em `texto` formatado e texto UTF-8 ou Windows-1252 em até 200 mil caracteres. A listagem, o Parquet e o texto indicam `cortado`. Binários trazem só metadados e arquivos acima de 10 MiB trazem `grande: true`. Os pedidos de arquivo têm prazo de 15 segundos (504) e exigem uma ponte conectada (503).
+
 ## Pasta de dados
 
 O arquivo `catalogo.json` descreve as fontes, as camadas, as tabelas e os conceitos. Veja [o exemplo](exemplo/catalogo.json). Uma camada pode ser um banco DuckDB (`duckdb`) ou arquivos Parquet (`parquet`) e JSON (`json`). Tabelas do banco que o catálogo não descreve também aparecem.
@@ -110,9 +134,13 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 | Rota | Resposta |
 | --- | --- |
 | `GET /health` | Indica se o serviço está no ar. |
-| `GET /v1/ponte/{fonte}` | A ponte espera aqui por até 25 segundos. A resposta `{"ler": true}` pede uma leitura. Exige `Authorization: Bearer <chave>`. |
+| `GET /v1/ponte/{fonte}` | A ponte espera aqui por até 25 segundos. `ler: true` pede uma leitura e `pedido` solicita listar ou abrir arquivos. Exige `Authorization: Bearer <chave>`. |
+| `PUT /v1/ponte/{fonte}/{pedido}` | Entrega o resultado do pedido de arquivo ou `{"erro": "…"}`. Exige a mesma chave e o corpo em gzip. |
 | `PUT /v1/fontes` | Troca a leitura de uma fonte. Exige a mesma chave e o corpo em gzip. |
 | `GET /v1/catalogo` | Catálogos, schemas e tabelas. |
+| `GET /v1/pipelines` | Pipelines por fonte, com etapas e tabelas, endereços completos e contagem de linhas. |
+| `GET /v1/pipelines/{fonte}/{etapa}/arquivos?pasta=…` | Lista a pasta relativa indicada. Sem `pasta`, lista a raiz da etapa. |
+| `GET /v1/pipelines/{fonte}/{etapa}/arquivo?caminho=…` | Abre um arquivo da etapa. |
 | `GET /v1/itens/{id}` | Um conceito ou uma tabela, com colunas, 20 linhas de amostra, a linhagem e onde é usado. |
 | `PUT /v1/itens/{id}/decisao` | Guarda a escolha enviada em `{"opcao": "…"}`. |
 | `POST /v1/consulta` | Roda o `{"sql": "…"}` e devolve até 1.000 linhas, com os conceitos e as tabelas que ele usa. |

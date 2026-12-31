@@ -11,12 +11,15 @@ tabela, sem enviar nada. Só usa a biblioteca padrão do Python.
 
 import base64
 import gzip
+import heapq
 import http.client
 import json
+import os
 import re
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -24,11 +27,14 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 
 NOME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PRAZO = 60
 LIMITE = 40 * 1024 * 1024
+LIMITE_ARQUIVO = 10 * 1024 * 1024
+LIMITE_LISTA = 1000
 
 
 class Falha(Exception):
@@ -107,6 +113,85 @@ def do_arquivos(conexao, tabelas, _parametros):
     return {chave: lida | {"arquivos": [base64.b64encode(c).decode() for c in lida["arquivos"]]} for chave, lida in lidas.items()}
 
 
+class CaminhoInvalido(Falha):
+    pass
+
+
+def resolver(raiz, caminho):
+    if caminho.startswith("/") or any(c in caminho for c in "\\:\0") or ".." in caminho.split("/"):
+        raise CaminhoInvalido()
+    alvo = (raiz / caminho).resolve(strict=True)
+    if not alvo.is_relative_to(raiz):
+        raise CaminhoInvalido()
+    estado = alvo.stat()
+    if not (stat.S_ISREG(estado.st_mode) or stat.S_ISDIR(estado.st_mode)):
+        raise CaminhoInvalido()
+    return alvo, estado
+
+
+def metadados(nome, estado):
+    return {"nome": nome, "tamanho": estado.st_size,
+            "alterado_em": datetime.fromtimestamp(estado.st_mtime, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")}
+
+
+def listar(raiz, pasta, alvo):
+    def itens():
+        for item in alvo.iterdir():
+            caminho = (Path(pasta) / item.name).as_posix()
+            try:
+                _, estado = resolver(raiz, caminho)
+            except (CaminhoInvalido, OSError, RuntimeError):
+                continue
+            tipo = "pasta" if stat.S_ISDIR(estado.st_mode) else "arquivo"
+            yield {**metadados(item.name, estado), "caminho": caminho, "tipo": tipo}
+
+    primeiros = heapq.nsmallest(LIMITE_LISTA + 1, itens(), key=lambda item: (item["tipo"] != "pasta", item["nome"].casefold(), item["nome"]))
+    return {"pasta": pasta, "itens": primeiros[:LIMITE_LISTA], "cortado": len(primeiros) > LIMITE_LISTA}
+
+
+def abrir(raiz, caminho, alvo, estado):
+    nome = Path(caminho).name
+    if estado.st_size > LIMITE_ARQUIVO:
+        return {**metadados(nome, estado), "grande": True}
+    modo = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(alvo, modo), "rb") as arquivo:
+        atual = os.fstat(arquivo.fileno())
+        destino, confirmado = resolver(raiz, caminho)
+        if destino != alvo or not stat.S_ISREG(atual.st_mode) or not os.path.samestat(atual, confirmado):
+            raise CaminhoInvalido()
+        if atual.st_size > LIMITE_ARQUIVO:
+            return {**metadados(nome, atual), "grande": True}
+        conteudo = arquivo.read(LIMITE_ARQUIVO + 1)
+        atual = os.fstat(arquivo.fileno())
+    if len(conteudo) > LIMITE_ARQUIVO or atual.st_size > LIMITE_ARQUIVO:
+        return {**metadados(nome, atual), "grande": True}
+    return {**metadados(nome, atual), "base64": base64.b64encode(conteudo).decode()}
+
+
+def atender(pacote, conexoes, pedido):
+    try:
+        etapa = next(etapa for etapa in pacote.get("pipeline", {}).get("etapas", []) if etapa["id"] == pedido["etapa"])
+        conexao = conexoes[etapa["conexao"]]
+        if conexao["tipo"] != "arquivos":
+            raise Falha()
+        raiz, estado = resolver(Path(conexao["pasta"]).resolve(strict=True), etapa["pasta"])
+        if not stat.S_ISDIR(estado.st_mode):
+            raise Falha()
+        caminho = pedido["caminho"]
+        alvo, estado = resolver(raiz, caminho)
+        if pedido["acao"] == "listar" and stat.S_ISDIR(estado.st_mode):
+            return listar(raiz, Path(caminho).as_posix() if Path(caminho).parts else "", alvo)
+        if pedido["acao"] == "abrir" and stat.S_ISREG(estado.st_mode):
+            return abrir(raiz, caminho, alvo, estado)
+        return {"erro": "caminho_invalido"}
+    except CaminhoInvalido:
+        return {"erro": "caminho_invalido"}
+    except (FileNotFoundError, NotADirectoryError):
+        return {"erro": "arquivo_ausente"}
+    except (Falha, OSError, RuntimeError, StopIteration, ValueError, KeyError, TypeError):
+        return {"erro": "arquivo_falhou"}
+
+
 TIPOS = {"postgres": do_postgres, "sqlite": do_sqlite, "arquivos": do_arquivos}
 
 
@@ -126,7 +211,11 @@ def montar(pacote, conexoes, parametros):
     with ThreadPoolExecutor() as juntas:
         for lidas in juntas.map(lambda item: TIPOS[conexoes[item[0]]["tipo"]](conexoes[item[0]], item[1], parametros), por_conexao.items()):
             linhas |= lidas
-    return {"fonte": pacote | {"camadas": camadas}, "linhas": linhas}
+    fonte = pacote | {"camadas": camadas}
+    if "pipeline" in pacote:
+        pipeline = pacote["pipeline"]
+        fonte["pipeline"] = pipeline | {"etapas": [{k: v for k, v in etapa.items() if k not in {"conexao", "pasta"}} for etapa in pipeline["etapas"]]}
+    return {"fonte": fonte, "linhas": linhas}
 
 
 class SemServico(Falha):
@@ -134,6 +223,8 @@ class SemServico(Falha):
 
 
 def chamar(configuracao, chave, caminho, corpo=None):
+    if corpo is not None:
+        corpo = gzip.compress(json.dumps(corpo, ensure_ascii=False).encode("utf-8"), compresslevel=1, mtime=0)
     pedido = urllib.request.Request(configuracao["destino"].rstrip("/") + caminho, data=corpo, method="GET" if corpo is None else "PUT")
     pedido.add_header("Authorization", "Bearer " + chave)
     if corpo is not None:
@@ -156,16 +247,23 @@ def chamar(configuracao, chave, caminho, corpo=None):
 def ligar(configuracao, chave, pacote, ler):
     """Espera, lê e entrega, para sempre. Uma falha nunca derruba a ponte, e o registro nunca mostra os dados."""
     pausa, avisado = 0, None
+    rota = f"/v1/ponte/{pacote['id']}"
     while True:
         try:
-            pedido = chamar(configuracao, chave, f"/v1/ponte/{pacote['id']}")
+            pedido = chamar(configuracao, chave, rota)
             if avisado is not False:
                 print("ponte: ligada ao serviço de dados", flush=True)
             pausa, avisado = 0, False
             if pedido["ler"]:
-                resultado = chamar(configuracao, chave, "/v1/fontes", gzip.compress(json.dumps(ler(), ensure_ascii=False).encode("utf-8"), compresslevel=1, mtime=0))
+                resultado = chamar(configuracao, chave, "/v1/fontes", ler())
                 if resultado["mudou"]:
                     print(f"ponte: {pacote['id']} mudou", flush=True)
+            elif "pedido" in pedido:
+                arquivo = pedido["pedido"]
+                if not re.fullmatch(r"[a-f0-9-]+", arquivo["id"]):
+                    raise Falha("pedido de arquivo inválido")
+                resultado = atender(pacote, configuracao["conexoes"], arquivo)
+                chamar(configuracao, chave, f"{rota}/{arquivo['id']}", resultado)
         except SemServico as erro:
             if avisado != str(erro):
                 print(f"ponte: {erro}; vou continuar tentando", file=sys.stderr, flush=True)

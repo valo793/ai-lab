@@ -6,6 +6,7 @@ import { env } from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { abrirEntrada } from './entrada.mjs'
+import { arquivoDaEtapa } from './arquivos.mjs'
 import { ErroDeDados } from './erro.mjs'
 import { abrirMotor } from './motor.mjs'
 import { abrirPonte } from './ponte.mjs'
@@ -13,7 +14,7 @@ import { abrirPython } from './python.mjs'
 import { abrirWorkspace } from './workspace.mjs'
 
 /** Só a ponte usa estas rotas, com a chave de envio. */
-const DA_PONTE = ['/v1/fontes', '/v1/ponte/*']
+const DA_PONTE = ['/v1/fontes', '/v1/ponte/*', '/v1/ponte/*/*']
 const HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i
 const LIMITE = 1024 * 1024
 const PACOTE = 16 * LIMITE
@@ -87,6 +88,10 @@ function rotas(dados, workspace, python, ponte) {
       ponte.entregue(pacote.fonte.id)
       return resultado
     } },
+    '/v1/ponte/*/*': { PUT: (fonte, corpo, _, pedido) => ponte.respondeu(fonte, pedido, corpo) },
+    '/v1/pipelines': { GET: () => dados.motor.pipelines() },
+    '/v1/pipelines/*/*/arquivos': { GET: (fonte, _, _res, etapa, busca) => arquivoDaEtapa(dados, ponte, fonte, etapa, 'listar', busca.get('pasta') ?? '') },
+    '/v1/pipelines/*/*/arquivo': { GET: (fonte, _, _res, etapa, busca) => arquivoDaEtapa(dados, ponte, fonte, etapa, 'abrir', busca.get('caminho') ?? '') },
     '/v1/catalogo': { GET: doAgora(() => {
       const { fontes, ...catalogo } = dados.motor.catalogo()
       return { ...catalogo, fontes: fontes.map(fonte => ({ ...fonte, ...(dados.conferida(fonte.id) && { atualizado_em: dados.conferida(fonte.id) }) })) }
@@ -127,14 +132,14 @@ export const fixo = motor => ({ motor, conferida: () => undefined })
 /** `dados` é o motor de uma pasta pronta ou a entrada que recebe leituras. Só com `chave` o serviço aceita pacotes, e só com `python` ele roda código. */
 export function criarServidor(dados, workspace, { chave, python, ponte = abrirPonte(dados.conferida), log = console.error } = {}) {
   const tabela = Object.entries(rotas(dados, workspace, python, ponte)).map(([caminho, metodos]) =>
-    [new RegExp('^' + caminho.replace('*', '([a-z0-9_.-]+)') + '$', 'i'), metodos, DA_PONTE.includes(caminho)])
+    [new RegExp('^' + caminho.replaceAll('*', '([a-z0-9_.-]+)') + '$', 'i'), metodos, DA_PONTE.includes(caminho)])
   return createServer(async (req, res) => {
     const responder = (status, corpo) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
       res.end(JSON.stringify(corpo))
     }
     try {
-      const caminho = new URL(req.url, 'http://localhost').pathname
+      const { pathname: caminho, searchParams: busca } = new URL(req.url, 'http://localhost')
       if (caminho === '/health') return responder(200, { status: 'ok' })
       // Uma página aberta no navegador não pode ler os dados pela porta local.
       if (!HOST.test(req.headers.host ?? '') || Object.hasOwn(req.headers, 'origin')) {
@@ -149,7 +154,8 @@ export function criarServidor(dados, workspace, { chave, python, ponte = abrirPo
       if (daPonte && !chave) throw new ErroDeDados(404, 'nao_encontrado', 'Este serviço não recebe pacotes.')
       if (daPonte && !chaveCerta(req, chave)) throw new ErroDeDados(401, 'chave_invalida', 'A chave de envio não confere.')
       const corpo = ['POST', 'PUT'].includes(req.method) ? await (daPonte ? lerPacote : lerJson)(req) : undefined
-      responder(200, await metodos[req.method](rota.exec(caminho)[1], corpo, res))
+      const [, id, outro] = rota.exec(caminho)
+      responder(200, await metodos[req.method](id, corpo, res, outro, busca))
     } catch (erro) {
       if (res.destroyed) return
       if (erro instanceof ErroDeDados) return responder(erro.status, { erro: { codigo: erro.codigo, mensagem: erro.message } })

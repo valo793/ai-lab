@@ -35,7 +35,7 @@ const INTEIRO = /^(?:U?BIGINT|U?HUGEINT)$/
 const EM_REAIS = /_reais$/i
 
 /** O DuckDB devolve inteiros grandes e decimais como texto; volta a número quando cabe sem perder precisão. */
-function legivel(valor, tipo) {
+export function legivel(valor, tipo) {
   if (typeof valor === 'string' && INTEIRO.test(tipo) && Number.isSafeInteger(Number(valor))) return Number(valor)
   if (typeof valor === 'string' && tipo.startsWith('DECIMAL') && valor.replace(/^-?[0.]*|\.?0*$|\./g, '').length <= 15) return Number(valor)
   if (valor !== null && typeof valor === 'object') valor = JSON.stringify(valor)
@@ -280,6 +280,34 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
 
   return {
     definicao,
+    pipelines: () => usar(async consulta => {
+      const pipelines = []
+      for (const { id, pipeline } of definicao.fontes) {
+        if (!pipeline) continue
+        const etapas = []
+        for (const { id, nome, descricao, tabelas: enderecos } of pipeline.etapas) {
+          const lista = []
+          for (const endereco of enderecos) {
+            const chave = nomes.get(endereco.toLowerCase())
+            if (!tabelas.has(chave)) continue
+            const { linhas: [[linhas]] } = await consulta(`SELECT count(*) FROM ${referencia(chave)}`)
+            lista.push({ id: chave, nome: tabelas.get(chave).nome, linhas })
+          }
+          etapas.push({ id, nome, descricao, tabelas: lista })
+        }
+        pipelines.push({ id, nome: pipeline.nome, descricao: pipeline.descricao, etapas })
+      }
+      return pipelines
+    }),
+    titulos: (sql, arquivos) => usar(async (_, conexao) => {
+      try {
+        const consulta = `SELECT arquivo::VARCHAR, nome::VARCHAR FROM (${sql.trim().replace(/;$/, '')}\n) AS nomes
+          WHERE arquivo::VARCHAR IN (${[...new Set(arquivos)].map(texto).join(', ')}) AND nome IS NOT NULL`
+        return await ler(conexao, consulta, async preparado => new Map((await preparado.runAndReadAll()).getRowsJson()))
+      } catch {
+        throw new ErroDeDados(502, 'nomes_invalidos', 'Não foi possível consultar os títulos da etapa.')
+      }
+    }),
     /** O que não abriu. O serviço segue com o resto. */
     falhas,
 

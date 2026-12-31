@@ -50,3 +50,6 @@ export function model(result: QueryResult, wanted?: { x: string; y: string }): C
   const [low, high] = [Math.min(...values), Math.max(...values)]
   return { ...chosen, kind, points, hidden: all.length - points.length, ticks: kind === 'line' ? scale(low, high) : scale(Math.min(0, low), Math.max(0, high)) }
 }
+
+/** Two columns with a few rows read better as a drawing. */
+export const drawn = (result: QueryResult) => result.colunas.length === 2 && result.linhas.length > 2 && Boolean(model(result))

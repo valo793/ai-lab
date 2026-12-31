@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { Icon, type IconName } from './conversation'
 
 /** A button with a panel attached to it. The panel stays inside the window and closes on Esc or outside clicks. */
-export function Popover({ label, trigger, children, open, onOpenChange, side = 'top', align = 'start', role = 'dialog', className = '', panelClass = '', disabled, value, title, triggerRef }: {
+export function Popover({ label, trigger, children, open, onOpenChange, side = 'top', align = 'start', role = 'dialog', className = '', panelClass = '', disabled, value, title, triggerRef, floating = false }: {
   label: string
   trigger: ReactNode
   children: ReactNode
@@ -17,6 +17,8 @@ export function Popover({ label, trigger, children, open, onOpenChange, side = '
   value?: string
   title?: string
   triggerRef?: RefObject<HTMLButtonElement | null>
+  /** Draws the panel above everything, for a button inside something that scrolls. */
+  floating?: boolean
 }) {
   const anchor = useRef<HTMLDivElement>(null)
   const ownButton = useRef<HTMLButtonElement>(null)
@@ -32,14 +34,21 @@ export function Popover({ label, trigger, children, open, onOpenChange, side = '
       const width = panel.current.offsetWidth
       const left = align === 'start' ? around.left : around.right - width
       const inside = Math.max(12, Math.min(left, window.innerWidth - width - 12))
-      panel.current.style.left = `${inside - around.left}px`
+      panel.current.style.left = `${floating ? inside : inside - around.left}px`
+      if (floating) {
+        panel.current.showPopover?.()
+        const below = around.bottom + 4
+        const tall = panel.current.offsetHeight
+        panel.current.style.top = `${below + tall > window.innerHeight - 8 ? Math.max(8, around.top - tall - 4) : below}px`
+        return
+      }
       panel.current.style.setProperty('--origin', `${around.left + around.width / 2 - inside}px`)
       panel.current.style.maxHeight = `${Math.max(120, (side === 'top' ? around.top : window.innerHeight - around.bottom) - 20)}px`
     }
     place()
     window.addEventListener('resize', place)
     return () => window.removeEventListener('resize', place)
-  }, [open, side, align, children])
+  }, [open, side, align, children, floating])
 
   useEffect(() => {
     if (!open) return
@@ -57,7 +66,7 @@ export function Popover({ label, trigger, children, open, onOpenChange, side = '
   }}>
     <button type="button" ref={button} className={className} aria-label={label} aria-haspopup={role} aria-expanded={open}
       aria-controls={open ? id : undefined} disabled={disabled} data-value={value} title={title} onClick={() => onOpenChange(!open)}>{trigger}</button>
-    {open && <div id={id} ref={panel} role={role} aria-label={label} className={`popover popover-${side} ${panelClass}`}>{children}</div>}
+    {open && <div id={id} ref={panel} role={role} aria-label={label} popover={floating ? 'manual' : undefined} className={`popover ${floating ? 'popover-floating' : `popover-${side}`} ${panelClass}`}>{children}</div>}
   </div>
 }
 

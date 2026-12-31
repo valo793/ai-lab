@@ -8,6 +8,7 @@ import { gunzipSync } from 'node:zlib'
 import { abrirEntrada } from './entrada.mjs'
 import { ErroDeDados } from './erro.mjs'
 import { abrirMotor } from './motor.mjs'
+import { abrirPython } from './python.mjs'
 import { abrirWorkspace } from './workspace.mjs'
 
 const HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i
@@ -50,7 +51,7 @@ const consultas = celulas => celulas.filter(celula => celula.tipo === 'sql')
 const sqlDe = celulas => consultas(celulas).map(celula => celula.sql).join('\n;\n')
 
 /** Caminho, com `*` no lugar do identificador, e o que cada método faz. */
-function rotas(dados, workspace) {
+function rotas(dados, workspace, python) {
   // Uma escolha feita durante a troca de versão não pode se perder: as duas mudam uma de cada vez.
   let vez = Promise.resolve()
   const naVez = acao => {
@@ -62,16 +63,21 @@ function rotas(dados, workspace) {
     const datas = dados.motor.definicao.fontes.filter(({ nome }) => usa.some(({ fontes }) => fontes.some(fonte => fonte.nome === nome))).map(({ id }) => dados.conferida(id)).filter(Boolean)
     return datas.length ? { atualizado_em: datas.sort()[0] } : {}
   }
-  const item = async id => ({
-    ...await dados.motor.item(id),
-    notebooks: workspace.listar().notebooks.filter(({ celulas }) => dados.motor.usados(sqlDe(celulas)).some(usado => usado.id === id))
-      .map(({ id: notebook, titulo, descricao }) => ({ id: notebook, nome: titulo, descricao }))
-  })
+  const item = async nome => {
+    const achado = await dados.motor.item(nome)
+    const usa = (texto, linguagem) => dados.motor.usados(texto, linguagem).some(({ id }) => id === achado.id)
+    const { notebooks, arquivos } = workspace.listar()
+    return {
+      ...achado, ...conferidas(dados.motor.usados(achado.id)),
+      notebooks: notebooks.filter(({ celulas }) => usa(sqlDe(celulas))).map(({ id, titulo, descricao }) => ({ id, nome: titulo, descricao })),
+      arquivos: arquivos.filter(({ texto, tipo }) => usa(texto, tipo)).map(({ id, nome, tipo }) => ({ id, nome, tipo }))
+    }
+  }
   return {
     '/v1/fontes': { PUT: (_, pacote) => naVez(() => dados.receber(pacote)) },
     '/v1/catalogo': { GET: () => {
-      const { conceitos, fontes } = dados.motor.catalogo()
-      return { conceitos, fontes: fontes.map(fonte => ({ ...fonte, ...(dados.conferida(fonte.id) && { atualizado_em: dados.conferida(fonte.id) }) })) }
+      const { fontes, ...catalogo } = dados.motor.catalogo()
+      return { ...catalogo, fontes: fontes.map(fonte => ({ ...fonte, ...(dados.conferida(fonte.id) && { atualizado_em: dados.conferida(fonte.id) }) })) }
     } },
     '/v1/itens/*': { GET: item },
     '/v1/itens/*/decisao': { PUT: async (id, { opcao }) => { await naVez(() => dados.motor.decidir(id, opcao)); return item(id) } },
@@ -79,15 +85,25 @@ function rotas(dados, workspace) {
       const resultado = await dados.motor.consultar(sql)
       return { ...resultado, ...conferidas(resultado.usa) }
     } },
+    '/v1/python': { POST: async (_, { codigo }) => {
+      if (!python) throw new ErroDeDados(409, 'python_desligado', 'O Python ainda não está ligado neste serviço.')
+      const comecou = performance.now()
+      const consultas = []
+      const { colunas, ...resultado } = await python(codigo, sql => { consultas.push(sql); return dados.motor.exportar(sql) })
+      const usa = dados.motor.usados(consultas.join('\n;\n'))
+      return { ...resultado, ...dados.motor.descrever(colunas, usa), ms: Math.round(performance.now() - comecou), ...conferidas(usa) }
+    } },
     '/v1/contexto': { POST: (_, { pergunta }) => dados.motor.contexto(pergunta) },
     '/v1/workspace': { GET: () => {
-      const { pastas, notebooks } = workspace.listar()
-      return { pastas, notebooks: notebooks.map(({ celulas, ...notebook }) => ({
+      const { pastas, notebooks, arquivos } = workspace.listar()
+      return { python: Boolean(python), pastas, arquivos: arquivos.map(({ id, pasta, nome, tipo, alterado_em }) => ({ id, pasta, nome, tipo, alterado_em })), notebooks: notebooks.map(({ celulas, ...notebook }) => ({
         ...notebook, usa: dados.motor.usados(sqlDe(celulas)), perguntas: consultas(celulas).map(celula => celula.titulo).filter(Boolean)
       })) }
     } },
     '/v1/pastas': { POST: (_, corpo) => workspace.criarPasta(corpo) },
     '/v1/pastas/*': { PUT: (id, corpo) => workspace.mudarPasta(id, corpo), DELETE: id => workspace.apagarPasta(id) },
+    '/v1/arquivos': { POST: (_, corpo) => workspace.criarArquivo(corpo) },
+    '/v1/arquivos/*': { GET: id => workspace.arquivo(id), PUT: (id, corpo) => workspace.guardarArquivo(id, corpo), DELETE: id => workspace.apagarArquivo(id) },
     '/v1/notebooks': { POST: (_, corpo) => workspace.criarNotebook(corpo) },
     '/v1/notebooks/*': { GET: id => workspace.notebook(id), PUT: (id, corpo) => workspace.guardarNotebook(id, corpo), DELETE: id => workspace.apagarNotebook(id) }
   }
@@ -96,9 +112,9 @@ function rotas(dados, workspace) {
 /** Uma pasta pronta: nada chega de fora. */
 export const fixo = motor => ({ motor, conferida: () => undefined })
 
-/** `dados` é o motor de uma pasta pronta ou a entrada que recebe cópias. Só com `chave` o serviço aceita pacotes. */
-export function criarServidor(dados, workspace, { chave, log = console.error } = {}) {
-  const tabela = Object.entries(rotas(dados, workspace)).map(([caminho, metodos]) =>
+/** `dados` é o motor de uma pasta pronta ou a entrada que recebe cópias. Só com `chave` o serviço aceita pacotes, e só com `python` ele roda código. */
+export function criarServidor(dados, workspace, { chave, python, log = console.error } = {}) {
+  const tabela = Object.entries(rotas(dados, workspace, python)).map(([caminho, metodos]) =>
     [new RegExp('^' + caminho.replace('*', '([a-z0-9_.-]+)') + '$', 'i'), metodos])
   return createServer(async (req, res) => {
     const responder = (status, corpo) => {
@@ -150,7 +166,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     dados = fixo(await abrirMotor({ pasta, estado, memoria }))
   }
   const workspace = abrirWorkspace(estado)
-  const app = criarServidor(dados, workspace, { chave })
+  const app = criarServidor(dados, workspace, { chave, python: env.DADOS_PYTHON && abrirPython({ comando: env.DADOS_PYTHON }) })
   app.listen(Number(env.PORT ?? 8080), env.DADOS_ENDERECO ?? '127.0.0.1')
   for (const sinal of ['SIGTERM', 'SIGINT']) process.on(sinal, () => app.close(async () => { await dados.motor.fechar(); workspace.fechar() }))
 }

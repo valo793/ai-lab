@@ -95,11 +95,12 @@ function inventar() {
 
 const literal = valor => valor === null ? 'NULL' : typeof valor === 'string' ? "'" + valor.replaceAll("'", "''") + "'" : String(valor)
 
-function criarNotebooks(estado) {
+function criarWorkspace(estado) {
   const workspace = abrirWorkspace(estado)
-  const criar = ({ pastas = [], notebooks, ...dados }, pai) => {
+  const criar = ({ pastas = [], notebooks, arquivos = [], ...dados }, pai) => {
     const { id } = workspace.criarPasta({ ...dados, pai })
     for (const pasta of pastas) criar(pasta, id)
+    for (const arquivo of arquivos) workspace.criarArquivo({ ...arquivo, pasta: id })
     for (const { celulas, ...notebook } of notebooks) {
       workspace.criarNotebook({ ...notebook, pasta: id, celulas: celulas.map((celula, i) => ({ id: String(i + 1), ...celula })) })
     }
@@ -128,7 +129,7 @@ export async function gerarExemplo(pasta, estado = pasta + '-estado') {
   }
   for (const lote of lotes) writeFileSync(join(pasta, 'gold', lote.file_id + '.json'), JSON.stringify(lote))
   copyFileSync(new URL('catalogo.json', import.meta.url), join(pasta, 'catalogo.json'))
-  criarNotebooks(estado)
+  criarWorkspace(estado)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -11,7 +11,7 @@ Aplicativo de Windows que usa um modelo de IA da sua própria rede como agente d
 | Executor | `crates/local-agent` | Lê, edita e roda comandos no PC, em Rust |
 | Serviço de conversas | `crates/conversas` | Opcional. Guarda o histórico em SQLite num servidor seu |
 | Modelos de fora | `services/modelos` | Opcional. Guarda a chave do OpenRouter num servidor seu e exige a confirmação de que os dados saem |
-| Dados e notebooks | `services/dados` | Opcional. Mostra suas fontes de dados e guarda os notebooks. Veja [como experimentar](services/dados/README.md) |
+| Dados e consultas | `services/dados` | Opcional. Mostra seus dados como catálogo, schema e tabela, e roda SQL e Python. Veja [como experimentar](services/dados/README.md) |
 | Site de demonstração | `apps/web` | Só a tela de conversa, com dados simulados e sem acesso ao PC |
 
 O modelo pede ferramentas no formato `tool_calls` da OpenAI. O executor confere cada pedido, espera a sua decisão e devolve o resultado. As regras completas estão em [docs/contrato.md](docs/contrato.md).
@@ -35,7 +35,7 @@ No site de demonstração, abra `agent-preview.html` com `?estado=previa`,
 
 ## Perguntar aos seus dados
 
-Com o serviço de dados ligado, abra um notebook no Workspace e escreva a pergunta em português. O modelo escreve o SQL, o serviço roda e o bloco mostra a consulta, o que foi contado e o resultado. Confira a consulta: um número errado também parece plausível. Você pode pedir uma mudança, corrigir um erro ou escrever o SQL direto na caixa.
+Com o serviço de dados ligado, abra Consultas, crie um arquivo SQL ou Python e use **Pedir à IA**. O modelo escreve o código, o serviço roda e a tela mostra o código, o que foi contado e o resultado. Nos notebooks, a pergunta vira um bloco. Confira a consulta: um número errado também parece plausível. Você pode pedir uma mudança, corrigir um erro ou escrever o código você mesmo.
 
 ## Limites de segurança
 

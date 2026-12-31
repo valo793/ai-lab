@@ -2,19 +2,19 @@ import { useEffect, useRef, useState } from 'react'
 import { modelOption } from '../agent/models'
 import { Select } from '../controls'
 import { Icon } from '../conversation'
-import type { Notebook, SqlCell } from './contract'
+import type { Language, Notebook, SqlCell } from './contract'
 import type { AskState } from './useAsk'
 
 const slow = 15
 
 /** Says that the model is working, and why it takes long when it does. */
-export function Writing({ changing = false }: { changing?: boolean }) {
+export function Writing({ changing = false, language = 'sql' }: { changing?: boolean; language?: Language }) {
   const [seconds, setSeconds] = useState(0)
   useEffect(() => {
     const clock = setInterval(() => setSeconds(old => old + 1), 1000)
     return () => clearInterval(clock)
   }, [])
-  return <p className="ws-writing" role="status"><span>{changing ? 'Mudando a consulta…' : 'Escrevendo a consulta…'}</span>
+  return <p className="ws-writing" role="status"><span>{changing ? 'Mudando' : 'Escrevendo'} {language === 'sql' ? 'a consulta' : 'o código'}…</span>
     {seconds >= slow && <small>Se o modelo estava desligado, ele leva até 2 minutos para responder a primeira vez.</small>}</p>
 }
 

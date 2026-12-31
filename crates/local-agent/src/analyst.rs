@@ -1,4 +1,4 @@
-//! Turns a question in Portuguese into one query, runs it and lets the model fix it once.
+//! Turns a question in Portuguese into one query or Python file, runs it and lets the model fix it once.
 use crate::{
     data::{Data, Workspace},
     model::HttpClient,
@@ -11,8 +11,8 @@ const MAX_TOKENS: u32 = 6000;
 const PREVIOUS: usize = 4;
 
 const RULES: &str = "Você escreve uma consulta SQL do DuckDB para responder a pergunta da pessoa sobre os dados dela.
-Use só as tabelas e colunas do catálogo, sempre com o nome completo (esquema.tabela). Um único SELECT.
-Os conceitos meu.* são definições prontas e conferidas pela pessoa: prefira-os quando bastarem.
+Use só as tabelas e colunas do catálogo, sempre com o nome completo que aparece nele. Um único SELECT.
+Os itens marcados com (conceito) são definições prontas e conferidas pela pessoa: prefira-os quando bastarem.
 Campo vazio é NULL: use IS NULL, nunca ''. Mês ou semestre sem ano quer dizer o deste ano.
 Os dados podem ter lançamentos futuros. Se a pergunta não fala do futuro nem dá um período fechado, não passe de hoje.
 Compare textos com o valor exato que aparece no catálogo ou em \"Valores achados\".
@@ -24,6 +24,61 @@ Se o catálogo não tem o dado pedido, deixe sql vazio e explique em aviso em um
 Em leitura, diga em uma ou duas frases simples o que a consulta conta, com o período e os filtros, para quem não sabe SQL. Comece direto pelo que é somado, contado ou listado, sem dizer \"a consulta\". Não cite nomes de tabelas ou colunas nem afirme resultados, porque você ainda não os viu.
 Em titulo, escreva a pergunta que a consulta responde, em até 80 letras.
 Escreva sql com quebras de linha e recuo.";
+
+const PYTHON_RULES: &str = "Você escreve um arquivo Python curto, com pandas, para responder o pedido da pessoa sobre os dados dela.
+Comece com import ailab. ailab.tabela(\"nome completo\") devolve a tabela inteira num DataFrame. ailab.sql(\"SELECT …\") devolve o resultado de uma consulta do DuckDB num DataFrame.
+Use só as tabelas e colunas do catálogo, sempre com o nome completo que aparece nele.
+Os itens marcados com (conceito) são definições prontas e conferidas pela pessoa: prefira-os quando bastarem.
+Use só pandas e a biblioteca padrão. Não há internet, arquivos nem gráficos: o aplicativo desenha o gráfico.
+A última linha é a resposta, um DataFrame ou uma Series, sem print. Use print só para um número ou aviso que complete a resposta.
+Campo vazio é None ou NaN. Colunas DATE e TIMESTAMP chegam como datetime. Para dar nome a um número, use map com um dicionário: df[\"dia\"].dt.dayofweek.map({0: \"segunda\", …}). Mês ou semestre sem ano quer dizer o deste ano.
+Os dados podem ter lançamentos futuros. Se a pergunta não fala do futuro nem dá um período fechado, não passe de hoje.
+Compare textos com o valor exato que aparece no catálogo ou em \"Valores achados\".
+Valores em centavos devem sair em reais. Colunas em reais terminam em _reais. Dê às colunas novas nomes curtos em português, sem acento.
+Quando houver tempo, ordene pelo tempo. Em comparações, ordene do maior para o menor.
+Se o catálogo não tem o dado pedido, deixe codigo vazio e explique em aviso em uma ou duas frases, sem citar catálogo nem tabelas. Se há código, aviso fica vazio. Nunca invente nem use um dado parecido no lugar.
+Em leitura, diga em uma ou duas frases simples o que o código conta, com o período e os filtros. Não cite nomes de tabelas ou colunas nem afirme resultados, porque você ainda não os viu.
+Em titulo, escreva a pergunta que o código responde, em até 80 letras.
+Comente só o que não for óbvio, e nunca repita a leitura nem o título dentro do código.";
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    #[default]
+    Sql,
+    Python,
+}
+
+impl Language {
+    fn rules(self) -> &'static str {
+        match self {
+            Self::Sql => RULES,
+            Self::Python => PYTHON_RULES,
+        }
+    }
+
+    /// What the rules call the text the model writes.
+    fn field(self) -> &'static str {
+        match self {
+            Self::Sql => "sql",
+            Self::Python => "codigo",
+        }
+    }
+
+    /// Python that fails still returns what it printed, so its error comes inside the result.
+    async fn run(self, data: &Data, code: String) -> Result<Value> {
+        match self {
+            Self::Sql => data.workspace(Workspace::Query { sql: code }).await,
+            Self::Python => {
+                let result = data.workspace(Workspace::RunPython { code }).await?;
+                match result["erro"].as_str() {
+                    Some(error) => Err(Error::new("refused", error)),
+                    None => Ok(result),
+                }
+            }
+        }
+    }
+}
 
 #[derive(Deserialize)]
 pub struct Earlier {
@@ -39,9 +94,11 @@ pub struct Question {
     /// Queries already in the notebook, so that \"e só no cartão?\" makes sense.
     #[serde(default)]
     pub anteriores: Vec<Earlier>,
-    /// The query to change instead of writing a new one.
-    pub sql: Option<String>,
-    /// Why that query did not run.
+    #[serde(default)]
+    pub linguagem: Language,
+    /// The query or file to change instead of writing a new one.
+    pub codigo: Option<String>,
+    /// Why it did not run.
     pub erro: Option<String>,
 }
 
@@ -51,8 +108,8 @@ struct Draft {
     titulo: String,
     #[serde(default)]
     leitura: String,
-    #[serde(default)]
-    sql: String,
+    #[serde(default, alias = "sql")]
+    codigo: String,
     #[serde(default)]
     aviso: String,
 }
@@ -62,10 +119,10 @@ pub struct Answer {
     pub titulo: String,
     pub leitura: String,
     /// Empty when the data asked for does not exist; `aviso` says so.
-    pub sql: String,
+    pub codigo: String,
     pub aviso: String,
     pub resultado: Option<Value>,
-    /// Why the query still does not run after the model tried to fix it.
+    /// Why it still does not run after the model tried to fix it.
     pub erro: Option<String>,
 }
 
@@ -79,12 +136,15 @@ fn opening(question: &Question, context: &Value) -> Vec<Value> {
     for Earlier { titulo, sql } in earlier {
         request += &format!("Consulta que já está no notebook, \"{titulo}\":\n{sql}\n\n");
     }
-    if let Some(sql) = &question.sql {
-        request +=
-            &format!("Mude esta consulta, mantendo o que não foi pedido para mudar:\n{sql}\n\n");
+    if let Some(code) = &question.codigo {
+        let what = match question.linguagem {
+            Language::Sql => "Mude esta consulta",
+            Language::Python => "Mude este código",
+        };
+        request += &format!("{what}, mantendo o que não foi pedido para mudar:\n{code}\n\n");
     }
     if let Some(error) = &question.erro {
-        request += &format!("Ela não rodou. O banco respondeu:\n{error}\n\n");
+        request += &format!("Não rodou. A resposta foi:\n{error}\n\n");
     }
     request += &format!("Pedido: {}", question.pergunta);
     let found: Vec<_> = context["achados"]
@@ -97,7 +157,7 @@ fn opening(question: &Question, context: &Value) -> Vec<Value> {
         request += &format!("\n\nValores achados nos dados:\n{}", found.join("\n"));
     }
     vec![
-        json!({"role": "system", "content": format!("{RULES}\n\nHoje é {}.\n\nCatálogo:\n{}", question.hoje, text(&context["catalogo"]))}),
+        json!({"role": "system", "content": format!("{}\n\nHoje é {}.\n\nCatálogo:\n{}", question.linguagem.rules(), question.hoje, text(&context["catalogo"]))}),
         json!({"role": "user", "content": request}),
     ]
 }
@@ -110,10 +170,11 @@ pub async fn ask(
     question: &Question,
 ) -> Result<Answer> {
     let field = json!({"type": "string"});
+    let code = question.linguagem.field();
     let schema = json!({
         "type": "object", "additionalProperties": false,
-        "required": ["leitura", "titulo", "sql", "aviso"],
-        "properties": {"leitura": field, "titulo": field, "sql": field, "aviso": field}
+        "required": ["leitura", "titulo", code, "aviso"],
+        "properties": {"leitura": field, "titulo": field, code: field, "aviso": field}
     });
     let context = data.context(&question.pergunta).await?;
     let mut messages = opening(question, &context);
@@ -127,20 +188,17 @@ pub async fn ask(
         let mut answer = Answer {
             titulo: draft.titulo.trim().chars().take(200).collect(),
             leitura: draft.leitura.trim().chars().take(1000).collect(),
-            sql: draft.sql.trim().trim_end_matches(';').to_owned(),
+            codigo: draft.codigo.trim().trim_end_matches(';').to_owned(),
             aviso: draft.aviso.trim().chars().take(1000).collect(),
             resultado: None,
             erro: None,
         };
-        if answer.sql.is_empty() {
+        if answer.codigo.is_empty() {
             return Ok(answer);
         }
         // Models repeat the explanation here; a notice only matters when there is no query.
         answer.aviso.clear();
-        let query = Workspace::Query {
-            sql: answer.sql.clone(),
-        };
-        match data.workspace(query).await {
+        match question.linguagem.run(data, answer.codigo.clone()).await {
             Ok(result) => {
                 answer.resultado = Some(result);
                 return Ok(answer);
@@ -153,7 +211,7 @@ pub async fn ask(
             Err(error) => {
                 fixed = true;
                 messages.push(json!({"role": "assistant", "content": reply}));
-                messages.push(json!({"role": "user", "content": format!("O banco recusou: {}\nCorrija a consulta.", error.message)}));
+                messages.push(json!({"role": "user", "content": format!("Não rodou. A resposta foi: {}\nCorrija.", error.message)}));
             }
         }
     }

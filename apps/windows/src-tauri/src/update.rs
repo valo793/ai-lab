@@ -2,7 +2,7 @@
 //! The page only says "look", "download" and "restart": addresses and the public key come from `tauri.conf.json`.
 
 use crate::{lock, App, Failure, Reply};
-use local_agent::Error;
+use local_agent::{tunnels::Tunnels, Error};
 use serde::Serialize;
 use std::{
     ffi::OsString,
@@ -124,7 +124,11 @@ pub async fn download_update(app: AppHandle, state: State<'_, App>) -> Reply<()>
 }
 
 #[tauri::command]
-pub fn apply_update(app: AppHandle, state: State<'_, App>) -> Reply<()> {
+pub fn apply_update(
+    app: AppHandle,
+    state: State<'_, App>,
+    tunnels: State<'_, Tunnels>,
+) -> Reply<()> {
     let mut updates = lock(&state.updates);
     let bytes = updates.ready.as_deref().ok_or_else(crate::missing)?;
     let current = std::env::current_exe().map_err(Error::from)?;
@@ -133,6 +137,7 @@ pub fn apply_update(app: AppHandle, state: State<'_, App>) -> Reply<()> {
     })?;
     updates.ready = None;
     drop(updates);
+    tunnels.close();
     state.close_all();
     app.exit(0);
     Ok(())

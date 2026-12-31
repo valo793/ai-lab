@@ -11,6 +11,7 @@ use local_agent::{
     data::{Data, Export, Pipelines, Workspace},
     model::{CustomModels, DataPolicy, HttpClient, ModelClient, ModelInfo},
     session::{Access, Decision, Session},
+    tunnels::{Connection, Service, Target, Tunnels},
     Error, Turn,
 };
 use serde::Serialize;
@@ -18,12 +19,20 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 const SIMULATED_MODEL: &str = "Roteiro simulado";
 const DEFAULT_URL: &str = "http://127.0.0.1:10100/inference/v1";
+const READY: Duration = Duration::from_secs(12);
+const ADDRESSES: [(Service, &str, &str); 4] = [
+    (Service::Ia, "AI_LAB_BASE_URL", "/inference/v1"),
+    (Service::Modelos, "AI_LAB_EXTERNAL_URL", "/v1"),
+    (Service::Conversas, "AI_LAB_CONVERSAS_URL", ""),
+    (Service::Dados, "AI_LAB_DADOS_URL", ""),
+];
 
 #[derive(Default)]
 struct App {
@@ -68,21 +77,33 @@ fn simulated() -> bool {
     std::env::var_os("AI_LAB_SIMULADO").is_some_and(|value| value == "1")
 }
 
-fn http_client() -> Result<HttpClient, Error> {
-    let url = std::env::var("AI_LAB_BASE_URL").unwrap_or_else(|_| DEFAULT_URL.into());
+fn address(tunnels: &Tunnels, service: Service) -> Option<String> {
+    let (_, var, path) = ADDRESSES.iter().find(|(id, _, _)| *id == service).unwrap();
+    std::env::var(var)
+        .ok()
+        .or_else(|| tunnels.url(service).map(|url| url + path))
+}
+
+async fn http_client(tunnels: &Tunnels) -> Result<HttpClient, Error> {
+    tunnels.ready(Service::Ia, READY).await;
+    let url = address(tunnels, Service::Ia).unwrap_or_else(|| DEFAULT_URL.into());
     HttpClient::new(&url, std::env::var("AI_LAB_API_KEY").ok())
 }
 
 /// Marks the models that come from `AI_LAB_EXTERNAL_URL`, so nothing the servers report can hide where the data goes.
 const EXTERNAL: &str = "externo:";
 
-fn external_client() -> Option<Result<HttpClient, Error>> {
-    let url = std::env::var("AI_LAB_EXTERNAL_URL").ok()?;
+fn external_client(tunnels: &Tunnels) -> Option<Result<HttpClient, Error>> {
+    let url = address(tunnels, Service::Modelos)?;
     Some(HttpClient::local_external(&url))
 }
 
-async fn external_models() -> Result<Vec<ModelInfo>, Error> {
-    let Some(client) = external_client() else {
+async fn external_models(app: AppHandle) -> Result<Vec<ModelInfo>, Error> {
+    let tunnels = app.state::<Tunnels>();
+    tunnels
+        .ready(Service::Modelos, Duration::from_secs(2))
+        .await;
+    let Some(client) = external_client(&tunnels) else {
         return Ok(vec![]);
     };
     let mut models = client?.models().await?;
@@ -234,6 +255,7 @@ struct Started {
 #[tauri::command(rename_all = "snake_case")]
 async fn start_task(
     state: State<'_, App>,
+    tunnels: State<'_, Tunnels>,
     session_id: String,
     prompt: String,
     model: String,
@@ -257,8 +279,11 @@ async fn start_task(
         Arc::new(simulated::Script)
     } else {
         let client = match &outside {
-            Some(_) => external_client().ok_or_else(missing)??,
-            None => http_client()?,
+            Some(_) => {
+                tunnels.ready(Service::Modelos, READY).await;
+                external_client(&tunnels).ok_or_else(missing)??
+            }
+            None => http_client(&tunnels).await?,
         };
         if client.remote() && !accepted {
             return Err(Error::new(
@@ -315,12 +340,13 @@ fn close_session(state: State<'_, App>, session_id: String) -> Reply<()> {
 }
 
 #[tauri::command]
-fn custom_models_enabled() -> bool {
-    !simulated() && external_client().is_some_and(|client| client.is_ok())
+fn custom_models_enabled(tunnels: State<'_, Tunnels>) -> bool {
+    !simulated() && address(&tunnels, Service::Modelos).is_some()
 }
 
-fn custom_models_client() -> Result<HttpClient, Error> {
-    external_client().unwrap_or_else(|| {
+async fn custom_models_client(tunnels: &Tunnels) -> Result<HttpClient, Error> {
+    tunnels.ready(Service::Modelos, READY).await;
+    external_client(tunnels).unwrap_or_else(|| {
         Err(Error::new(
             "io",
             "Configure o serviço local de modelos externos para cadastrar modelos",
@@ -329,52 +355,68 @@ fn custom_models_client() -> Result<HttpClient, Error> {
 }
 
 #[tauri::command]
-async fn list_custom_model_keys() -> Reply<serde_json::Value> {
-    Ok(custom_models_client()?
+async fn list_custom_model_keys(tunnels: State<'_, Tunnels>) -> Reply<serde_json::Value> {
+    Ok(custom_models_client(&tunnels)
+        .await?
         .custom_models(CustomModels::Keys)
         .await?)
 }
 
 #[tauri::command]
-async fn discover_custom_models(input: serde_json::Value) -> Reply<serde_json::Value> {
-    Ok(custom_models_client()?
+async fn discover_custom_models(
+    tunnels: State<'_, Tunnels>,
+    input: serde_json::Value,
+) -> Reply<serde_json::Value> {
+    Ok(custom_models_client(&tunnels)
+        .await?
         .custom_models(CustomModels::Discover(input))
         .await?)
 }
 
 #[tauri::command]
-async fn add_custom_model(input: serde_json::Value) -> Reply<serde_json::Value> {
-    Ok(custom_models_client()?
+async fn add_custom_model(
+    tunnels: State<'_, Tunnels>,
+    input: serde_json::Value,
+) -> Reply<serde_json::Value> {
+    Ok(custom_models_client(&tunnels)
+        .await?
         .custom_models(CustomModels::Add(input))
         .await?)
 }
 
 #[tauri::command]
-async fn remove_custom_model(id: String) -> Reply<()> {
-    custom_models_client()?
+async fn remove_custom_model(tunnels: State<'_, Tunnels>, id: String) -> Reply<()> {
+    custom_models_client(&tunnels)
+        .await?
         .custom_models(CustomModels::Remove(&id))
         .await?;
     Ok(())
 }
 
 #[tauri::command]
-async fn edit_custom_model(id: String, input: serde_json::Value) -> Reply<()> {
-    custom_models_client()?
+async fn edit_custom_model(
+    tunnels: State<'_, Tunnels>,
+    id: String,
+    input: serde_json::Value,
+) -> Reply<()> {
+    custom_models_client(&tunnels)
+        .await?
         .custom_models(CustomModels::Edit(&id, input))
         .await?;
     Ok(())
 }
 
 #[tauri::command]
-async fn restore_models() -> Reply<()> {
-    custom_models_client()?
+async fn restore_models(tunnels: State<'_, Tunnels>) -> Reply<()> {
+    custom_models_client(&tunnels)
+        .await?
         .custom_models(CustomModels::Restore)
         .await?;
     Ok(())
 }
 
 #[tauri::command]
-async fn list_models() -> Reply<Vec<ModelInfo>> {
+async fn list_models(app: AppHandle, tunnels: State<'_, Tunnels>) -> Reply<Vec<ModelInfo>> {
     if simulated() {
         return Ok(vec![ModelInfo {
             images: false,
@@ -387,18 +429,25 @@ async fn list_models() -> Reply<Vec<ModelInfo>> {
             data_policy: None,
         }]);
     }
-    let outside = tauri::async_runtime::spawn(external_models());
-    let local = http_client()?.models().await;
+    let outside = tauri::async_runtime::spawn(external_models(app));
+    let local = http_client(&tunnels).await?.models().await;
     let outside = outside.await.ok().and_then(Result::ok).unwrap_or_default();
     if outside.is_empty() {
         local.as_ref().map_err(Clone::clone)?;
     }
     let mut models = local.unwrap_or_default();
     // The first model is the one selected when the app opens.
-    if let Ok(preferred) = std::env::var("AI_LAB_MODEL") {
+    let target = tunnels.target(Service::Ia);
+    if let Some(preferred) = std::env::var("AI_LAB_MODEL")
+        .ok()
+        .or_else(|| target.as_ref()?.modelo.clone())
+    {
         models.sort_by_key(|model| model.id != preferred);
     }
-    if let Ok(effort) = std::env::var("AI_LAB_EFFORT") {
+    if let Some(effort) = std::env::var("AI_LAB_EFFORT")
+        .ok()
+        .or_else(|| target?.esforco)
+    {
         for model in &mut models {
             if model.efforts.contains(&effort) {
                 model.default_effort = Some(effort.clone());
@@ -410,85 +459,97 @@ async fn list_models() -> Reply<Vec<ModelInfo>> {
 }
 
 #[tauri::command]
-async fn prepare_model(model: String) -> Reply<()> {
+async fn prepare_model(tunnels: State<'_, Tunnels>, model: String) -> Reply<()> {
     if simulated() || model.starts_with(EXTERNAL) {
         return Ok(());
     }
-    Ok(http_client()?.prepare(&model).await?)
+    Ok(http_client(&tunnels).await?.prepare(&model).await?)
 }
 
-/// The address comes from the launcher; without it the app keeps conversations only while open.
-fn conversations() -> Reply<Conversations> {
-    let address = std::env::var("AI_LAB_CONVERSAS_URL")
-        .map_err(|_| Error::new("unavailable", "Servidor de conversas não configurado"))?;
+async fn conversations(tunnels: &Tunnels) -> Reply<Conversations> {
+    tunnels.ready(Service::Conversas, READY).await;
+    let address = address(tunnels, Service::Conversas)
+        .ok_or_else(|| Error::new("unavailable", "Servidor de conversas não configurado"))?;
     Ok(Conversations::new(&address)?)
 }
 
 #[tauri::command]
-fn conversations_enabled() -> bool {
-    std::env::var_os("AI_LAB_CONVERSAS_URL").is_some()
+fn conversations_enabled(tunnels: State<'_, Tunnels>) -> bool {
+    address(&tunnels, Service::Conversas).is_some()
 }
 
 #[tauri::command]
-async fn list_conversations(before: Option<String>) -> Reply<Page> {
-    Ok(conversations()?.list(before.as_deref()).await?)
+async fn list_conversations(tunnels: State<'_, Tunnels>, before: Option<String>) -> Reply<Page> {
+    Ok(conversations(&tunnels)
+        .await?
+        .list(before.as_deref())
+        .await?)
 }
 
 #[tauri::command]
-async fn load_conversation(id: String) -> Reply<Saved> {
-    Ok(conversations()?.load(&id).await?)
+async fn load_conversation(tunnels: State<'_, Tunnels>, id: String) -> Reply<Saved> {
+    Ok(conversations(&tunnels).await?.load(&id).await?)
 }
 
 #[tauri::command]
-async fn save_conversation(id: String, draft: Draft) -> Reply<u64> {
-    Ok(conversations()?.save(&id, &draft).await?)
+async fn save_conversation(tunnels: State<'_, Tunnels>, id: String, draft: Draft) -> Reply<u64> {
+    Ok(conversations(&tunnels).await?.save(&id, &draft).await?)
 }
 
 #[tauri::command]
-async fn delete_conversation(id: String) -> Reply<()> {
-    Ok(conversations()?.delete(&id).await?)
+async fn delete_conversation(tunnels: State<'_, Tunnels>, id: String) -> Reply<()> {
+    Ok(conversations(&tunnels).await?.delete(&id).await?)
 }
 
-/// Without the address the app does not show the data area.
-fn data() -> Reply<Data> {
-    let address = std::env::var("AI_LAB_DADOS_URL")
-        .map_err(|_| Error::new("unavailable", "Serviço de dados não configurado"))?;
-    Ok(Data::new(&address)?)
-}
-
-#[tauri::command]
-fn data_enabled() -> bool {
-    std::env::var_os("AI_LAB_DADOS_URL").is_some()
+async fn data(tunnels: &Tunnels) -> Result<Data, Error> {
+    tunnels.ready(Service::Dados, READY).await;
+    let address = address(tunnels, Service::Dados)
+        .ok_or_else(|| Error::new("unavailable", "Serviço de dados não configurado"))?;
+    Data::new(&address)
 }
 
 #[tauri::command]
-async fn data_catalog() -> Reply<serde_json::Value> {
-    Ok(data()?.catalog().await?)
+fn data_enabled(tunnels: State<'_, Tunnels>) -> bool {
+    address(&tunnels, Service::Dados).is_some()
 }
 
 #[tauri::command]
-async fn data_item(id: String) -> Reply<serde_json::Value> {
-    Ok(data()?.item(&id).await?)
+async fn data_catalog(tunnels: State<'_, Tunnels>) -> Reply<serde_json::Value> {
+    Ok(data(&tunnels).await?.catalog().await?)
 }
 
 #[tauri::command]
-async fn pipelines(request: Pipelines) -> Reply<serde_json::Value> {
-    Ok(data()?.pipelines(request).await?)
+async fn data_item(tunnels: State<'_, Tunnels>, id: String) -> Reply<serde_json::Value> {
+    Ok(data(&tunnels).await?.item(&id).await?)
 }
 
 #[tauri::command]
-async fn decide_concept(id: String, option: String) -> Reply<serde_json::Value> {
-    Ok(data()?.decide(&id, &option).await?)
+async fn pipelines(tunnels: State<'_, Tunnels>, request: Pipelines) -> Reply<serde_json::Value> {
+    Ok(data(&tunnels).await?.pipelines(request).await?)
 }
 
 #[tauri::command]
-async fn workspace(request: Workspace) -> Reply<serde_json::Value> {
-    Ok(data()?.workspace(request).await?)
+async fn decide_concept(
+    tunnels: State<'_, Tunnels>,
+    id: String,
+    option: String,
+) -> Reply<serde_json::Value> {
+    Ok(data(&tunnels).await?.decide(&id, &option).await?)
+}
+
+#[tauri::command]
+async fn workspace(tunnels: State<'_, Tunnels>, request: Workspace) -> Reply<serde_json::Value> {
+    Ok(data(&tunnels).await?.workspace(request).await?)
 }
 
 /// Asks where to keep the file and returns its name, or nothing when the person gives up.
 #[tauri::command]
-async fn save_result(app: AppHandle, name: String, export: Export) -> Reply<Option<String>> {
+async fn save_result(
+    app: AppHandle,
+    tunnels: State<'_, Tunnels>,
+    name: String,
+    export: Export,
+) -> Reply<Option<String>> {
     let kind = match export.format.as_str() {
         "csv" => "CSV",
         "xlsx" => "Excel",
@@ -506,7 +567,7 @@ async fn save_result(app: AppHandle, name: String, export: Export) -> Reply<Opti
     let Some(target) = picked else {
         return Ok(None);
     };
-    data()?.download(&export, &target).await?;
+    data(&tunnels).await?.download(&export, &target).await?;
     Ok(target
         .file_name()
         .map(|name| name.to_string_lossy().into_owned()))
@@ -522,20 +583,25 @@ fn quick_effort(model: &ModelInfo) -> Option<String> {
 
 /// Only models of the user's own network: what the data is about never goes outside from here.
 #[tauri::command]
-async fn ask_data(state: State<'_, App>, question: Question, model: String) -> Reply<Answer> {
+async fn ask_data(
+    app: AppHandle,
+    state: State<'_, App>,
+    question: Question,
+    model: String,
+) -> Reply<Answer> {
     if simulated() {
         return Err(Error::new("unavailable", "O modelo simulado não escreve consultas").into());
     }
-    let data = data()?;
-    let client = http_client()?;
-    if model.starts_with(EXTERNAL) || client.remote() {
-        return Err(Error::new(
-            "data_exposure_not_accepted",
-            "No notebook, só um modelo da sua rede pode ler os dados",
-        )
-        .into());
-    }
     let work = tauri::async_runtime::spawn(async move {
+        let tunnels = app.state::<Tunnels>();
+        let data = data(&tunnels).await?;
+        let client = http_client(&tunnels).await?;
+        if model.starts_with(EXTERNAL) || client.remote() {
+            return Err(Error::new(
+                "data_exposure_not_accepted",
+                "No notebook, só um modelo da sua rede pode ler os dados",
+            ));
+        }
         let known = client.models().await?;
         let info = known
             .iter()
@@ -558,6 +624,29 @@ fn stop_asking(state: State<'_, App>) {
     if let Some(stop) = lock(&state.asking).take() {
         stop();
     }
+}
+
+#[tauri::command]
+fn connections(tunnels: State<'_, Tunnels>) -> Vec<Connection> {
+    tunnels.list()
+}
+
+#[tauri::command]
+fn save_connection(
+    tunnels: State<'_, Tunnels>,
+    id: Service,
+    target: Option<serde_json::Value>,
+) -> Reply<()> {
+    let target: Option<Target> = target
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| {
+            Error::new(
+                "invalid_arguments",
+                "Informe a máquina e uma porta entre 1 e 65535.",
+            )
+        })?;
+    Ok(tunnels.save(id, target)?)
 }
 
 #[cfg(windows)]
@@ -609,9 +698,26 @@ fn main() {
         })
         .manage(App::default())
         .register_uri_scheme_protocol("previa", preview::serve)
-        .setup(|_app| {
+        .setup(|app| {
+            let file = app.path().app_local_data_dir()?.join("connections.json");
+            let outside: Vec<_> = ADDRESSES
+                .iter()
+                .filter_map(|(id, var, _)| std::env::var_os(var).map(|_| *id))
+                .collect();
+            let handle = app.handle().clone();
+            let tunnels = tauri::async_runtime::block_on(async {
+                Tunnels::open(
+                    file,
+                    Arc::new(move || {
+                        let _ = handle.emit("connections-changed", ());
+                    }),
+                    &outside,
+                    simulated(),
+                )
+            });
+            app.manage(tunnels);
             #[cfg(windows)]
-            if let Some(window) = _app.get_webview_window("main") {
+            if let Some(window) = app.get_webview_window("main") {
                 style_title_bar(&window);
             }
             Ok(())
@@ -629,6 +735,8 @@ fn main() {
             cancel_task,
             revert_change,
             close_session,
+            connections,
+            save_connection,
             list_models,
             custom_models_enabled,
             list_custom_model_keys,
@@ -662,6 +770,7 @@ fn main() {
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<Tunnels>().close();
                 window.state::<App>().close_all();
             }
         })

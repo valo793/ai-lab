@@ -12,6 +12,7 @@ pub mod paths;
 pub mod processes;
 pub mod session;
 pub mod tools;
+pub mod tunnels;
 
 mod agent;
 mod context;

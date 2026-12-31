@@ -1,11 +1,12 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { AgentWorkspace, AppUpdate, Startup, useAppUpdate, useStartup, type AppUpdater, type RestartRisk, type WaitForSaves } from '@ai-lab/ui/agent'
-import { conversationsEnabled, customModelsEnabled, data, dataEnabled, dictation, listModels, modelSettings, port, prepareModel, selectRoot, store, updater, workspace } from './port'
+import { AgentWorkspace, AppUpdate, Startup, useAppUpdate, useConnections, useStartup, type AppUpdater, type RestartRisk, type WaitForSaves } from '@ai-lab/ui/agent'
+import { connections as connectionsPort, conversationsEnabled, customModelsEnabled, data, dataEnabled, dictation, listModels, modelSettings, port, prepareModel, selectRoot, store, updater, workspace } from './port'
 import { afterSaving, closeAfterSaving, fullscreenToggle } from './window-actions'
 
-const [saves, customEnabled, hasData] = await Promise.all([conversationsEnabled(), customModelsEnabled(), dataEnabled()])
+const configured = () => Promise.all([conversationsEnabled(), customModelsEnabled(), dataEnabled()])
+const atStart = await configured()
 let waitForSaves: WaitForSaves = () => undefined
 const appUpdater: AppUpdater = { ...updater, async restart() {
   await afterSaving(() => waitForSaves())
@@ -62,18 +63,20 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [risk, setRisk] = useState<RestartRisk>(null)
   const appUpdate = useAppUpdate(appUpdater, risk)
+  const [[saves, customEnabled, hasData], setConfigured] = useState(atStart)
+  const connections = useConnections(connectionsPort, () => { void configured().then(setConfigured) })
   const { models, entered, refreshModels, ...startup } = useStartup(listModels, prepareModel)
   return <>
     <AgentWorkspace port={port} store={saves ? store : undefined} data={hasData ? data : undefined} workspace={hasData ? workspace : undefined} models={models} selectRoot={selectRoot}
       inert={!entered} onSaveQueue={setSaveQueue} onRestartRisk={setRisk} dictation={dictation}
-      appUpdate={appUpdate} settingsOpen={settingsOpen} onSettingsOpenChange={setSettingsOpen}
+      appUpdate={appUpdate} connections={connections} settingsSection="conexoes" settingsOpen={settingsOpen} onSettingsOpenChange={setSettingsOpen}
       customModels={{ ...modelSettings, enabled: customEnabled,
         async add(input) { await modelSettings.add(input); await refreshModels() },
         async edit(id, input) { await modelSettings.edit(id, input); await refreshModels() },
         async remove(id) { await modelSettings.remove(id); await refreshModels() },
         async restore() { await modelSettings.restore(); await refreshModels() }
       }} />
-    {!entered && <Startup {...startup} />}
+    {!entered && <Startup {...startup} problem={connections.problem} onConnections={() => { startup.onEnter(); setSettingsOpen(true) }} />}
     <AppUpdate state={appUpdate} />
     <WindowControls fullscreen={fullscreen} />
   </>

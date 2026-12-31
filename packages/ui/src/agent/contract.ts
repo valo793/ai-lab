@@ -74,6 +74,18 @@ type ModelDestination = { provider: ModelProvider; base_url?: string }
 
 export type SavedModelKey = ModelDestination & { ending: string | null }
 
+export type ServiceId = 'ia' | 'dados' | 'conversas' | 'modelos'
+/** `parada`: the machine answers but nothing listens on the port. `fora`: the address comes from outside the app. */
+export type LinkState = 'vazia' | 'conectando' | 'ligada' | 'parada' | 'falhou' | 'fora'
+export interface Connection { id: ServiceId; maquina: string; porta: number | null; estado: LinkState; /** Why it is not on, ready to be shown. */ motivo: string }
+/** The app reaches each server through an SSH tunnel that it opens and keeps open. */
+export interface ConnectionsPort {
+  list(): Promise<Connection[]>
+  /** Without a target the connection is removed. */
+  save(id: ServiceId, target: { maquina: string; porta: number } | null): Promise<void>
+  subscribe(listener: () => void): () => void
+}
+
 export interface CustomModels {
   enabled: boolean
   /** `removed` counts the included models the person deleted. */

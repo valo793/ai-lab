@@ -4,12 +4,15 @@ import { Icon, type IconName } from '../conversation'
 import { UpdateDetails } from './AppUpdate'
 import type { AppUpdateState } from './useAppUpdate'
 import { accessLevels, defaultAccess, saveDefaultAccess } from './access'
+import { Connections } from './Connections'
 import type { CustomModels, ModelInfo } from './contract'
 import { ModelSettings, type ModelSettingsPreview } from './ModelSettings'
+import type { ConnectionsState } from './useConnections'
 
-export type SettingsSection = 'permissoes' | 'modelos' | 'atualizacao'
+export type SettingsSection = 'permissoes' | 'conexoes' | 'modelos' | 'atualizacao'
 const sections: { id: SettingsSection; label: string; icon: IconName }[] = [
   { id: 'permissoes', label: 'Permissões', icon: 'shieldCheck' },
+  { id: 'conexoes', label: 'Conexões', icon: 'plug' },
   { id: 'modelos', label: 'Modelos de fora', icon: 'model' },
   { id: 'atualizacao', label: 'Atualização', icon: 'reload' },
 ]
@@ -60,9 +63,10 @@ function UpdateSettings({ state }: { state: AppUpdateState }) {
 }
 
 /** Covers the conversation, which stays as it was underneath. */
-export function Settings({ initial, appUpdate, customModels, models, selected, startAdding, preview, onClose }: {
+export function Settings({ initial, appUpdate, connections, customModels, models, selected, startAdding, preview, onClose }: {
   initial: SettingsSection
   appUpdate?: AppUpdateState
+  connections?: ConnectionsState
   customModels?: CustomModels
   models: ModelInfo[]
   selected: string
@@ -72,7 +76,7 @@ export function Settings({ initial, appUpdate, customModels, models, selected, s
 }) {
   const id = useId()
   const screen = useRef<HTMLDivElement>(null)
-  const available = (item: SettingsSection) => item === 'permissoes' || Boolean(item === 'modelos' ? customModels : appUpdate)
+  const available = (item: SettingsSection) => item === 'permissoes' || Boolean({ conexoes: connections, modelos: customModels, atualizacao: appUpdate }[item])
   const [section, setSection] = useState<SettingsSection>(available(initial) ? initial : 'permissoes')
   const [direct, setDirect] = useState(true)
 
@@ -116,6 +120,7 @@ export function Settings({ initial, appUpdate, customModels, models, selected, s
       <div className="settings-content">
         {section === 'modelos' && customModels ? <ModelSettings settings={customModels} models={models} selected={selected}
           startAdding={direct && startAdding} preview={direct ? preview : undefined} /> :
+          section === 'conexoes' && connections ? <Connections state={connections} /> :
           section === 'atualizacao' && appUpdate ? <UpdateSettings state={appUpdate} /> : <AccessSettings />}
       </div>
     </div>

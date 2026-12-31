@@ -118,6 +118,7 @@
 .ws-stale { color: var(--amber); }
 .ws-axes { display: flex; align-items: center; gap: 2px; }
 .ws-axes .pill { height: 28px; min-height: 28px; }
+.ws-axes > span { padding: 0 2px; font-size: 13px; color: var(--muted); }
 .ws-switch { display: flex; padding: 2px; border-radius: 9px; background: var(--hover); }
 .ws-switch button { min-height: 26px; padding: 0 10px; border-radius: 7px; font-size: 13px; color: var(--muted); }
 .ws-switch button[aria-pressed="true"] { background: #ffffff1f; color: var(--text); }

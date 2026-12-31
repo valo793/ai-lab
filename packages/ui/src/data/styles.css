@@ -15,7 +15,7 @@
 .tree .session[data-depth="1"] { padding-left: 22px; }
 .tree .session[data-depth="2"] { padding-left: 38px; }
 .tree .session:hover, .tree .session[aria-current="true"] { color: var(--text); }
-.tree .session > span:not(.dot, .file-badge) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree .session > span:not(.dot, .file-badge, .schema-icon) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree .session svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
 .tree .session[aria-expanded] > svg:first-child { transform: rotate(-90deg); transition: transform 160ms var(--ease); }
 .tree .session[aria-expanded="true"] > svg:first-child { transform: none; }
@@ -32,7 +32,7 @@
 .tree-naming > svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
 .tree-naming .editable { flex: 1; min-width: 0; margin: 0; padding: 2px 6px; font-size: 13.5px; }
 .sidebar-inner > .popover-anchor > .sidebar-new { width: 100%; }
-.tree-new { width: 100%; min-width: 0; }
+.tree-new { width: var(--anchor); min-width: 0; }
 
 /* Página */
 .data-pane { flex: 1; min-width: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: #ffffff26 transparent; font-variant-numeric: tabular-nums; }
@@ -105,10 +105,7 @@
 .flow button { display: grid; justify-items: start; justify-content: stretch; gap: 1px; padding: 11px 13px; border-color: var(--line-strong); background: #14151a; text-align: left; line-height: 1.45; }
 .flow button:hover:not(:disabled) { background: var(--surface); }
 .flow button[aria-current="true"] { border-color: var(--rose); background: #f4579c12; }
-.flow strong { display: flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; font-weight: 600; }
-.flow strong > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.flow svg { flex: none; width: 17px; height: 17px; color: var(--muted); }
-.flow [aria-current="true"] svg { color: var(--rose); }
+.flow strong { max-width: 100%; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flow small { font-size: 12.5px; }
 .data-rules + .data-sql { margin-top: 24px; }
 .data-sql { background: var(--surface); border: 1px solid var(--line); border-radius: var(--round); }
@@ -119,3 +116,12 @@
   .data-fields th:first-child { width: 40%; }
   .data-fields td:last-child { width: 26%; }
 }
+
+/* Bronze, silver e gold */
+.schema-icon { display: grid; flex: none; }
+.schema-icon svg { width: 15px; height: 15px; color: var(--muted); }
+.tree .schema-icon[data-layer] svg, .schema-icon[data-layer] svg { color: var(--layer); }
+[data-layer="bronze"] { --layer: #cf8d5b; }
+[data-layer="silver"] { --layer: #c3c9d6; }
+[data-layer="gold"] { --layer: #e3b94f; }
+.flow-schema { display: flex; align-items: center; gap: 5px; }

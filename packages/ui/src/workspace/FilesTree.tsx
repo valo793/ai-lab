@@ -18,7 +18,7 @@ function RowMenu({ name, actions, places }: { name: string; actions: Action[]; p
   const [step, setStep] = useState<'closed' | 'open' | 'moving'>('closed')
   const label = `Opções de ${name}`
   const all = places ? [...actions.slice(0, 1), { value: 'mover', label: 'Mover para…', icon: 'folder' as const, onChoose: () => setStep('moving') }, ...actions.slice(1)] : actions
-  return <Popover floating label={label} role="menu" side="bottom" className="icon-button tree-more" title="Opções" open={step !== 'closed'} onOpenChange={open => setStep(open ? 'open' : 'closed')} trigger={<Icon name="more" />}>
+  return <Popover label={label} role="menu" side="bottom" className="icon-button tree-more" title="Opções" open={step !== 'closed'} onOpenChange={open => setStep(open ? 'open' : 'closed')} trigger={<Icon name="more" />}>
     {step === 'moving' && places ? <><p className="menu-title">Mover para</p><OptionList key="places" options={places.options} value={places.value} onChoose={value => { setStep('closed'); places.onChoose(value || null) }} /></> :
       <OptionList key="actions" options={all} value="" onChoose={value => {
         if (value !== 'mover') setStep('closed')

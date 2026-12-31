@@ -72,11 +72,8 @@ button.primary:disabled { background: var(--press); color: var(--muted); box-sha
 
 /* Menus */
 .popover-anchor { position: relative; display: flex; min-width: 0; }
-.popover { position: absolute; z-index: 20; left: 0; width: max-content; min-width: 236px; max-width: min(340px, calc(100vw - 24px)); overflow: auto; padding: 6px;
+.popover { position: fixed; inset: auto; z-index: 20; margin: 0; width: max-content; height: auto; color: var(--text); min-width: 236px; max-width: min(340px, calc(100vw - 24px)); overflow: auto; padding: 6px;
   background: var(--raised); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow); transform-origin: var(--origin, 50%) var(--edge); animation: pop 170ms var(--ease); }
-.popover-top { bottom: calc(100% + 8px); --edge: 100%; }
-.popover-floating { position: fixed; inset: auto; margin: 0; color: var(--text); --edge: 0%; }
-.popover-bottom { top: calc(100% + 8px); --edge: 0%; }
 .menu-title { margin: 0; padding: 6px 10px 5px; font-size: 12px; color: var(--muted); }
 .menu-empty { margin: 0; padding: 4px 10px 10px; color: var(--muted); }
 .option-list { display: grid; gap: 2px; }

@@ -1,7 +1,7 @@
 import { useId, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Notice } from '../controls'
 import { Icon } from '../conversation'
-import { Decoded } from '../Decoded'
+import { SchemaIcon } from './CatalogTree'
 import { FileBadge } from '../workspace/parts'
 import { Code } from '../workspace/CodeEditor'
 import { fileName } from '../workspace/useFiles'
@@ -23,7 +23,6 @@ function Sample({ item }: { item: DataItem }) {
   {item.linhas > item.amostra.length && <p className="data-note">Mostrando {item.amostra.length} de {count(item.linhas, 'linha', 'linhas')}.</p>}</>
 }
 
-const layer = /^(?:bronze|silver|gold)$/i
 const schemaOf = (id: string) => id.split('.')[1]
 
 function Lineage({ item, onSelect }: { item: DataItem; onSelect: (id: string) => void }) {
@@ -31,8 +30,8 @@ function Lineage({ item, onSelect }: { item: DataItem; onSelect: (id: string) =>
   return <div className="flow-scroll"><ol className="flow" aria-label="Linhagem">{item.linhagem.map((column, at) => <li key={at}>{column.map(step => {
     const schema = schemaOf(step.id)
     return <button type="button" key={step.id} aria-current={step.id === item.id ? 'true' : undefined} title={step.id} onClick={() => onSelect(step.id)}>
-      <strong>{layer.test(schema) && <Icon name="schema" />}<span>{step.nome}</span></strong>
-      <small>{schema}</small><small>{step.linhas === null ? 'Fora do ar' : count(step.linhas, 'linha', 'linhas')}</small></button>
+      <strong>{step.nome}</strong>
+      <small className="flow-schema"><SchemaIcon id={schema} />{schema}</small><small>{step.linhas === null ? 'Fora do ar' : count(step.linhas, 'linha', 'linhas')}</small></button>
   })}</li>)}</ol></div>
 }
 
@@ -105,7 +104,7 @@ export function DataPane({ data, onQuery, ...uses }: { data: DataState; onQuery?
         <button type="button" className="button-outline" onClick={() => void data.retry()}>Ver de novo</button></div>}
       {!item && !failure && !nothing && <p className="muted data-loading" role="status">Abrindo…</p>}
       {item && <>
-        <div className="data-title"><h1><Decoded key={item.id} time={520}>{item.nome}</Decoded></h1>
+        <div className="data-title"><h1>{item.nome}</h1>
           {onQuery && <button type="button" className="button-outline" onClick={() => onQuery(item)}><Icon name="query" />Consultar</button>}</div>
         <Address key={item.id} id={item.id} />
         {item.descricao && <p className="data-lead">{item.descricao}</p>}

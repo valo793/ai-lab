@@ -9,7 +9,7 @@ const compact = new Intl.NumberFormat('pt-BR', { notation: 'compact', maximumFra
 export const short = (value: number) => compact.format(value).replace(/\s/g, ' ')
 
 export interface Point { label: string; value: number; text: string }
-export interface ChartModel { kind: 'columns' | 'line' | 'bars'; points: Point[]; ticks: number[]; hidden: number; x: ResultColumn; y: ResultColumn }
+export interface ChartModel { kind: 'columns' | 'line' | 'bars'; points: Point[]; ticks: number[]; hidden: number; /** Rows with the same name became one, added up. */ summed: boolean; x: ResultColumn; y: ResultColumn }
 
 /** Money first, then any measure; the calendar and identifiers only as a last resort. */
 export function axes({ colunas }: Pick<QueryResult, 'colunas'>, wanted?: { x: string; y: string }) {
@@ -40,15 +40,21 @@ export function model(result: QueryResult, wanted?: { x: string; y: string }): C
   const chosen = axes(result, wanted)
   if (!chosen) return
   const [atX, atY] = [result.colunas.indexOf(chosen.x), result.colunas.indexOf(chosen.y)]
-  const all = result.linhas.filter(row => row[atY] !== null && Number.isFinite(Number(row[atY])))
-    .map(row => ({ label: name(row[atX], chosen.x), value: Number(row[atY]), text: show(row[atY], chosen.y)! }))
-  if (!all.length) return
+  const rows = result.linhas.filter(row => row[atY] !== null && Number.isFinite(Number(row[atY])))
+  if (!rows.length) return
+  const totals = new Map<DataValue, number>()
+  for (const row of rows) totals.set(row[atX], (totals.get(row[atX]) ?? 0) + Number(row[atY]))
+  const summed = totals.size < rows.length
   const ordered = isTime(chosen.x) || isNumber(chosen.x)
+  const pairs = [...totals]
+  // Without repeats the order is the one the query asked for.
+  if (summed) pairs.sort(([a, first], [b, second]) => !ordered ? second - first : isNumber(chosen.x) ? Number(a) - Number(b) : String(a).localeCompare(String(b)))
+  const all = pairs.map(([key, value]) => ({ label: name(key, chosen.x), value, text: show(value, chosen.y)! }))
   const kind = !ordered ? 'bars' : all.length > 31 ? 'line' : 'columns'
   const points = kind === 'bars' ? all.slice(0, 20) : all
   const values = points.map(point => point.value)
   const [low, high] = [Math.min(...values), Math.max(...values)]
-  return { ...chosen, kind, points, hidden: all.length - points.length, ticks: kind === 'line' ? scale(low, high) : scale(Math.min(0, low), Math.max(0, high)) }
+  return { ...chosen, kind, points, summed, hidden: all.length - points.length, ticks: kind === 'line' ? scale(low, high) : scale(Math.min(0, low), Math.max(0, high)) }
 }
 
 /** Two columns with a few rows read better as a drawing. */

@@ -13,7 +13,8 @@ export function View({ data, look, title }: Omit<Props, 'onChange'> & { title: s
   if (look.vista === 'tabela') return <Rows fields={data.colunas} rows={data.linhas} tall />
   const chart = model(data, look.grafico)
   if (!chart) return <p className="muted ws-none">Este resultado não tem um número e um nome para desenhar. Veja como tabela.</p>
-  return <><Chart chart={chart} title={title} />{chart.hidden > 0 && <p className="data-note">O gráfico mostra os 20 primeiros. A tabela tem todos.</p>}</>
+  return <><Chart chart={chart} title={title} />{chart.summed && <p className="data-note">Cada valor soma {chart.y.nome} das linhas com o mesmo {chart.x.nome}{data.cortado && ', só entre as linhas que vieram'}.</p>}
+    {chart.hidden > 0 && <p className="data-note">O gráfico mostra os 20 {chart.summed ? 'maiores' : 'primeiros'}. A tabela tem todos.</p>}</>
 }
 
 /** Chart or table, and which columns the chart draws when there is a choice. */

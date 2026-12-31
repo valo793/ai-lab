@@ -582,7 +582,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       <button className="icon-button" ref={sidebarToggle} aria-label={sidebar ? 'Recolher sessões' : 'Mostrar sessões'} aria-expanded={sidebar}
         aria-controls="agent-sessions" onClick={() => setSidebar(!sidebar)}><Icon name="sidebar" /></button>
       <Mark />
-      <h1><Decoded trigger={area}>{inChat ? session ? events.length ? title(session) : projectName(session.root) : 'AI Lab' : areaName}</Decoded></h1>
+      <h1>{inChat ? session ? events.length ? title(session) : projectName(session.root) : 'AI Lab' : areaName}</h1>
       {(simulated || events.some(event => event.type === 'task_started' && event.simulated)) && <span className="simulation-tag">Simulado</span>}
       <div className="top-actions" hidden={!inChat}>
         {canInspect && changes.length > 0 ? <button type="button" className="icon-button" aria-label="Mudanças"

@@ -108,8 +108,7 @@ it('uma resposta atrasada não aparece no notebook aberto depois', async () => {
 
 async function choose(menu: string, item: string) {
   await userEvent.click(await screen.findByRole('button', { name: menu }))
-  // jsdom has no top layer, so a menu that floats above the sidebar counts as hidden.
-  await userEvent.click(await screen.findByRole('menuitemradio', { name: item, hidden: true }))
+  await userEvent.click(await screen.findByRole('menuitemradio', { name: item }))
 }
 
 it('um notebook novo já espera o nome', async () => {
@@ -168,6 +167,10 @@ it('escolhe o gráfico pelo tipo de resposta', () => {
   expect(model({ ...result, linhas: [[1, -50], [2, 80]] })!.ticks).toEqual([-50, 0, 50, 100])
   expect(model({ ...result, colunas: [{ nome: 'a', tipo: 'VARCHAR' }, { nome: 'b', tipo: 'VARCHAR' }] })).toBeUndefined()
   expect(model({ ...result, linhas: [[1, null]] })).toBeUndefined()
+  const repeated = model(named([['Casa', 2026, 3], ['Lazer', 2026, 9], ['Casa', 2025, 8], [null, 2026, 1]]))!
+  expect(repeated.points.map(({ label, value }) => [label, value])).toEqual([['Casa', 11], ['Lazer', 9], ['vazio', 1]])
+  expect(repeated.summed).toBe(true)
+  expect(model({ ...result, linhas: [[2, 5], [10, 1], [2, 5]] })!.points.map(({ value }) => value)).toEqual([10, 1])
 })
 
 const answer: Answer = { titulo: 'Quanto por mês no cartão?', leitura: 'Soma os gastos no cartão.', codigo: 'SELECT cartao', aviso: '', resultado: result, erro: null }
@@ -370,7 +373,7 @@ it('mover muda só a pasta, e apagar pede confirmação e fecha a aba', async ()
   const port = createPort()
   await openFile(port, 'por_mes.sql')
   await choose('Opções de por_mes.sql', 'Mover para…')
-  await userEvent.click(await screen.findByRole('menuitemradio', { name: 'Finanças', hidden: true }))
+  await userEvent.click(await screen.findByRole('menuitemradio', { name: 'Finanças' }))
   expect(port.saveFile).toHaveBeenCalledExactlyOnceWith('f1', { pasta: 'p1' })
   await choose('Opções de por_mes.sql', 'Apagar')
   expect(port.deleteFile).not.toHaveBeenCalled()

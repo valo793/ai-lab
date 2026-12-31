@@ -6,7 +6,7 @@ import { FileBadge } from '../workspace/parts'
 import { Code } from '../workspace/CodeEditor'
 import { fileName } from '../workspace/useFiles'
 import type { DataConcept, DataItem } from './contract'
-import { copied, count, period, typeName } from './format'
+import { readAt, count, period, typeName } from './format'
 import { Rows, Value } from './Rows'
 import type { DataState } from './useData'
 
@@ -94,13 +94,13 @@ export function DataPane({ data, onQuery, ...uses }: { data: DataState; onQuery?
   const { item, catalog, failure } = data
   const open = (id: string) => void data.select(id)
   const nothing = catalog && !data.selected
-  const copy = item?.atualizado_em && copied(item.atualizado_em)
+  const read = item?.atualizado_em && readAt(item.atualizado_em)
   return <section className="data-pane" aria-label="Catálogo" aria-busy={!item && !failure && !nothing}>
     <div className="data-column" key={item?.id}>
       {failure && <div className="data-failure"><Notice>{failure}</Notice>
         {!item && <button type="button" className="button-outline" onClick={() => void data.retry()}>Tentar de novo</button>}</div>}
       {nothing && <div className="data-empty"><h1>Nenhum dado chegou ainda</h1>
-        <p className="data-lead">O serviço está no ar, à espera da primeira cópia de uma fonte.</p>
+        <p className="data-lead">O serviço está no ar, mas nenhuma fonte respondeu ainda.</p>
         <button type="button" className="button-outline" onClick={() => void data.retry()}>Ver de novo</button></div>}
       {!item && !failure && !nothing && <p className="muted data-loading" role="status">Abrindo…</p>}
       {item && <>
@@ -108,8 +108,8 @@ export function DataPane({ data, onQuery, ...uses }: { data: DataState; onQuery?
           {onQuery && <button type="button" className="button-outline" onClick={() => onQuery(item)}><Icon name="query" />Consultar</button>}</div>
         <Address key={item.id} id={item.id} />
         {item.descricao && <p className="data-lead">{item.descricao}</p>}
-        <p className="muted">{count(item.linhas, 'linha', 'linhas')}{item.periodo && ` ${period(item.periodo)}`}{copy && !copy.late && ` · atualizada ${copy.when}`}</p>
-        {copy && copy.late && <p className="ws-late"><Icon name="alert" />Os dados pararam de chegar. Os últimos são de {copy.when}.</p>}
+        <p className="muted">{count(item.linhas, 'linha', 'linhas')}{item.periodo && ` ${period(item.periodo)}`}{read && !item.parada && ` · atualizada ${read}`}</p>
+        {read && item.parada && <p className="ws-late"><Icon name="alert" />Os dados pararam de chegar. Os últimos são de {read}.</p>}
         {item.tipo === 'conceito' && <Decision item={item} data={data} />}
         <Tabs tabs={[
           { name: 'Amostra', content: <Sample item={item} /> },

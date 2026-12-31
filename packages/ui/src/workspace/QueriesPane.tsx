@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { modelOption } from '../agent/models'
 import { Notice, Select } from '../controls'
 import { Icon } from '../conversation'
-import { copied, count } from '../data/format'
+import { readAt, count } from '../data/format'
 import { Writing } from './AskBar'
 import { drawn } from './chartModel'
 import { CodeEditor } from './CodeEditor'
@@ -53,10 +53,9 @@ function Tabs({ files, workspace }: { files: FilesState; workspace: WorkspaceSta
 }
 
 function Origin({ data, onOpen }: { data: QueryResult; onOpen: (id: string) => void }) {
-  const copy = data.atualizado_em && copied(data.atualizado_em)
   return <p>{data.cortado ? `Só as primeiras ${count(data.linhas.length, 'linha', 'linhas')}` : count(data.linhas.length, 'linha', 'linhas')}{data.ms !== undefined && ` em ${seconds(data.ms)}`}
     {data.usa.length > 0 && <> de {data.usa.map((item, at) => <span key={item.id}>{at > 0 && ', '}<button type="button" className="ws-link" title={item.id} onClick={() => onOpen(item.id)}>{item.nome}</button></span>)}</>}
-    {copy && copy.late && <span className="ws-stale"> · dados de {copy.when}</span>}</p>
+    {data.parada && data.atualizado_em && <span className="ws-stale"> · dados de {readAt(data.atualizado_em)}</span>}</p>
 }
 
 function Result({ file, files, ask, onOpenData }: { file: CodeFile; files: FilesState; ask: FileAskState; onOpenData: (id: string) => void }) {

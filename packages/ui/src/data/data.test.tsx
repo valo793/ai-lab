@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AgentWorkspace } from '../agent/AgentWorkspace'
 import type { AgentPort } from '../agent/contract'
 import { outdated } from '../workspace/useWorkspace'
-import { copied } from './format'
+import { readAt } from './format'
 import type { DataCatalog, DataConcept, DataPort, DataTable } from './contract'
 
 const gastos = 'financas.dia_a_dia.gastos'
@@ -149,7 +149,7 @@ it('o rascunho da conversa continua lá depois de olhar os dados', async () => {
 
 it('diz de quando são os dados e avisa quando param de chegar', async () => {
   const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
-  open(createPort({ item: async id => id === gastos ? { ...spending, atualizado_em: ago(5) } : { ...table, id, nome: 'Receitas', atualizado_em: ago(3000) } }))
+  open(createPort({ item: async id => id === gastos ? { ...spending, atualizado_em: ago(300) } : { ...table, id, nome: 'Receitas', atualizado_em: ago(3000), parada: true } }))
   await userEvent.click(screen.getByRole('button', { name: 'Catálogo' }))
   expect(await screen.findByText(/· atualizada (?:hoje|ontem), /)).toBeVisible()
   await userEvent.click(screen.getByRole('button', { name: 'receitas' }))
@@ -164,9 +164,9 @@ it('com um serviço antigo, diz o que falta atualizar', async () => {
 
 it('escreve o dia da cópia como se fala', () => {
   const now = new Date(2026, 11, 30, 0, 20)
-  expect(copied(new Date(2026, 11, 30, 0, 10).toISOString(), now)).toEqual({ late: false, when: 'hoje, 00:10' })
-  expect(copied(new Date(2026, 11, 29, 23, 50).toISOString(), now)).toEqual({ late: false, when: 'ontem, 23:50' })
-  expect(copied(new Date(2026, 11, 2, 9, 5).toISOString(), now)).toEqual({ late: true, when: '2 de dezembro, 09:05' })
+  expect(readAt(new Date(2026, 11, 30, 0, 10).toISOString(), now)).toBe('hoje, 00:10')
+  expect(readAt(new Date(2026, 11, 29, 23, 50).toISOString(), now)).toBe('ontem, 23:50')
+  expect(readAt(new Date(2026, 11, 2, 9, 5).toISOString(), now)).toBe('2 de dezembro, 09:05')
 })
 
 it('sem nenhuma fonte, explica e deixa conferir de novo', async () => {

@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict'
-import { spawnSync, spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { after, beforeEach, afterEach, test } from 'node:test'
 import { gzipSync } from 'node:zlib'
@@ -68,6 +66,8 @@ test('começa vazio, recebe a primeira cópia e diz de quando ela é', async () 
 
 test('sem a chave certa nada entra, e quem lê não precisa dela', async () => {
   assert.equal((await enviar(loja(LINHAS), { authorization: 'Bearer outra' })).status, 401)
+  const { status } = await fetch(base + '/V1/Fontes', { method: 'PUT', body: JSON.stringify(loja(LINHAS)), headers: { 'content-type': 'application/json' } })
+  assert.equal(status, 401)
   assert.equal((await enviar(loja(LINHAS), { origin: 'http://localhost' })).status, 403)
   assert.deepEqual((await pedir('/v1/catalogo')).fontes, [])
 })
@@ -118,34 +118,4 @@ test('trocar a cópia no meio de várias leituras não derruba nenhuma', async (
   const trocas = [1, 2, 3].map(valor => enviar(loja([{ dia: '2026-12-01', valor_reais: valor, produto: 'x' }])))
   for (const troca of await Promise.all(trocas)) assert.equal(troca.status, 200)
   for (const leitura of await Promise.all(leituras)) assert.ok(leitura.linhas, JSON.stringify(leitura))
-})
-
-const python = ['python3', 'python'].find(nome => spawnSync(nome, ['--version']).status === 0)
-test('o coletor lê um SQLite em uso, sem criar nada ao lado dele, e envia', { skip: !python && 'sem Python' }, async () => {
-  const origem = join(pasta, 'origem')
-  mkdirSync(origem)
-  const banco = new DatabaseSync(join(origem, 'loja.sqlite'))
-  banco.exec("PRAGMA journal_mode = WAL; CREATE TABLE vendas (dia TEXT, centavos INTEGER, produto TEXT, senha TEXT); INSERT INTO vendas VALUES ('2026-12-01', 12050, 'Mesa', 'segredo')")
-  const antes = readdirSync(origem)
-  const { fonte } = loja([])
-  fonte.camadas[0].conexao = 'loja'
-  fonte.camadas[0].tabelas.itens.consulta = 'SELECT dia, centavos / 100.0 AS valor_reais, produto FROM vendas'
-  writeFileSync(join(pasta, 'pacote.json'), JSON.stringify(fonte))
-  writeFileSync(join(pasta, 'chave'), CHAVE + '\n')
-  writeFileSync(join(pasta, 'config.json'), JSON.stringify({ destino: base, chave: 'chave', pacote: 'pacote.json', conexoes: { loja: { tipo: 'sqlite', arquivo: join(origem, 'loja.sqlite') } } }))
-  const rodar = (...mais) => new Promise(pronto => {
-    let saida = ''
-    const processo = spawn(python, [fileURLToPath(new URL('../coletor/coletor.py', import.meta.url)), join(pasta, 'config.json'), ...mais], { env: { ...process.env, PYTHONUTF8: '1' } })
-    for (const canal of [processo.stdout, processo.stderr]) canal.on('data', parte => { saida += parte })
-    processo.on('close', codigo => pronto([codigo, saida.trim()]))
-  })
-  assert.deepEqual(await rodar('--conferir'), [0, 'vendas.itens: 1 linhas'])
-  assert.deepEqual((await pedir('/v1/catalogo')).fontes, [])
-  assert.deepEqual(await rodar(), [0, 'coletor: loja atualizada, 1 linhas'])
-  assert.deepEqual(readdirSync(origem), antes)
-  banco.close()
-  const { campos } = await pedir('/v1/itens/vendas.itens')
-  assert.deepEqual(campos.map(campo => campo.nome), ['dia', 'valor_reais', 'produto'])
-  writeFileSync(join(pasta, 'chave'), 'errada')
-  assert.deepEqual(await rodar(), [1, 'coletor: o serviço de dados recusou: A chave de envio não confere.'])
 })

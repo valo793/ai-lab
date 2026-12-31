@@ -33,18 +33,24 @@ As duas funções devolvem um DataFrame. O último valor do código vira a tabel
 
 > **O código roda com as permissões do serviço.** Ele alcança os arquivos e a rede que o serviço alcança, então ligue o Python só no seu computador e com código que você leu. O processo recebe um ambiente limpo e para em 60 segundos, mas isso não é isolamento. A imagem Docker não traz Python.
 
-## Receber cópias de fontes reais
+## Ler fontes reais
 
-Com `DADOS_ENTRADA` no lugar de `DADOS_PASTA`, o serviço começa vazio e recebe cópias. Ele nunca se conecta à fonte: um coletor, que roda ao lado dela, lê as colunas escolhidas e envia. Assim o serviço não guarda a senha do banco nem precisa alcançar a rede dele.
+Com `DADOS_ENTRADA` no lugar de `DADOS_PASTA`, o serviço começa vazio e lê fontes por meio de uma ponte. Ele nunca se conecta à fonte: a [ponte](ponte/ponte.py) roda ao lado dela, liga para o serviço e fica esperando. Quando alguém abre uma tabela ou roda uma consulta, o serviço pede, e a ponte lê a fonte e entrega. Assim o serviço não guarda a senha do banco nem precisa alcançar a rede dele, e ninguém abre uma porta para a fonte.
 
-O [coletor](coletor/coletor.py) usa só o Python e lê PostgreSQL e SQLite. No PostgreSQL ele abre uma transação de leitura, em que o banco recusa qualquer escrita. No SQLite ele lê uma cópia do arquivo.
+A ponte usa só o Python e nunca escreve na fonte:
+
+| Conexão | Como lê |
+| --- | --- |
+| `postgres` | Abre uma transação de leitura, em que o banco recusa qualquer escrita. |
+| `sqlite` | Lê uma cópia do arquivo. |
+| `arquivos` | Lê os arquivos Parquet ou JSON de uma pasta, como a automação os guarda. |
 
 ```bash
-python3 coletor.py configuracao.json --conferir
-python3 coletor.py configuracao.json
+python3 ponte.py configuracao.json --conferir
+python3 ponte.py configuracao.json
 ```
 
-O primeiro comando mostra quantas linhas viriam de cada tabela, sem enviar nada. Agende o segundo para repetir a cada poucos minutos. A configuração fica assim, com caminhos relativos a ela:
+O primeiro comando mostra quanto viria de cada tabela, sem enviar nada. O segundo fica ligado: rode-o como serviço, por exemplo no systemd. A configuração fica assim, com caminhos relativos a ela:
 
 ```json
 {
@@ -54,14 +60,26 @@ O primeiro comando mostra quantas linhas viriam de cada tabela, sem enviar nada.
   "parametros": { "usuario": "42" },
   "conexoes": {
     "banco": { "tipo": "postgres", "comando": ["psql", "-d", "loja"] },
-    "fila": { "tipo": "sqlite", "arquivo": "/srv/loja/fila.sqlite" }
+    "fila": { "tipo": "sqlite", "arquivo": "/srv/loja/fila.sqlite" },
+    "camadas": { "tipo": "arquivos", "pasta": "/srv/loja/camadas" }
   }
 }
 ```
 
-O pacote descreve a fonte: camadas, tabelas e conceitos, como no `catalogo.json`. Cada camada diz a `conexao`, e cada tabela traz a `consulta` que a preenche e os `tipos` das colunas. No PostgreSQL, a consulta usa os parâmetros como `:'usuario'`. As consultas não são enviadas.
+O pacote descreve a fonte: camadas, tabelas e conceitos, como no `catalogo.json`. Cada camada diz a `conexao`, e cada tabela traz a `consulta` que a preenche e os `tipos` das colunas. No PostgreSQL, a consulta usa os parâmetros como `:'usuario'`.
 
-Cada envio troca a fonte inteira de uma vez. Se algo no pacote falhar, a cópia anterior continua no ar. O aplicativo mostra a hora da última cópia e avisa quando elas param por mais de uma hora.
+Numa conexão de arquivos, a tabela diz também quais são, em `arquivos`, e pode deixar nomes de fora, em `menos`. A consulta usa o SQL do DuckDB e lê a visão `arquivos`:
+
+```json
+{
+  "arquivos": "gold/*.json",
+  "menos": "*.report.json",
+  "consulta": "SELECT lote, unnest(itens).tipo AS tipo FROM arquivos",
+  "tipos": { "lote": "VARCHAR", "tipo": "VARCHAR" }
+}
+```
+
+Só as colunas de `tipos` ficam no serviço. Cada entrega troca a fonte inteira de uma vez; se algo falhar, a leitura anterior continua no ar. Uma leitura vale por 10 segundos. Quem consulta espera até 5 segundos pela leitura nova; depois disso, recebe a anterior com a hora dela.
 
 ## Pasta de dados
 
@@ -80,7 +98,7 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 | Variável | Para que serve |
 | --- | --- |
 | `DADOS_PASTA` | Pasta pronta, com o `catalogo.json`. |
-| `DADOS_ENTRADA` | Pasta onde o serviço guarda as cópias que recebe. Use esta ou `DADOS_PASTA`. |
+| `DADOS_ENTRADA` | Pasta onde o serviço guarda a última leitura de cada fonte. Use esta ou `DADOS_PASTA`. |
 | `DADOS_CHAVE_ARQUIVO` | Arquivo com a chave de envio, de pelo menos 32 caracteres. Obrigatória com `DADOS_ENTRADA`. |
 | `DADOS_PYTHON` | Executável do Python. Sem ela, só há SQL. Veja [Rodar Python](#rodar-python). |
 | `DADOS_MEMORIA` | Quanto o DuckDB pode usar. O padrão é `512MB`. |
@@ -92,7 +110,8 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 | Rota | Resposta |
 | --- | --- |
 | `GET /health` | Indica se o serviço está no ar. |
-| `PUT /v1/fontes` | Troca a cópia de uma fonte. Exige `Authorization: Bearer <chave>` e o corpo em gzip. |
+| `GET /v1/ponte/{fonte}` | A ponte espera aqui por até 25 segundos. A resposta `{"ler": true}` pede uma leitura. Exige `Authorization: Bearer <chave>`. |
+| `PUT /v1/fontes` | Troca a leitura de uma fonte. Exige a mesma chave e o corpo em gzip. |
 | `GET /v1/catalogo` | Catálogos, schemas e tabelas. |
 | `GET /v1/itens/{id}` | Um conceito ou uma tabela, com colunas, 20 linhas de amostra, a linhagem e onde é usado. |
 | `PUT /v1/itens/{id}/decisao` | Guarda a escolha enviada em `{"opcao": "…"}`. |

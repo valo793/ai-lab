@@ -6,6 +6,8 @@ import { ErroDeDados } from './erro.mjs'
 import { NOME, RESERVADOS, abrirMotor, id, texto } from './motor.mjs'
 
 const TIPO = /^(?:VARCHAR|BIGINT|INTEGER|DOUBLE|BOOLEAN|DATE|TIMESTAMP|DECIMAL\([1-9]\d?,\d\d?\))$/
+/** Como o DuckDB lê os arquivos que uma automação guarda. */
+const LEITORES = { parquet: 'read_parquet($)', json: 'read_json($, sample_size = -1, maximum_object_size = 67108864)' }
 const recusar = (mensagem, status = 422) => { throw new ErroDeDados(status, 'pacote_invalido', mensagem) }
 const lista = valor => Array.isArray(valor) ? valor : []
 const objeto = valor => valor && typeof valor === 'object' && !Array.isArray(valor) ? valor : {}
@@ -18,37 +20,57 @@ function conferir({ fonte, linhas }) {
     for (const [nome, tabela] of Object.entries(objeto(camada.tabelas))) {
       const tipos = Object.entries(objeto(tabela.tipos))
       if (!NOME.test(nome) || !tipos.length || tipos.some(([campo, tipo]) => !NOME.test(campo) || !TIPO.test(tipo))) recusar(`A tabela ${camada.id}.${nome} tem nome, campo ou tipo inválido.`)
-      if (!Array.isArray(objeto(linhas)[`${camada.id}.${nome}`])) recusar(`Faltam as linhas de ${camada.id}.${nome}.`)
+      const conteudo = objeto(linhas)[`${camada.id}.${nome}`]
+      if (Array.isArray(conteudo)) continue
+      const { formato, arquivos } = objeto(conteudo)
+      if (!Object.hasOwn(LEITORES, formato ?? '') || !Array.isArray(arquivos) || arquivos.some(arquivo => typeof arquivo !== 'string')) recusar(`Faltam as linhas de ${camada.id}.${nome}.`)
+      if (typeof tabela.consulta !== 'string') recusar(`Falta a consulta que lê os arquivos de ${camada.id}.${nome}.`)
     }
   }
 }
 
-/** Grava as linhas de uma camada num banco DuckDB novo. */
+/** Grava uma camada num banco DuckDB novo, a partir das linhas prontas ou dos arquivos que a automação guarda. */
 async function gravarCamada(pasta, camada, linhas) {
-  const banco = await DuckDBInstance.create(join(pasta, camada.id + '.duckdb'))
+  const provisoria = join(pasta, 'provisoria')
+  mkdirSync(provisoria)
+  const banco = await DuckDBInstance.create(join(pasta, camada.id + '.duckdb'), { autoinstall_known_extensions: 'false', autoload_known_extensions: 'false' })
   const conexao = await banco.connect()
-  const provisorio = join(pasta, 'linhas.json')
   try {
-    for (const [nome, { tipos }] of Object.entries(camada.tabelas)) {
+    // O SQL do pacote só enxerga os arquivos que vieram com ele.
+    await conexao.run(`SET allowed_directories = [${texto(provisoria)}]`)
+    await conexao.run('SET enable_external_access = false')
+    await conexao.run('SET lock_configuration = true')
+    for (const [nome, { tipos, consulta }] of Object.entries(camada.tabelas)) {
       const campos = Object.entries(tipos)
       await conexao.run(`CREATE TABLE ${id(nome)} (${campos.map(([campo, tipo]) => id(campo) + ' ' + tipo).join(', ')})`)
       const conteudo = linhas[`${camada.id}.${nome}`]
-      if (!conteudo.length) continue
-      writeFileSync(provisorio, JSON.stringify(conteudo))
-      await conexao.run(`INSERT INTO ${id(nome)} BY NAME SELECT * FROM read_json(${texto(provisorio)}, format = 'array', maximum_object_size = 67108864,
-        columns = {${campos.map(([campo, tipo]) => `${texto(campo)}: ${texto(tipo)}`).join(', ')}})`)
+      if (Array.isArray(conteudo)) {
+        if (!conteudo.length) continue
+        const provisorio = join(provisoria, 'linhas.json')
+        writeFileSync(provisorio, JSON.stringify(conteudo))
+        await conexao.run(`INSERT INTO ${id(nome)} BY NAME SELECT * FROM read_json(${texto(provisorio)}, format = 'array', maximum_object_size = 67108864,
+          columns = {${campos.map(([campo, tipo]) => `${texto(campo)}: ${texto(tipo)}`).join(', ')}})`)
+      } else if (conteudo.arquivos.length) {
+        const caminhos = conteudo.arquivos.map((arquivo, i) => {
+          const caminho = join(provisoria, `${nome}-${i}`)
+          writeFileSync(caminho, Buffer.from(arquivo, 'base64'))
+          return texto(caminho)
+        })
+        await conexao.run(`CREATE OR REPLACE TEMP VIEW arquivos AS SELECT * FROM ${LEITORES[conteudo.formato].replace('$', () => `[${caminhos}], union_by_name = true`)}`)
+        await conexao.run(`INSERT INTO ${id(nome)} BY NAME SELECT ${campos.map(([campo]) => id(campo))} FROM (${consulta})`)
+      }
     }
   } catch (erro) {
     recusar(`Não foi possível guardar ${camada.id}: ${erro.message.slice(0, 500)}`)
   } finally {
-    rmSync(provisorio, { force: true })
     conexao.closeSync()
     banco.closeSync()
+    rmSync(provisoria, { recursive: true, force: true })
   }
 }
 
 /**
- * Recebe cópias de fontes que o serviço não alcança. Cada pacote traz uma fonte inteira.
+ * Recebe leituras de fontes que o serviço não alcança. Cada pacote traz uma fonte inteira.
  * A versão nova é montada numa pasta à parte e só entra em uso se tudo abrir; até lá, a anterior continua respondendo.
  */
 export async function abrirEntrada({ pasta: caminho, estado, log = console.error, ...opcoes }) {
@@ -86,7 +108,10 @@ export async function abrirEntrada({ pasta: caminho, estado, log = console.error
     const antes = motor.definicao
     const outras = antes.fontes.filter(({ id: outra }) => outra !== fonte.id)
     const outros = antes.conceitos.filter(({ fonte: dona }) => dona !== fonte.id)
-    const camadas = fonte.camadas.map(camada => ({ ...camada, tipo: 'duckdb', arquivo: camada.id + '.duckdb' }))
+    const camadas = fonte.camadas.map(camada => ({
+      ...camada, tipo: 'duckdb', arquivo: camada.id + '.duckdb',
+      tabelas: Object.fromEntries(Object.entries(camada.tabelas).map(([nome, tabela]) => [nome, { ...tabela, consulta: undefined }]))
+    }))
     const conceitos = lista(fonte.conceitos).map(conceito => ({ ...conceito, fonte: fonte.id }))
     const repetido = [...outras.flatMap(outra => outra.camadas)].find(({ id: outra }) => camadas.some(camada => camada.id === outra))
       ?? outros.find(({ id: outro }) => conceitos.some(conceito => conceito.id === outro))
@@ -97,7 +122,7 @@ export async function abrirEntrada({ pasta: caminho, estado, log = console.error
     let novo
     try {
       mkdirSync(pasta)
-      for (const camada of camadas) await gravarCamada(pasta, camada, linhas)
+      for (const camada of fonte.camadas) await gravarCamada(pasta, camada, linhas)
       for (const { arquivo } of outras.flatMap(outra => outra.camadas)) copyFileSync(join(pastaDa(atual.versao), arquivo), join(pasta, arquivo))
       const { id: chave, nome, esquemas } = fonte
       writeFileSync(join(pasta, 'catalogo.json'), JSON.stringify({ fontes: [...outras, { id: chave, nome, esquemas, camadas }], conceitos: [...outros, ...conceitos] }))

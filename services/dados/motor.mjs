@@ -62,7 +62,7 @@ function enderecar({ fontes, conceitos }) {
 /**
  * Lê uma pasta de dados: os arquivos e o `catalogo.json` que os descreve.
  * As fontes abrem só para leitura e o DuckDB não alcança nenhum arquivo fora da pasta.
- * Sem pasta, o motor abre vazio: é o serviço à espera da primeira cópia.
+ * Sem pasta, o motor abre vazio: é o serviço à espera da primeira leitura.
  */
 export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado', prazoMs = 15_000, memoria = '512MB', log = console.error }) {
   const pasta = caminho && resolve(caminho)

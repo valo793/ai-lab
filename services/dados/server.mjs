@@ -8,11 +8,16 @@ import { gunzipSync } from 'node:zlib'
 import { abrirEntrada } from './entrada.mjs'
 import { ErroDeDados } from './erro.mjs'
 import { abrirMotor } from './motor.mjs'
+import { abrirPonte } from './ponte.mjs'
 import { abrirPython } from './python.mjs'
 import { abrirWorkspace } from './workspace.mjs'
 
+/** Só a ponte usa estas rotas, com a chave de envio. */
+const DA_PONTE = ['/v1/fontes', '/v1/ponte/*']
 const HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i
 const LIMITE = 1024 * 1024
+// A leitura é pedida antes de cada resposta: se a última tem mais de uma hora, a fonte parou de responder.
+const HORA = 3_600_000
 const PACOTE = 16 * LIMITE
 const PACOTE_ABERTO = 64 * LIMITE
 
@@ -51,7 +56,7 @@ const consultas = celulas => celulas.filter(celula => celula.tipo === 'sql')
 const sqlDe = celulas => consultas(celulas).map(celula => celula.sql).join('\n;\n')
 
 /** Caminho, com `*` no lugar do identificador, e o que cada método faz. */
-function rotas(dados, workspace, python) {
+function rotas(dados, workspace, python, ponte) {
   // Uma escolha feita durante a troca de versão não pode se perder: as duas mudam uma de cada vez.
   let vez = Promise.resolve()
   const naVez = acao => {
@@ -61,7 +66,9 @@ function rotas(dados, workspace, python) {
   }
   const conferidas = usa => {
     const datas = dados.motor.definicao.fontes.filter(({ nome }) => usa.some(({ fontes }) => fontes.some(fonte => fonte.nome === nome))).map(({ id }) => dados.conferida(id)).filter(Boolean)
-    return datas.length ? { atualizado_em: datas.sort()[0] } : {}
+    if (!datas.length) return {}
+    const [atualizado_em] = datas.sort()
+    return { atualizado_em, ...(Date.now() - Date.parse(atualizado_em) > HORA && { parada: true }) }
   }
   const item = async nome => {
     const achado = await dados.motor.item(nome)
@@ -73,27 +80,33 @@ function rotas(dados, workspace, python) {
       arquivos: arquivos.filter(({ texto, tipo }) => usa(texto, tipo)).map(({ id, nome, tipo }) => ({ id, nome, tipo }))
     }
   }
+  const doAgora = acao => async (...pedido) => { await ponte.atualizar(); return acao(...pedido) }
   return {
-    '/v1/fontes': { PUT: (_, pacote) => naVez(() => dados.receber(pacote)) },
-    '/v1/catalogo': { GET: () => {
+    '/v1/ponte/*': { GET: (fonte, _, res) => ponte.esperar(fonte, res) },
+    '/v1/fontes': { PUT: async (_, pacote) => {
+      const resultado = await naVez(() => dados.receber(pacote))
+      ponte.entregue(pacote.fonte.id)
+      return resultado
+    } },
+    '/v1/catalogo': { GET: doAgora(() => {
       const { fontes, ...catalogo } = dados.motor.catalogo()
       return { ...catalogo, fontes: fontes.map(fonte => ({ ...fonte, ...(dados.conferida(fonte.id) && { atualizado_em: dados.conferida(fonte.id) }) })) }
-    } },
-    '/v1/itens/*': { GET: item },
+    }) },
+    '/v1/itens/*': { GET: doAgora(item) },
     '/v1/itens/*/decisao': { PUT: async (id, { opcao }) => { await naVez(() => dados.motor.decidir(id, opcao)); return item(id) } },
-    '/v1/consulta': { POST: async (_, { sql }) => {
+    '/v1/consulta': { POST: doAgora(async (_, { sql }) => {
       const resultado = await dados.motor.consultar(sql)
       return { ...resultado, ...conferidas(resultado.usa) }
-    } },
-    '/v1/python': { POST: async (_, { codigo }) => {
+    }) },
+    '/v1/python': { POST: doAgora(async (_, { codigo }) => {
       if (!python) throw new ErroDeDados(409, 'python_desligado', 'O Python ainda não está ligado neste serviço.')
       const comecou = performance.now()
       const consultas = []
       const { colunas, ...resultado } = await python(codigo, sql => { consultas.push(sql); return dados.motor.exportar(sql) })
       const usa = dados.motor.usados(consultas.join('\n;\n'))
       return { ...resultado, ...dados.motor.descrever(colunas, usa), ms: Math.round(performance.now() - comecou), ...conferidas(usa) }
-    } },
-    '/v1/contexto': { POST: (_, { pergunta }) => dados.motor.contexto(pergunta) },
+    }) },
+    '/v1/contexto': { POST: doAgora((_, { pergunta }) => dados.motor.contexto(pergunta)) },
     '/v1/workspace': { GET: () => {
       const { pastas, notebooks, arquivos } = workspace.listar()
       return { python: Boolean(python), pastas, arquivos: arquivos.map(({ id, pasta, nome, tipo, alterado_em }) => ({ id, pasta, nome, tipo, alterado_em })), notebooks: notebooks.map(({ celulas, ...notebook }) => ({
@@ -112,10 +125,10 @@ function rotas(dados, workspace, python) {
 /** Uma pasta pronta: nada chega de fora. */
 export const fixo = motor => ({ motor, conferida: () => undefined })
 
-/** `dados` é o motor de uma pasta pronta ou a entrada que recebe cópias. Só com `chave` o serviço aceita pacotes, e só com `python` ele roda código. */
-export function criarServidor(dados, workspace, { chave, python, log = console.error } = {}) {
-  const tabela = Object.entries(rotas(dados, workspace, python)).map(([caminho, metodos]) =>
-    [new RegExp('^' + caminho.replace('*', '([a-z0-9_.-]+)') + '$', 'i'), metodos])
+/** `dados` é o motor de uma pasta pronta ou a entrada que recebe leituras. Só com `chave` o serviço aceita pacotes, e só com `python` ele roda código. */
+export function criarServidor(dados, workspace, { chave, python, ponte = abrirPonte(dados.conferida), log = console.error } = {}) {
+  const tabela = Object.entries(rotas(dados, workspace, python, ponte)).map(([caminho, metodos]) =>
+    [new RegExp('^' + caminho.replace('*', '([a-z0-9_.-]+)') + '$', 'i'), metodos, DA_PONTE.includes(caminho)])
   return createServer(async (req, res) => {
     const responder = (status, corpo) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
@@ -128,17 +141,16 @@ export function criarServidor(dados, workspace, { chave, python, log = console.e
       if (!HOST.test(req.headers.host ?? '') || Object.hasOwn(req.headers, 'origin')) {
         throw new ErroDeDados(403, 'origem_proibida', 'Use o endereço local do serviço, sem o cabeçalho Origin.')
       }
-      const [rota, metodos] = tabela.find(([padrao]) => padrao.test(caminho)) ?? []
+      const [rota, metodos, daPonte] = tabela.find(([padrao]) => padrao.test(caminho)) ?? []
       if (!rota) throw new ErroDeDados(404, 'nao_encontrado', 'Rota não encontrada.')
       if (!Object.hasOwn(metodos, req.method)) {
         res.setHeader('Allow', Object.keys(metodos).join(', '))
         throw new ErroDeDados(405, 'metodo_invalido', 'Método não permitido nesta rota.')
       }
-      const pacote = caminho === '/v1/fontes'
-      if (pacote && !chave) throw new ErroDeDados(404, 'nao_encontrado', 'Este serviço não recebe pacotes.')
-      if (pacote && !chaveCerta(req, chave)) throw new ErroDeDados(401, 'chave_invalida', 'A chave de envio não confere.')
-      const corpo = pacote ? await lerPacote(req) : ['POST', 'PUT'].includes(req.method) ? await lerJson(req) : undefined
-      responder(200, await metodos[req.method](rota.exec(caminho)[1], corpo))
+      if (daPonte && !chave) throw new ErroDeDados(404, 'nao_encontrado', 'Este serviço não recebe pacotes.')
+      if (daPonte && !chaveCerta(req, chave)) throw new ErroDeDados(401, 'chave_invalida', 'A chave de envio não confere.')
+      const corpo = ['POST', 'PUT'].includes(req.method) ? await (daPonte ? lerPacote : lerJson)(req) : undefined
+      responder(200, await metodos[req.method](rota.exec(caminho)[1], corpo, res))
     } catch (erro) {
       if (res.destroyed) return
       if (erro instanceof ErroDeDados) return responder(erro.status, { erro: { codigo: erro.codigo, mensagem: erro.message } })
@@ -160,13 +172,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     estado = env.DADOS_ESTADO ? daqui(env.DADOS_ESTADO) : pasta + '-estado'
     dados = await abrirEntrada({ pasta, estado, memoria })
   } else {
-    if (!env.DADOS_PASTA) throw new Error('Defina DADOS_PASTA com a pasta que tem o catalogo.json, ou DADOS_ENTRADA para receber cópias.')
+    if (!env.DADOS_PASTA) throw new Error('Defina DADOS_PASTA com a pasta que tem o catalogo.json, ou DADOS_ENTRADA para ler fontes pela ponte.')
     const pasta = daqui(env.DADOS_PASTA)
     estado = env.DADOS_ESTADO ? daqui(env.DADOS_ESTADO) : pasta + '-estado'
     dados = fixo(await abrirMotor({ pasta, estado, memoria }))
   }
   const workspace = abrirWorkspace(estado)
-  const app = criarServidor(dados, workspace, { chave, python: env.DADOS_PYTHON && abrirPython({ comando: env.DADOS_PYTHON }) })
+  const ponte = abrirPonte(dados.conferida)
+  const app = criarServidor(dados, workspace, { chave, ponte, python: env.DADOS_PYTHON && abrirPython({ comando: env.DADOS_PYTHON }) })
   app.listen(Number(env.PORT ?? 8080), env.DADOS_ENDERECO ?? '127.0.0.1')
-  for (const sinal of ['SIGTERM', 'SIGINT']) process.on(sinal, () => app.close(async () => { await dados.motor.fechar(); workspace.fechar() }))
+  for (const sinal of ['SIGTERM', 'SIGINT']) process.on(sinal, () => {
+    app.close(async () => { await dados.motor.fechar(); workspace.fechar() })
+    ponte.fechar()
+  })
 }

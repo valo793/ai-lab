@@ -14,8 +14,10 @@ interface DataContent extends DataSummary {
   linhagem: LineageStep[][]
   notebooks: DataSummary[]
   arquivos: { id: string; nome: string; tipo: 'sql' | 'python' }[]
-  /** Last time the copy was checked. Absent when the service reads the source itself. */
+  /** When the source was last read. Absent when the service has the files itself. */
   atualizado_em?: string
+  /** The source stopped answering, so this data is old. */
+  parada?: boolean
 }
 export interface DataDecision {
   pergunta: string; em_uso: string; decidida: boolean

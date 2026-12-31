@@ -72,13 +72,18 @@ jobs:
       - name: Publish immutable releases
         run: |
           docker buildx create --use --name homelab-publisher
+          # The registry sometimes refuses a manifest because it does not know yet the layers that it has just received.
           publish() {
-            docker buildx build --platform linux/amd64 --push --sbom=true --provenance=true \
-              --file "$2" \
-              --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-              --label "io.github.actions.run-id=${GITHUB_RUN_ID}" \
-              --tag "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$1:${GITHUB_SHA}" .
+            for wait in 15 30 60 0; do
+              docker buildx build --platform linux/amd64 --push --sbom=true --provenance=true \
+                --file "$2" \
+                --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+                --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+                --label "io.github.actions.run-id=${GITHUB_RUN_ID}" \
+                --tag "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$1:${GITHUB_SHA}" . && return
+              sleep "$wait"
+            done
+            return 1
           }
           publish ai-lab crates/conversas/Dockerfile
           publish ai-lab-modelos services/modelos/Dockerfile

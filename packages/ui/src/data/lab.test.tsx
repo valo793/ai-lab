@@ -107,6 +107,22 @@ it('testar mostra o resultado sem rodar a pipeline, e rodar tudo guarda antes o 
   expect(vi.mocked(all.workspace.saveFile).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(all.lab.run).mock.invocationCallOrder[0])
 })
 
+it('a altura dos passos é a que cabe neles até a pessoa mudar, e fica guardada', async () => {
+  const all = service([ready], files)
+  await open(all)
+  const bar = () => screen.getByRole('separator', { name: 'Dividir passos e código' })
+  await screen.findByRole('textbox', { name: 'limpos.sql' })
+  expect(bar()).not.toHaveAttribute('aria-valuenow')
+  for (let at = 0; at < 6; at++) fireEvent.keyDown(bar(), { key: 'ArrowDown' })
+  expect(bar()).toHaveAttribute('aria-valuenow', '35')
+  cleanup()
+  await open(all)
+  expect(bar()).toHaveAttribute('aria-valuenow', '35')
+  expect(screen.getByRole('separator', { name: 'Dividir código e resultado' })).toHaveAttribute('aria-valuenow', '46')
+  fireEvent.doubleClick(bar())
+  expect(bar()).not.toHaveAttribute('aria-valuenow')
+})
+
 it('muda a tabela de destino, com o aviso do que sai do catálogo', async () => {
   const all = service([ready], files)
   await open(all)

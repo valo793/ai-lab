@@ -4,6 +4,7 @@ import { Icon } from '../conversation'
 import type { Language } from '../workspace/contract'
 import { FileBadge } from '../workspace/parts'
 import { FileEditor, FileName } from '../workspace/QueriesPane'
+import { Split } from '../workspace/Split'
 import type { FileAskState } from '../workspace/useFileAsk'
 import { fileName, type FilesState } from '../workspace/useFiles'
 import type { WorkspaceState } from '../workspace/useWorkspace'
@@ -259,15 +260,17 @@ function OnePipeline(props: Props & { pipeline: LabPipeline; first?: { step?: st
     </header>
     <div className="data-tabs" role="tablist" aria-label="Pipeline">{[false, true].map(kind => <button type="button" role="tab" key={String(kind)} aria-selected={runs === kind} onClick={() => setRuns(kind)}>{kind ? 'Execuções' : 'Passos'}</button>)}</div>
     {lab.failure && <div className="queries-failure"><Notice>{lab.failure}</Notice></div>}
-    {runs ? <div className="lab-runs"><Runs key={`${ultima?.id} ${ultima?.passos.map(({ situacao }) => situacao).join()}`} port={port} id={pipeline.id} onTable={onTable} /></div> : <>
-      <div className="flow-scroll lab-board"><ol className="flow pipe-flow" aria-label="Passos" data-running={rodando || undefined}>
-        {pipeline.passos.map(item => <li key={item.id}>{naming === item.id ? <div className="lab-naming"><FileBadge tipo={item.tipo} /><FileName file={item} label="Nome do passo" onDone={nome => void rename(item, nome)} /></div> :
-          <button type="button" aria-pressed={item.id === step?.id} title={`${item.nome} grava em ${address(item)}`} onClick={() => setChosen(item.id)} onDoubleClick={() => { if (!off) setNaming(item.id) }}>
-            <strong><FileBadge tipo={item.tipo} /><span>{item.nome}</span>{progress(item.id) && <Dot of={progress(item.id)!.situacao} />}</strong>
-            <small><SchemaIcon id={item.esquema} /><span>{address(item)}</span></small></button>}</li>)}
-        <li><AddStep files={files} workspace={workspace} disabled={off} onChoose={choice => void add(choice)} /></li></ol></div>
-      {step ? <StepEditor key={step.id} {...props} step={step} onRename={() => setNaming(step.id)} onRemoved={() => setChosen(undefined)} /> :
-        <div className="lab-step output-idle"><p>Crie o primeiro passo para começar.</p></div>}</>}
+    {runs ? <div className="lab-runs"><Runs key={`${ultima?.id} ${ultima?.passos.map(({ situacao }) => situacao).join()}`} port={port} id={pipeline.id} onTable={onTable} /></div> :
+      <Split fit name="divisao-passos" label="Dividir passos e código">
+        <div className="flow-scroll lab-board"><ol className="flow pipe-flow" aria-label="Passos" data-running={rodando || undefined}>
+          {pipeline.passos.map(item => <li key={item.id}>{naming === item.id ? <div className="lab-naming"><FileBadge tipo={item.tipo} /><FileName file={item} label="Nome do passo" onDone={nome => void rename(item, nome)} /></div> :
+            <button type="button" aria-pressed={item.id === step?.id} title={`${item.nome} grava em ${address(item)}`} onClick={() => setChosen(item.id)} onDoubleClick={() => { if (!off) setNaming(item.id) }}>
+              <strong><FileBadge tipo={item.tipo} /><span>{item.nome}</span>{progress(item.id) && <Dot of={progress(item.id)!.situacao} />}</strong>
+              <small><SchemaIcon id={item.esquema} /><span>{address(item)}</span></small></button>}</li>)}
+          <li><AddStep files={files} workspace={workspace} disabled={off} onChoose={choice => void add(choice)} /></li></ol></div>
+        {step ? <StepEditor key={step.id} {...props} step={step} onRename={() => setNaming(step.id)} onRemoved={() => setChosen(undefined)} /> :
+          <div className="lab-step output-idle"><p>Crie o primeiro passo para começar.</p></div>}
+      </Split>}
   </section>
 }
 

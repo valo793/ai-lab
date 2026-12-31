@@ -9,7 +9,9 @@ import { commandLine, CommandBlock, Diff, Elapsed, fullCommand, toolLabel, ToolR
 import type { AgentEvent, AgentPort, Command, CustomModels, ConversationStore, Dictation, ConversationSummary, ModelInfo, Access, Session, TaskStatus, RestartRisk } from './contract'
 import { accessLevel, accessLevels, defaultAccess } from './access'
 import type { ModelSettingsPreview } from './ModelSettings'
+import { services } from './Connections'
 import { Settings, type SettingsSection } from './Settings'
+import type { ConnectionsState } from './useConnections'
 import { modelOption } from './models'
 import type { AppUpdateState } from './useAppUpdate'
 import { reduceAgentEvent, verifiedCommand, type AgentState } from './reducer'
@@ -109,7 +111,7 @@ function without<T>(items: Record<string, T>, id: string) {
   return next
 }
 
-export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPrompt, initialDelivery, initialAttachments, appUpdate, customModels, settingsOpen, onSettingsOpenChange, settingsPreview, settingsSection = 'permissoes', inert, onSaveQueue, onRestartRisk, dictation: speech, recorder, data: dataPort, workspace: workspacePort }: {
+export function AgentWorkspace({ port, store, models, selectRoot, simulated = false, initialRoot, initialPrompt, initialDelivery, initialAttachments, appUpdate, connections, customModels, settingsOpen, onSettingsOpenChange, settingsPreview, settingsSection = 'permissoes', inert, onSaveQueue, onRestartRisk, dictation: speech, recorder, data: dataPort, workspace: workspacePort }: {
   port: AgentPort
   store?: ConversationStore
   /** Without it the app is only the conversations. */
@@ -122,6 +124,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   /** Replaces the microphone in tests and previews. */
   recorder?: Recorder
   models: ModelInfo[]
+  connections?: ConnectionsState
   customModels?: CustomModels
   appUpdate?: AppUpdateState
   settingsOpen?: boolean
@@ -136,7 +139,9 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   initialAttachments?: DraftAttachment[]
 }) {
   const [states, dispatch] = useReducer(collect, {})
-  const [area, setArea] = useState<Area>('chat')
+  const [chosenArea, setArea] = useState<Area>('chat')
+  // The data connection can be removed while one of its areas is open.
+  const area = dataPort ? chosenArea : 'chat'
   const inCatalog = area === 'catalog'
   const inQueries = area === 'queries'
   const inPipeline = area === 'pipeline'
@@ -187,6 +192,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const [addingModel, setAddingModel] = useState(false)
   const [section, setSection] = useState(settingsSection)
   const showSettings = Boolean(settingsOpen)
+  const broken = connections?.items.find(({ estado }) => estado === 'falhou' || estado === 'parada')
   useLayoutEffect(() => {
     if (showSettings || !settingsOrigin.current) return
     const origin = settingsOrigin.current
@@ -651,7 +657,8 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
           </li>)}</ul>
           {saved.more && !query && <button type="button" className="button-quiet saved-more" onClick={() => void saved.showMore()}>Mostrar mais</button>}
         </>}
-        footer={<><span className="dot" data-state={local ? 'ok' : 'idle'} />{local ? 'Modelo conectado' : 'Procurando o modelo…'}
+        footer={<>{broken ? <button type="button" className="button-quiet sidebar-broken" title={broken.motivo} onClick={event => openSettings(event.currentTarget, 'conexoes')}><span className="dot" data-state="failed" />{services[broken.id].name} sem conexão</button> :
+          <><span className="dot" data-state={local ? 'ok' : 'idle'} />{local ? 'Modelo conectado' : 'Procurando o modelo…'}</>}
           {onSettingsOpenChange && <button type="button" className="icon-button sidebar-settings" ref={settingsGear}
             aria-label="Configurações" title="Configurações" onClick={event => openSettings(event.currentTarget)}>
             <Icon name="settings" />
@@ -815,7 +822,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       {inChat && panel && panelPath !== undefined && <Delivery key={panel.session} port={port} session={panel.session} files={[...delivered.values()]}
         path={panelPath} mode={panel.mode} viewport={panel.viewport} onSelect={inspect} onClose={() => setDelivery(undefined)} />}
     </div>
-    {showSettings && <Settings initial={section} appUpdate={appUpdate} customModels={customModels} models={models.filter(item => item.custom || item.data_policy)}
+    {showSettings && <Settings initial={section} appUpdate={appUpdate} connections={connections} customModels={customModels} models={models.filter(item => item.custom || item.data_policy)}
       selected={currentModel} startAdding={addingModel} preview={settingsPreview} onClose={() => onSettingsOpenChange?.(false)} />}
   </main>
 }

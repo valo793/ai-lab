@@ -82,7 +82,9 @@ Sem `pubkey`, o aplicativo não procura atualizações.
 
 ## Configurar
 
-O aplicativo lê variáveis de ambiente:
+Em **Configurações → Conexões**, informe `usuario@servidor` e a porta do serviço
+na máquina. O aplicativo abre o túnel usando sua chave SSH e seu `known_hosts`.
+As variáveis de ambiente abaixo têm preferência sobre as configurações do app.
 
 | Variável | Uso |
 |---|---|
@@ -91,7 +93,8 @@ O aplicativo lê variáveis de ambiente:
 | `AI_LAB_API_KEY` | Chave do servidor, se ele exigir |
 | `AI_LAB_EFFORT` | Nível de raciocínio inicial |
 | `AI_LAB_EXTERNAL_URL` | Endereço do [serviço de modelos de fora](services/modelos/README.md). Opcional. O aplicativo avisa e pede confirmação em cada sessão |
-| `AI_LAB_CONVERSAS_URL` | Endereço do serviço de conversas, sempre em `http://127.0.0.1:porta`. Sem ela, a conversa dura até fechar o aplicativo |
+| `AI_LAB_CONVERSAS_URL` | Endereço do serviço de conversas, sempre em `http://127.0.0.1:porta` |
+| `AI_LAB_DADOS_URL` | Endereço do serviço de dados, sempre em `http://127.0.0.1:porta` |
 | `AI_LAB_SIMULADO=1` | Abre com um modelo simulado, para conhecer a interface |
 
 ## Testar

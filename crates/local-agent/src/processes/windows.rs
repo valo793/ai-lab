@@ -2,11 +2,16 @@ use super::{Cancellation, Command, Output};
 use crate::{Error, Result};
 use std::{
     ffi::OsStr,
-    fs::File,
+    fs::{File, OpenOptions},
     io::{self, Read},
     mem::{size_of, size_of_val, zeroed},
-    os::windows::{ffi::OsStrExt, io::FromRawHandle},
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::Path,
     ptr::{null, null_mut},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -17,7 +22,11 @@ use windows_sys::Win32::{
     Security::{
         GetTokenInformation, TokenElevation, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY,
     },
-    System::{JobObjects::*, Pipes::CreatePipe, Threading::*},
+    System::{
+        JobObjects::*,
+        Pipes::{CreatePipe, PeekNamedPipe},
+        Threading::*,
+    },
 };
 
 struct Handle(HANDLE);
@@ -155,26 +164,29 @@ fn quote(output: &mut Vec<u16>, input: &OsStr) {
 struct Attributes(Vec<usize>);
 
 impl Attributes {
-    fn handles(handles: &mut [HANDLE]) -> Result<Self> {
+    fn new(count: u32) -> Result<Self> {
         let mut size = 0;
         unsafe {
-            InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+            InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size);
         }
         if size == 0 {
             return Err(os_error());
         }
         let mut storage = vec![0usize; size.div_ceil(size_of::<usize>())];
         let ptr = storage.as_mut_ptr().cast();
-        if unsafe { InitializeProcThreadAttributeList(ptr, 1, 0, &mut size) } == 0 {
+        if unsafe { InitializeProcThreadAttributeList(ptr, count, 0, &mut size) } == 0 {
             return Err(os_error());
         }
-        let attributes = Self(storage);
+        Ok(Self(storage))
+    }
+
+    fn set_handles(&mut self, attribute: u32, handles: &[HANDLE]) -> Result<()> {
         if unsafe {
             UpdateProcThreadAttribute(
-                ptr,
+                self.0.as_mut_ptr().cast(),
                 0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                handles.as_mut_ptr().cast(),
+                attribute as usize,
+                handles.as_ptr().cast(),
                 std::mem::size_of_val(handles),
                 null_mut(),
                 null_mut(),
@@ -183,7 +195,7 @@ impl Attributes {
         {
             return Err(os_error());
         }
-        Ok(attributes)
+        Ok(())
     }
 }
 
@@ -191,6 +203,145 @@ impl Drop for Attributes {
     fn drop(&mut self) {
         unsafe {
             DeleteProcThreadAttributeList(self.0.as_mut_ptr().cast());
+        }
+    }
+}
+
+pub(crate) struct Job(OwnedHandle);
+
+impl Job {
+    pub(crate) fn new() -> Result<Self> {
+        let handle = unsafe { CreateJobObjectW(null(), null()) };
+        if handle.is_null() {
+            return Err(os_error());
+        }
+        let job = Self(unsafe { OwnedHandle::from_raw_handle(handle) });
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if unsafe {
+            SetInformationJobObject(
+                job.0.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                size_of_val(&limits) as u32,
+            )
+        } == 0
+        {
+            return Err(os_error());
+        }
+        Ok(job)
+    }
+
+    pub(crate) fn spawn(
+        &self,
+        program: &Path,
+        args: &[String],
+    ) -> Result<(TunnelProcess, tokio::task::JoinHandle<Vec<u8>>)> {
+        let null_file = OpenOptions::new().read(true).write(true).open("NUL")?;
+        let null_io = null_file.as_raw_handle();
+        if unsafe { SetHandleInformation(null_io, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+            return Err(os_error());
+        }
+        let (stderr, stderr_child) = pipe()?;
+        if unsafe { SetHandleInformation(stderr.0, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(os_error());
+        }
+        let inherited = [null_io, stderr_child.0];
+        let jobs = [self.0.as_raw_handle()];
+        let mut attributes = Attributes::new(2)?;
+        attributes.set_handles(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)?;
+        // Assignment at creation keeps the child covered even if the app exits during spawn.
+        attributes.set_handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+        let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
+        startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = null_io;
+        startup.StartupInfo.hStdOutput = null_io;
+        startup.StartupInfo.hStdError = stderr_child.0;
+        startup.lpAttributeList = attributes.0.as_mut_ptr().cast();
+        let mut info: PROCESS_INFORMATION = unsafe { zeroed() };
+        let application = wide(program.as_os_str());
+        let mut arguments = Vec::new();
+        quote(&mut arguments, program.as_os_str());
+        for arg in args {
+            arguments.push(b' ' as u16);
+            quote(&mut arguments, OsStr::new(arg));
+        }
+        arguments.push(0);
+        if unsafe {
+            CreateProcessW(
+                application.as_ptr(),
+                arguments.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                null(),
+                null(),
+                &startup.StartupInfo,
+                &mut info,
+            )
+        } == 0
+        {
+            return Err(os_error());
+        }
+        drop(Handle(info.hThread));
+        drop(stderr_child);
+        let process = Arc::new(unsafe { OwnedHandle::from_raw_handle(info.hProcess) });
+        let child = TunnelProcess(process.clone());
+        let stderr = std::mem::ManuallyDrop::new(stderr);
+        let stderr = unsafe { File::from_raw_handle(stderr.0) };
+        Ok((
+            child,
+            tokio::task::spawn_blocking(move || tunnel_stderr(&process, stderr)),
+        ))
+    }
+}
+
+pub(crate) struct TunnelProcess(Arc<OwnedHandle>);
+
+impl Drop for TunnelProcess {
+    fn drop(&mut self) {
+        let process = self.0.as_raw_handle();
+        unsafe {
+            if TerminateProcess(process, 1) != 0 {
+                // The replacement needs to bind the same local port.
+                WaitForSingleObject(process, INFINITE);
+            }
+        }
+    }
+}
+
+fn tunnel_stderr(process: &OwnedHandle, mut stderr: File) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let wait = unsafe { WaitForSingleObject(process.as_raw_handle(), 100) };
+        // A program started by SSH may keep the pipe open after SSH exits.
+        for _ in 0..8 {
+            let mut available = 0;
+            if unsafe {
+                PeekNamedPipe(
+                    stderr.as_raw_handle(),
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    &mut available,
+                    null_mut(),
+                )
+            } == 0
+                || available == 0
+            {
+                break;
+            }
+            let size = buffer.len().min(available as usize);
+            let Ok(read) = stderr.read(&mut buffer[..size]) else {
+                break;
+            };
+            output.extend_from_slice(&buffer[..read.min(MAX_OUTPUT - output.len())]);
+        }
+        if wait != windows_sys::Win32::Foundation::WAIT_TIMEOUT {
+            return output;
         }
     }
 }
@@ -205,23 +356,7 @@ pub(crate) fn run(
     }
     unelevated()?;
     let start = Instant::now();
-    let job = Handle(unsafe { CreateJobObjectW(null(), null()) });
-    if job.0.is_null() {
-        return Err(os_error());
-    }
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if unsafe {
-        SetInformationJobObject(
-            job.0,
-            JobObjectExtendedLimitInformation,
-            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            size_of_val(&limits) as u32,
-        )
-    } == 0
-    {
-        return Err(os_error());
-    }
+    let job = Job::new()?;
     let (stdout, stdout_child) = pipe()?;
     let (stderr, stderr_child) = pipe()?;
     let (stdin_child, stdin) = pipe()?;
@@ -231,8 +366,9 @@ pub(crate) fn run(
             return Err(os_error());
         }
     }
-    let mut inherited = [stdin_child.0, stdout_child.0, stderr_child.0];
-    let mut attributes = Attributes::handles(&mut inherited)?;
+    let inherited = [stdin_child.0, stdout_child.0, stderr_child.0];
+    let mut attributes = Attributes::new(1)?;
+    attributes.set_handles(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)?;
     let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -305,7 +441,7 @@ pub(crate) fn run(
     }
     let process = Handle(info.hProcess);
     let main_thread = Handle(info.hThread);
-    if unsafe { AssignProcessToJobObject(job.0, process.0) } == 0 {
+    if unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), process.0) } == 0 {
         let error = os_error();
         unsafe {
             TerminateProcess(process.0, 1);

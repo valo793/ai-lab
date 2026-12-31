@@ -21,8 +21,8 @@ function useDetail(stage: Stage) {
 }
 
 /** Covers the window while the server answers and the model loads. The app is already usable behind it. */
-export function Startup({ stage, model, message, onEnter, onRetry }: {
-  stage: Stage; model?: string; message?: string; onEnter: () => void; onRetry: () => void
+export function Startup({ stage, model, message, problem, onEnter, onRetry, onConnections }: {
+  stage: Stage; model?: string; message?: string; /** Why the server does not answer, when the app knows. */ problem?: string; onEnter: () => void; onRetry: () => void; onConnections?: () => void
 }) {
   const [elapsed, setElapsed] = useState(0)
   useEffect(() => {
@@ -38,9 +38,9 @@ export function Startup({ stage, model, message, onEnter, onRetry }: {
 
   const detail = useDetail(stage)
   const name = model ? modelOption(model).label : 'o modelo'
-  const title = { connecting: 'Conectando', preparing: `Preparando ${name}`, ready: 'Tudo pronto', failed: 'O modelo não carregou' }[stage]
+  const title = { connecting: problem ? 'Sem conexão' : 'Conectando', preparing: `Preparando ${name}`, ready: 'Tudo pronto', failed: 'O modelo não carregou' }[stage]
   const hint = {
-    connecting: elapsed < 15_000 ? 'Procurando o seu servidor.' : 'O servidor ainda não respondeu. Continuo tentando.',
+    connecting: problem ? problem : elapsed < 15_000 ? 'Procurando o seu servidor.' : 'O servidor ainda não respondeu. Continuo tentando.',
     preparing: elapsed < 12_000 ? 'Só um instante.' : 'Ele estava descansando. Pode levar uns 3 minutos.',
     ready: 'Bom trabalho.', failed: message || 'O servidor respondeu com erro.',
   }[stage]
@@ -57,6 +57,9 @@ export function Startup({ stage, model, message, onEnter, onRetry }: {
     <div className="startup-foot">{stage === 'failed' ? <>
       <button type="button" className="button-outline" onClick={onEnter}>Entrar assim mesmo</button>
       <button type="button" className="primary" onClick={onRetry}>Tentar de novo</button>
+    </> : problem && stage === 'connecting' ? <>
+      <button type="button" className="button-outline" onClick={onEnter}>Entrar assim mesmo</button>
+      <button type="button" className="primary" onClick={onConnections}>Ver conexões</button>
     </> : stage !== 'ready' && elapsed >= 3000 && <button type="button" className="button-quiet" onClick={onEnter}>
       Entrar enquanto carrega <span className="elapsed" aria-hidden="true">{seconds(Math.floor(elapsed / 1000) * 1000)}</span></button>}</div>
   </section>

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { AgentEvent, AgentPort, AppUpdater, ConversationStore, CustomModels, DataPort, Dictation, ModelInfo, WorkspacePort } from '@ai-lab/ui/agent'
+import type { AgentEvent, AgentPort, AppUpdater, Connection, ConnectionsPort, ConversationStore, CustomModels, DataPort, Dictation, ModelInfo, WorkspacePort } from '@ai-lab/ui/agent'
 
 export const selectRoot = (start?: string) => invoke<string | null>('select_root', { start })
 export const listModels = () => invoke<ModelInfo[]>('list_models')
@@ -20,6 +20,15 @@ export const port: AgentPort = {
   close_session: input => invoke('close_session', { ...input }),
   subscribe(listener) {
     const stop = listen<AgentEvent>('agent-event', event => listener(event.payload))
+    return () => { void stop.then(unlisten => unlisten()) }
+  },
+}
+
+export const connections: ConnectionsPort = {
+  list: () => invoke<Connection[]>('connections'),
+  save: (id, target) => invoke('save_connection', { id, target }),
+  subscribe(listener) {
+    const stop = listen('connections-changed', listener)
     return () => { void stop.then(unlisten => unlisten()) }
   },
 }

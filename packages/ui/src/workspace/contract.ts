@@ -40,10 +40,12 @@ export interface Question {
   /** The query or file to change, and why it did not run. */
   codigo?: string
   erro?: string
+  /** What was already said about this file, for "explique melhor". */
+  conversa?: { pedido: string; resposta: string }[]
 }
 export interface Answer {
   titulo: string; leitura: string
-  /** Empty when the data does not exist; `aviso` says so. */
+  /** Empty when the data does not exist or the person only asked about the code; `aviso` has the words. */
   codigo: string
   aviso: string; resultado: (QueryResult & Partial<PythonResult>) | null; erro: string | null
 }

@@ -86,6 +86,13 @@ pub struct Earlier {
     pub sql: String,
 }
 
+/// One exchange of the chat about a file.
+#[derive(Deserialize)]
+pub struct Said {
+    pub pedido: String,
+    pub resposta: String,
+}
+
 #[derive(Deserialize)]
 pub struct Question {
     pub pergunta: String,
@@ -100,6 +107,9 @@ pub struct Question {
     pub codigo: Option<String>,
     /// Why it did not run.
     pub erro: Option<String>,
+    /// What was already said about this file, so that "explique melhor" makes sense.
+    #[serde(default)]
+    pub conversa: Vec<Said>,
 }
 
 #[derive(Default, Deserialize)]
@@ -136,12 +146,19 @@ fn opening(question: &Question, context: &Value) -> Vec<Value> {
     for Earlier { titulo, sql } in earlier {
         request += &format!("Consulta que já está no notebook, \"{titulo}\":\n{sql}\n\n");
     }
+    let said = question
+        .conversa
+        .iter()
+        .skip(question.conversa.len().saturating_sub(PREVIOUS));
+    for Said { pedido, resposta } in said {
+        request += &format!("Antes, a pessoa pediu: {pedido}\nVocê respondeu: {resposta}\n\n");
+    }
     if let Some(code) = &question.codigo {
         let what = match question.linguagem {
             Language::Sql => "Mude esta consulta",
             Language::Python => "Mude este código",
         };
-        request += &format!("{what}, mantendo o que não foi pedido para mudar:\n{code}\n\n");
+        request += &format!("{what}, mantendo o que não foi pedido para mudar:\n{code}\n\nSe o pedido for só uma pergunta sobre ele, sem nada para mudar, deixe {} vazio e responda em aviso, em português simples.\n\n", question.linguagem.field());
     }
     if let Some(error) = &question.erro {
         request += &format!("Não rodou. A resposta foi:\n{error}\n\n");

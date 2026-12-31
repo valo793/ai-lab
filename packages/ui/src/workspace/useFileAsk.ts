@@ -4,22 +4,39 @@ import { today, useLocalModel } from './localModel'
 import { message } from './saving'
 import { outputOf, type FilesState } from './useFiles'
 
-/** What the AI is doing, or did last, in one file. */
-type Own = { text: string; pending?: boolean; notice?: string; /** The code before the AI changed it. */ before?: string; /** What the answer counts, for the code it belongs to. */ reading?: { code: string; text: string } }
+const remembered = 4
+/** A request and what came of it: still pending, a reply, or a failure. */
+export interface Turn {
+  text: string
+  /** Why the code did not run, when the request was to fix it. */
+  error?: string
+  pending?: boolean
+  reply?: string
+  failure?: string
+  /** The file was rewritten. */
+  change?: { /** What it was. */ before: string; code: string; rows?: number; failed: boolean; undone?: boolean }
+}
+type Own = { text: string; turns: Turn[] }
+const nothing: Own = { text: '', turns: [] }
 
-/** Asks a model of the person's own network to write or change the file on the screen. */
+/** A chat about each file with a model of the person's own network, which writes or changes the file. */
 export function useFileAsk(port: WorkspacePort | undefined, files: FilesState, models: string[]) {
   const [own, setOwn] = useState<Record<string, Own>>({})
   const turn = useRef<{ id: string }>(undefined)
   const { model, choose } = useLocalModel(models)
-  const change = useCallback((id: string, next: Partial<Own>) => setOwn(old => ({ ...old, [id]: { ...old[id] ?? { text: '' }, ...next } })), [])
+  const change = useCallback((id: string, next: (old: Own) => Partial<Own>) => setOwn(all => {
+    const old = all[id] ?? nothing
+    return { ...all, [id]: { ...old, ...next(old) } }
+  }), [])
+  const finish = useCallback((id: string, last: Partial<Turn>) =>
+    change(id, ({ turns }) => ({ turns: turns.map((item, at) => at === turns.length - 1 ? { ...item, pending: false, ...last } : item) })), [change])
 
   const stop = useCallback(() => {
     if (!turn.current) return
-    change(turn.current.id, { pending: false })
+    finish(turn.current.id, { failure: 'Você parou a resposta.' })
     turn.current = undefined
     void port?.stopAsking?.().catch(() => { /* the answer is dropped anyway */ })
-  }, [port, change])
+  }, [port, finish])
   // One answer at a time: leaving the file gives it up.
   useEffect(() => { if (turn.current && turn.current.id !== files.at) stop() }, [files.at, stop])
   useEffect(() => stop, [stop])
@@ -28,35 +45,47 @@ export function useFileAsk(port: WorkspacePort | undefined, files: FilesState, m
     const file = files.current(id)
     if (!port?.ask || !model || !file || turn.current || !text.trim()) return
     const mine = turn.current = { id }
-    change(id, { pending: true, notice: undefined, before: undefined })
+    const pedido = text.trim()
+    // Asking again takes the place of the attempt that failed.
+    const before = (own[id] ?? nothing).turns.filter((item, at, all) => at < all.length - 1 || !item.failure || item.text !== pedido)
+    change(id, () => ({ text: '', turns: [...before, { text: pedido, error, pending: true }] }))
     try {
-      const answer = await port.ask({ pergunta: text.trim(), hoje: today(), linguagem: file.tipo, codigo: file.texto.trim() ? file.texto : undefined, erro: error, anteriores: [] }, model)
+      const answer = await port.ask({
+        pergunta: pedido, hoje: today(), linguagem: file.tipo, codigo: file.texto.trim() ? file.texto : undefined, erro: error, anteriores: [],
+        conversa: before.flatMap(({ text, reply }) => reply ? [{ pedido: text, resposta: reply }] : []).slice(-remembered),
+      }, model)
       if (turn.current !== mine) return
       const now = files.current(id)
       if (!now) return
-      if (!answer.codigo) return change(id, { notice: answer.aviso || 'A IA não encontrou esse dado nas suas fontes.' })
+      if (!answer.codigo) return finish(id, { reply: answer.aviso || 'Não encontrei esse dado nas suas fontes.' })
       files.write(id, answer.codigo)
       files.place(id, answer.resultado ? outputOf(answer.codigo, answer.resultado) : { code: answer.codigo, running: false, error: answer.erro ?? undefined })
-      change(id, { text: '', before: now.texto, reading: answer.leitura ? { code: answer.codigo, text: answer.leitura } : undefined })
+      finish(id, {
+        reply: answer.leitura || answer.titulo || 'Pronto.',
+        change: { before: now.texto, code: answer.codigo, rows: answer.resultado?.colunas.length ? answer.resultado.linhas.length : undefined, failed: Boolean(answer.erro) },
+      })
     } catch (reason) {
-      if (turn.current === mine) change(id, { notice: message(reason, 'A IA não respondeu. Tente de novo.') })
+      if (turn.current === mine) finish(id, { failure: message(reason, 'A IA não respondeu.') })
     } finally {
-      if (turn.current === mine) {
-        turn.current = undefined
-        change(id, { pending: false })
-      }
+      if (turn.current === mine) turn.current = undefined
     }
   }
 
   return {
     enabled: Boolean(port?.ask), model, models, choose, stop, ask,
-    of: (id: string): Own => own[id] ?? { text: '' },
-    write: (id: string, text: string) => change(id, { text, notice: undefined }),
-    undo: (id: string) => {
-      const before = own[id]?.before
-      if (before === undefined) return
+    of: (id: string) => {
+      const { text, turns } = own[id] ?? nothing
+      const last = turns.findLast(({ change }) => change && !change.undone)
+      return { text, turns, pending: Boolean(turns.at(-1)?.pending), last, /** What the answer counts, for the code it belongs to. */ reading: last?.change && { code: last.change.code, text: last.reply! } }
+    },
+    write: (id: string, text: string) => change(id, () => ({ text })),
+    clear: (id: string) => change(id, () => ({ turns: [] })),
+    /** Takes back one change; the older ones stay to be taken back too. */
+    undo: (id: string, undone: Turn) => {
+      if (!undone.change) return
+      const { before } = undone.change
       files.write(id, before)
-      change(id, { before: undefined })
+      change(id, ({ turns }) => ({ turns: turns.map(item => item === undone ? { ...item, change: { ...undone.change!, undone: true } } : item) }))
       if (before.trim()) void files.run(id)
     },
   }

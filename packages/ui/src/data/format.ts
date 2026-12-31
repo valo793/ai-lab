@@ -18,6 +18,8 @@ export function readAt(at: string, now = new Date()) {
   return `${day}, ${clock.format(when)}`
 }
 
+export const size = (bytes: number) => bytes < 1024 ? count(bytes, 'byte', 'bytes') : bytes < 1024 * 1024 ? `${whole.format(Math.round(bytes / 1024))} KB` : `${decimal.format(Math.round(bytes / 104857.6) / 10)} MB`
+
 type Kind = Pick<DataField, 'tipo' | 'formato'>
 export const isNumber = (field: Kind) => /INT|DOUBLE|FLOAT|DECIMAL/.test(field.tipo)
 

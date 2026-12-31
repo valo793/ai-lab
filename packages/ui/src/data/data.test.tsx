@@ -7,7 +7,7 @@ import { AgentWorkspace } from '../agent/AgentWorkspace'
 import type { AgentPort } from '../agent/contract'
 import { outdated } from '../workspace/useWorkspace'
 import { readAt } from './format'
-import type { DataCatalog, DataConcept, DataPort, DataTable } from './contract'
+import type { DataCatalog, DataConcept, DataPort, DataTable, FileContent, Pipeline, StageFiles } from './contract'
 
 const gastos = 'financas.dia_a_dia.gastos'
 const transactions = 'aplicativo.banco.transactions'
@@ -39,10 +39,17 @@ const spending: DataConcept = {
 const table: DataTable = { id: transactions, nome: 'transactions', descricao: 'Lançamentos.', tipo: 'tabela', linhas: 1,
   campos: [{ nome: 'id', tipo: 'INTEGER', descricao: 'Número', exemplo: 1 }], amostra: [[1]], linhagem, notebooks: [], arquivos: [] }
 
+const pipeline: Pipeline = { id: 'aplicativo', nome: 'Cargas', descricao: 'Do e-mail ao banco.', etapas: [
+  { id: 'bronze', nome: 'Bronze', descricao: 'Como chegou.', tabelas: [{ id: transactions, nome: 'transactions', linhas: 1 }] },
+  { id: 'gold', nome: 'Gold', descricao: 'Pronto.', tabelas: [] }] }
+const file = { nome: 'ab12', caminho: 'ab/ab12', titulo: 'extrato.csv', tamanho: 2048, alterado_em: '2026-12-30T12:00:00Z' }
 const agent = { subscribe: () => () => {} } as unknown as AgentPort
 const createPort = (changes: Partial<DataPort> = {}): DataPort => ({
   catalog: vi.fn(async () => catalog),
   item: vi.fn(async id => id === transactions ? table : { ...spending, id }),
+  pipelines: vi.fn(async () => [pipeline]),
+  files: vi.fn(async (_, stage) => ({ pasta: `/dados/${stage}`, itens: stage === 'bronze' ? [file] : [], cortado: false })),
+  file: vi.fn(async () => ({ ...file, formato: 'csv' as const, colunas: [{ nome: 'dia', tipo: 'VARCHAR' }], linhas: [['01/12/2026']], cortado: false })),
   decide: vi.fn(async (_, option) => ({ ...spending, decisao: { ...spending.decisao!, em_uso: option, decidida: true } })),
   ...changes,
 })
@@ -186,4 +193,51 @@ it('voltar à área lê os dados de novo', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Conversas' }))
   await userEvent.click(screen.getByRole('button', { name: 'Catálogo' }))
   expect(port.catalog).toHaveBeenCalledTimes(2)
+})
+
+const openPipeline = async (changes: Partial<DataPort> = {}) => {
+  const port = createPort(changes)
+  open(port)
+  expect(port.pipelines).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: 'Pipeline' }))
+  return port
+}
+
+it('mostra os arquivos de cada etapa com o nome conhecido, abre um deles e volta', async () => {
+  const port = await openPipeline()
+  const row = await screen.findByRole('button', { name: /extrato\.csv.*2 KB/ })
+  expect(screen.getByText('/dados/bronze')).toBeVisible()
+  await userEvent.click(row)
+  expect(await screen.findByRole('cell', { name: '01/12/2026' })).toBeVisible()
+  expect(port.file).toHaveBeenCalledWith('aplicativo', 'bronze', 'ab/ab12')
+  expect(screen.getByText('ab/ab12')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Bronze' }))
+  await userEvent.click(screen.getByRole('button', { name: /^Gold/ }))
+  expect(await screen.findByText('Nenhum arquivo nesta etapa.')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: /^Bronze/ }))
+  await userEvent.click(await screen.findByRole('button', { name: new RegExp(transactions) }))
+  expect(await within(pane()).findByRole('heading', { name: 'transactions' })).toBeVisible()
+})
+
+it('a resposta atrasada de uma etapa não entra no lugar da que está na tela', async () => {
+  let answer!: (files: StageFiles) => void
+  const slow = new Promise<StageFiles>(resolve => { answer = resolve })
+  await openPipeline({ files: async (_, stage) => stage === 'bronze' ? slow : { pasta: '/dados/gold', itens: [], cortado: false } })
+  await userEvent.click(await screen.findByRole('button', { name: /^Gold/ }))
+  answer({ pasta: '/dados/bronze', itens: [file], cortado: false })
+  expect(await screen.findByText('/dados/gold')).toBeVisible()
+  expect(screen.queryByText('/dados/bronze')).toBeNull()
+})
+
+it('diz quando o arquivo não abre aqui, quando a fonte falha e quando o serviço é antigo', async () => {
+  const file = vi.fn<DataPort['file']>().mockRejectedValueOnce({ message: 'A ponte desta fonte não está conectada.' })
+    .mockResolvedValueOnce({ nome: 'ab12', tamanho: 1, alterado_em: '2026-12-30T12:00:00Z', grande: true } satisfies FileContent)
+  await openPipeline({ file })
+  await userEvent.click(await screen.findByRole('button', { name: /extrato/ }))
+  expect(await screen.findByText('A ponte desta fonte não está conectada.')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Tentar de novo' }))
+  expect(await screen.findByText('Este arquivo é grande demais para abrir aqui.')).toBeVisible()
+  cleanup()
+  await openPipeline({ pipelines: vi.fn(async () => { throw { code: 'not_found' } }) })
+  expect(await screen.findByText(outdated)).toBeVisible()
 })

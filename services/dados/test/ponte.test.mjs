@@ -1,7 +1,7 @@
 import { DuckDBInstance } from '@duckdb/node-api'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -56,7 +56,7 @@ const PIPELINE = { nome: 'Cargas', descricao: 'Arquivos da loja', etapas: [{
 }] }
 const enviarPipeline = pipeline => enviar({ ...FONTE, pipeline }, { 'vendas.itens': [{ valor: 1 }] })
 const pedirArquivo = async (rota = 'arquivos', caminho, headers) => {
-  const busca = caminho === undefined ? '' : '?' + new URLSearchParams({ [rota === 'arquivo' ? 'caminho' : 'pasta']: caminho })
+  const busca = caminho === undefined ? '' : '?' + new URLSearchParams({ caminho })
   const resposta = await fetch(`${base}/v1/pipelines/loja/bronze/${rota}${busca}`, { headers })
   return { status: resposta.status, corpo: await resposta.json() }
 }
@@ -170,13 +170,13 @@ test('os arquivos entram na fila entre esperas, e a falha e o prazo chegam a que
   await descer()
   await subir(0, { espera: 100 })
   assert.deepEqual(await esperar(), { ler: false })
-  const lista = pedirArquivo('arquivos', 'sub')
+  const lista = pedirArquivo()
   await pausa(20)
   const abrir = pedirArquivo('arquivo', 'sub/a')
   await pausa(20)
   const primeira = await esperar()
   assert.equal(primeira.ler, false)
-  assert.deepEqual(primeira.pedido, { id: primeira.pedido.id, acao: 'listar', etapa: 'bronze', caminho: 'sub' })
+  assert.deepEqual(primeira.pedido, { id: primeira.pedido.id, acao: 'listar', etapa: 'bronze', caminho: '' })
   assert.equal((await responderArquivo(primeira.pedido, {}, {})).status, 401)
   const segunda = esperar()
   const vazia = { pasta: 'sub', itens: [], cortado: false }
@@ -262,6 +262,7 @@ test('ponte.py lê na hora um SQLite em uso e os arquivos da automação, e volt
   writeFileSync(join(bronze, 'ocidental'), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x80]))
   writeFileSync(join(bronze, 'grande-texto'), '😀'.repeat(200_001))
   writeFileSync(join(bronze, 'dados.csv'), '{"n":9007199254740993}')
+  writeFileSync(join(bronze, 'extrato.csv'), 'dia,valor\n01/12/2026,"1.234,50"\n')
   writeFileSync(join(bronze, 'binario'), Buffer.from([0, 1, 2, 255]))
   writeFileSync(join(bronze, 'grande'), '')
   truncateSync(join(bronze, 'grande'), 10 * 1024 * 1024 + 1)
@@ -310,12 +311,15 @@ test('ponte.py lê na hora um SQLite em uso e os arquivos da automação, e volt
     return corpo
   }
   const { corpo: lista } = await pedirArquivo()
-  assert.deepEqual(lista.itens.slice(0, 3).map(({ nome, tipo }) => [nome, tipo]), [['ab', 'pasta'], ['muitos', 'pasta'], ['vazia', 'pasta']])
-  assert.ok(!lista.itens.some(({ nome }) => nome === 'atalho'))
-  assert.deepEqual((await pedirArquivo('arquivos', 'vazia')).corpo, { pasta: 'vazia', itens: [], cortado: false })
-  const { corpo: muitos } = await pedirArquivo('arquivos', 'muitos')
-  assert.deepEqual([muitos.itens.length, muitos.itens.at(-1).nome, muitos.cortado], [1000, '0999', true])
-  const { corpo: sub } = await pedirArquivo('arquivos', 'ab')
+  assert.equal(lista.pasta, realpathSync.native(bronze))
+  assert.deepEqual([lista.itens.length, lista.cortado], [1000, true])
+  assert.ok(!lista.itens.some(({ caminho }) => caminho.startsWith('atalho')))
+  assert.ok(lista.itens.every(({ alterado_em }, i) => !i || alterado_em <= lista.itens[i - 1].alterado_em))
+  rmSync(join(bronze, 'muitos'), { recursive: true })
+  const { corpo: poucos } = await pedirArquivo()
+  assert.equal(poucos.cortado, false)
+  assert.equal(poucos.itens.length, 9)
+  const sub = { itens: poucos.itens.filter(({ caminho }) => caminho.startsWith('ab/')) }
   assert.deepEqual(sub.itens.map(({ caminho, titulo }) => [caminho, titulo]), [['ab/codigo', 'Nota fiscal']])
   assert.equal(sub.itens[0].tamanho, pdf.length)
   assert.match(sub.itens[0].alterado_em, /Z$/)
@@ -326,6 +330,8 @@ test('ponte.py lê na hora um SQLite em uso e os arquivos da automação, e volt
     ['parquet', [{ nome: 'n', tipo: 'BIGINT' }], 200, [199], true])
   const json = await abrir('dados.csv')
   assert.deepEqual([json.formato, json.texto], ['json', '{\n  "n": 9007199254740993\n}'])
+  const csv = await abrir('extrato.csv')
+  assert.deepEqual([csv.formato, csv.colunas.map(({ nome }) => nome), csv.linhas], ['csv', ['dia', 'valor'], [['01/12/2026', '1.234,50']]])
   for (const [nome, esperado] of [['dados.pdf', 'cidade,valor\nSão Paulo,42\n'], ['ocidental', 'café €']]) {
     const { formato, texto, cortado } = await abrir(nome)
     assert.deepEqual([formato, texto, cortado], ['texto', esperado, false])
@@ -350,7 +356,7 @@ test('ponte.py lê na hora um SQLite em uso e os arquivos da automação, e volt
   banco.exec("INSERT INTO vendas VALUES ('2026-12-03', 50, 'segredo')")
   await ate('SELECT count(*) FROM fila.vendas', [[3]])
   banco.close()
-  assert.deepEqual(readdirSync(origem, { recursive: true }).filter(nome => !/-(?:wal|shm)$/.test(nome)), antes.filter(nome => !/-(?:wal|shm)$/.test(nome)))
+  assert.deepEqual(readdirSync(origem, { recursive: true }).filter(nome => !/-(?:wal|shm)$/.test(nome)), antes.filter(nome => !/-(?:wal|shm)$|muitos/.test(nome)))
   assert.match(saida, /não respondeu/)
   assert.doesNotMatch(saida, /segredo|chave-de-teste|Nota fiscal|codigo|dados\.pdf|São Paulo/)
   processo.kill()

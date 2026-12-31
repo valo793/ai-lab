@@ -31,9 +31,24 @@ export interface DataConcept extends DataContent {
 export interface DataTable extends DataContent { tipo: 'tabela' }
 export type DataItem = DataConcept | DataTable
 
+export interface PipelineStage { id: string; nome: string; descricao: string; tabelas: { id: string; nome: string; linhas: number }[] }
+export interface Pipeline { id: string; nome: string; descricao: string; etapas: PipelineStage[] }
+interface FileInfo { /** The name the person knows, when the one on the disk is only a code. */ titulo?: string; nome: string; tamanho: number; alterado_em: string }
+export interface StageFile extends FileInfo { caminho: string }
+export interface StageFiles { /** Where they are, in the machine of the source. */ pasta: string; itens: StageFile[]; cortado: boolean }
+export type FileContent = FileInfo & (
+  | { grande: true; formato?: undefined }
+  | { formato: 'binario' }
+  | { formato: 'pdf'; base64: string }
+  | { formato: 'csv' | 'parquet'; colunas: { nome: string; tipo: string }[]; linhas: DataValue[][]; cortado: boolean }
+  | { formato: 'json' | 'texto'; texto: string; cortado: boolean })
+
 export interface DataPort {
   catalog(): Promise<DataCatalog>
   item(id: string): Promise<DataItem>
+  pipelines(): Promise<Pipeline[]>
+  files(source: string, stage: string): Promise<StageFiles>
+  file(source: string, stage: string, path: string): Promise<FileContent>
   /** Returns the concept as it reads after the choice. */
   decide(id: string, option: string): Promise<DataItem>
 }

@@ -134,19 +134,21 @@ def metadados(nome, estado):
             "alterado_em": datetime.fromtimestamp(estado.st_mtime, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")}
 
 
-def listar(raiz, pasta, alvo):
+def listar(raiz):
+    """Todos os arquivos da etapa, dos mais novos para os mais antigos. Subpastas costumam ser só códigos."""
     def itens():
-        for item in alvo.iterdir():
-            caminho = (Path(pasta) / item.name).as_posix()
-            try:
-                _, estado = resolver(raiz, caminho)
-            except (CaminhoInvalido, OSError, RuntimeError):
-                continue
-            tipo = "pasta" if stat.S_ISDIR(estado.st_mode) else "arquivo"
-            yield {**metadados(item.name, estado), "caminho": caminho, "tipo": tipo}
+        for pasta, _, nomes in os.walk(raiz):
+            for nome in nomes:
+                caminho = (Path(pasta) / nome).relative_to(raiz).as_posix()
+                try:
+                    _, estado = resolver(raiz, caminho)
+                except (CaminhoInvalido, OSError, RuntimeError):
+                    continue
+                if stat.S_ISREG(estado.st_mode):
+                    yield -estado.st_mtime_ns, caminho, metadados(nome, estado)
 
-    primeiros = heapq.nsmallest(LIMITE_LISTA + 1, itens(), key=lambda item: (item["tipo"] != "pasta", item["nome"].casefold(), item["nome"]))
-    return {"pasta": pasta, "itens": primeiros[:LIMITE_LISTA], "cortado": len(primeiros) > LIMITE_LISTA}
+    primeiros = heapq.nsmallest(LIMITE_LISTA + 1, itens())
+    return {"pasta": str(raiz), "itens": [{"caminho": caminho, **dados} for _, caminho, dados in primeiros[:LIMITE_LISTA]], "cortado": len(primeiros) > LIMITE_LISTA}
 
 
 def abrir(raiz, caminho, alvo, estado):
@@ -177,10 +179,10 @@ def atender(pacote, conexoes, pedido):
         raiz, estado = resolver(Path(conexao["pasta"]).resolve(strict=True), etapa["pasta"])
         if not stat.S_ISDIR(estado.st_mode):
             raise Falha()
+        if pedido["acao"] == "listar":
+            return listar(raiz)
         caminho = pedido["caminho"]
         alvo, estado = resolver(raiz, caminho)
-        if pedido["acao"] == "listar" and stat.S_ISDIR(estado.st_mode):
-            return listar(raiz, Path(caminho).as_posix() if Path(caminho).parts else "", alvo)
         if pedido["acao"] == "abrir" and stat.S_ISREG(estado.st_mode):
             return abrir(raiz, caminho, alvo, estado)
         return {"erro": "caminho_invalido"}

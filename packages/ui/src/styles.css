@@ -2,6 +2,8 @@
 
 :root {
   color-scheme: dark;
+  /* A margem dos lados das páginas: cresce com a janela. */
+  --side: clamp(36px, 6vw, 160px);
   --background: #0c0d11;
   --panel: #101116;
   --surface: #17191f;
@@ -132,7 +134,7 @@ button.primary:disabled { background: var(--press); color: var(--muted); box-sha
 .simulation-tag { flex: none; padding: 1px 8px; font-size: 11.5px; color: var(--muted); border: 1px solid var(--line-strong); border-radius: 99px; }
 .count { position: absolute; top: 1px; right: 0; min-width: 15px; padding: 0 4px; font-size: 10px; line-height: 15px; font-weight: 700; color: #2a0716; background: var(--rose); border-radius: 8px; animation: pop 200ms var(--spring); }
 .changes-panel { min-width: 280px; }
-.conversation-layout { display: flex; position: relative; min-height: 0; }
+.conversation-layout { display: flex; position: relative; min-width: 0; min-height: 0; }
 .conversation-sidebar { flex: none; width: 0; overflow: hidden; background: var(--panel); transition: width 240ms var(--ease); }
 .conversation-sidebar[data-open] { width: 264px; }
 .sidebar-inner { display: flex; flex-direction: column; width: 264px; height: 100%; padding: 12px 10px 10px; border-right: 1px solid var(--line); }

@@ -89,8 +89,8 @@ function rotas(dados, workspace, python, ponte) {
       return resultado
     } },
     '/v1/ponte/*/*': { PUT: (fonte, corpo, _, pedido) => ponte.respondeu(fonte, pedido, corpo) },
-    '/v1/pipelines': { GET: () => dados.motor.pipelines() },
-    '/v1/pipelines/*/*/arquivos': { GET: (fonte, _, _res, etapa, busca) => arquivoDaEtapa(dados, ponte, fonte, etapa, 'listar', busca.get('pasta') ?? '') },
+    '/v1/pipelines': { GET: doAgora(() => dados.motor.pipelines()) },
+    '/v1/pipelines/*/*/arquivos': { GET: (fonte, _, _res, etapa) => arquivoDaEtapa(dados, ponte, fonte, etapa, 'listar', '') },
     '/v1/pipelines/*/*/arquivo': { GET: (fonte, _, _res, etapa, busca) => arquivoDaEtapa(dados, ponte, fonte, etapa, 'abrir', busca.get('caminho') ?? '') },
     '/v1/catalogo': { GET: doAgora(() => {
       const { fontes, ...catalogo } = dados.motor.catalogo()

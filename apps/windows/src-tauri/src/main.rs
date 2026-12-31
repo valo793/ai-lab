@@ -472,6 +472,22 @@ async fn data_item(id: String) -> Reply<serde_json::Value> {
 }
 
 #[tauri::command]
+async fn data_pipelines() -> Reply<serde_json::Value> {
+    Ok(data()?.pipelines().await?)
+}
+
+#[tauri::command]
+async fn stage_files(
+    source: String,
+    stage: String,
+    file: Option<String>,
+) -> Reply<serde_json::Value> {
+    Ok(data()?
+        .stage_files(&source, &stage, file.as_deref())
+        .await?)
+}
+
+#[tauri::command]
 async fn decide_concept(id: String, option: String) -> Reply<serde_json::Value> {
     Ok(data()?.decide(&id, &option).await?)
 }
@@ -615,6 +631,8 @@ fn main() {
             data_enabled,
             data_catalog,
             data_item,
+            data_pipelines,
+            stage_files,
             decide_concept,
             workspace,
             ask_data,

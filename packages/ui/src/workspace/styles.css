@@ -74,7 +74,6 @@
 .output-idle { display: grid; place-content: center; color: var(--muted); }
 
 /* Notebook */
-.ws-notebook { max-width: 868px; }
 .ws-saving { margin: 0 6px 0 0; line-height: 34px; font-size: 12.5px; color: var(--muted); }
 .ws-saving:is([data-state="failed"], [data-state="conflict"]) { color: var(--amber); }
 .ws-notebook .ws-head { margin-bottom: 8px; }
@@ -174,7 +173,7 @@
 /* Pergunta para a IA */
 .ws-pane { display: flex; flex-direction: column; }
 .ws-pane > .data-column { width: 100%; flex: 1 0 auto; padding-bottom: 20px; }
-.ws-dock { position: sticky; bottom: 0; z-index: 5; flex: none; width: 100%; max-width: 868px; margin: 0 auto; padding: 22px 36px 18px; background: linear-gradient(transparent, var(--background) 22px); }
+.ws-dock { position: sticky; bottom: 0; z-index: 5; flex: none; width: 100%; padding: 22px var(--side) 18px; background: linear-gradient(transparent, var(--background) 22px); }
 .ws-askbar { padding: 7px; }
 .ws-askline { display: flex; align-items: flex-end; gap: 4px; }
 .ws-askline textarea { flex: 1; min-width: 0; padding: 7px 10px; min-height: 34px; }

@@ -44,9 +44,9 @@ function Used({ item, onFile, onNotebook }: { item: DataItem } & Uses) {
   </ul></section>
 }
 
-function Address({ id }: { id: string }) {
+export function Address({ id, label = 'Copiar nome' }: { id: string; label?: string }) {
   const [done, setDone] = useState(false)
-  return <p className="data-address"><code>{id}</code><button type="button" className="icon-button" aria-label="Copiar nome" title={done ? 'Copiado' : 'Copiar nome'}
+  return <p className="data-address"><code>{id}</code><button type="button" className="icon-button" aria-label={label} title={done ? 'Copiado' : label}
     onClick={() => void navigator.clipboard?.writeText(id).then(() => setDone(true), () => {})}><Icon name={done ? 'check' : 'copy'} /></button></p>
 }
 
@@ -75,7 +75,7 @@ function Decision({ item, data }: { item: DataConcept; data: DataState }) {
     <button type="button" className="button-quiet" onClick={() => setChanging(true)}>Mudar</button></p>
   return <section className="data-decision" aria-labelledby={question} data-open={!decisao.decidida || undefined}>
     <div><h2 id={question}>{decisao.pergunta}</h2>
-      <p>{decisao.decidida ? 'A mudança vale para tudo que usa esta tabela.' : 'Só você pode decidir. Escolha uma opção para fechar esta definição.'}</p></div>
+      <p>{decisao.decidida ? 'A mudança vale para tudo que usa esta tabela.' : 'Sua resposta muda os números desta tabela. Até você escolher, vale a opção marcada.'}</p></div>
     {decisao.opcoes.map(option => <button type="button" key={option.id} disabled={data.deciding}
       onClick={() => void data.decide(item.id, option.id).then(() => setChanging(false))}>
       <strong>{option.nome}{option.id === decisao.em_uso && <em>{decisao.decidida ? 'sua escolha' : 'valendo agora'}</em>}</strong><span>{option.exemplo}</span></button>)}

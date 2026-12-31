@@ -299,10 +299,11 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
       }
       return pipelines
     }),
-    titulos: (sql, arquivos) => usar(async (_, conexao) => {
+    /** O nome que a pessoa conhece para cada caminho. `arquivo` é o pedaço do caminho que o identifica. */
+    titulos: (sql, caminhos) => usar(async (_, conexao) => {
       try {
-        const consulta = `SELECT arquivo::VARCHAR, nome::VARCHAR FROM (${sql.trim().replace(/;$/, '')}\n) AS nomes
-          WHERE arquivo::VARCHAR IN (${[...new Set(arquivos)].map(texto).join(', ')}) AND nome IS NOT NULL`
+        const consulta = `SELECT caminho, min(nome::VARCHAR) FROM unnest([${caminhos.map(texto).join(', ')}]) AS lista(caminho)
+          JOIN (${sql.trim().replace(/;$/, '')}\n) AS nomes ON contains(caminho, arquivo::VARCHAR) WHERE nome IS NOT NULL GROUP BY caminho`
         return await ler(conexao, consulta, async preparado => new Map((await preparado.runAndReadAll()).getRowsJson()))
       } catch {
         throw new ErroDeDados(502, 'nomes_invalidos', 'Não foi possível consultar os títulos da etapa.')

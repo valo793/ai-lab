@@ -36,6 +36,9 @@ export const dataEnabled = () => invoke<boolean>('data_enabled')
 export const data: DataPort = {
   catalog: () => invoke('data_catalog'),
   item: id => invoke('data_item', { id }),
+  pipelines: () => invoke('data_pipelines'),
+  files: (source, stage) => invoke('stage_files', { source, stage }),
+  file: (source, stage, file) => invoke('stage_files', { source, stage, file }),
   decide: (id, option) => invoke('decide_concept', { id, option }),
 }
 

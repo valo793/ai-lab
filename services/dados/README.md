@@ -101,9 +101,9 @@ O pacote pode trazer `pipeline` na raiz:
 }
 ```
 
-A etapa aponta para uma conexão de `arquivos` e uma pasta relativa a ela. `conexao` e `pasta` ficam na ponte. `tabelas` liga a etapa às tabelas do catálogo. O `SELECT` opcional em `nomes` roda no motor de leitura e dá um `titulo` ao arquivo pelo caminho relativo ou pelo nome no disco.
+A etapa aponta para uma conexão de `arquivos` e uma pasta relativa a ela, e a ponte só abre o que está ali dentro. `tabelas` liga a etapa às tabelas do catálogo. O `SELECT` opcional em `nomes` dá a cada arquivo o nome que a pessoa conhece: `arquivo` é o pedaço do caminho que o identifica, e `nome` é o título.
 
-Os caminhos das rotas são relativos à etapa e usam `/`. A listagem traz até 1.000 entradas, com pastas primeiro e ordem por nome. Ao abrir, o conteúdo define o formato. PDF vem em `base64`, Parquet em `colunas` e até 200 `linhas`, JSON em `texto` formatado e texto UTF-8 ou Windows-1252 em até 200 mil caracteres. A listagem, o Parquet e o texto indicam `cortado`. Binários trazem só metadados e arquivos acima de 10 MiB trazem `grande: true`. Os pedidos de arquivo têm prazo de 15 segundos (504) e exigem uma ponte conectada (503).
+A lista traz os arquivos da etapa e das subpastas, dos mais novos para os mais antigos, até 1.000. Ao abrir, o conteúdo define o formato: PDF vem em `base64`, Parquet e CSV em `colunas` e até 200 `linhas`, JSON e texto em `texto` com até 200 mil caracteres. `cortado` avisa quando há mais. Binários trazem só tamanho e data, e arquivos acima de 10 MiB trazem `grande: true`. Os pedidos de arquivo têm prazo de 15 segundos (504) e precisam de uma ponte conectada (503).
 
 ## Pasta de dados
 
@@ -139,7 +139,7 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 | `PUT /v1/fontes` | Troca a leitura de uma fonte. Exige a mesma chave e o corpo em gzip. |
 | `GET /v1/catalogo` | Catálogos, schemas e tabelas. |
 | `GET /v1/pipelines` | Pipelines por fonte, com etapas e tabelas, endereços completos e contagem de linhas. |
-| `GET /v1/pipelines/{fonte}/{etapa}/arquivos?pasta=…` | Lista a pasta relativa indicada. Sem `pasta`, lista a raiz da etapa. |
+| `GET /v1/pipelines/{fonte}/{etapa}/arquivos` | A pasta da etapa e os arquivos dela. |
 | `GET /v1/pipelines/{fonte}/{etapa}/arquivo?caminho=…` | Abre um arquivo da etapa. |
 | `GET /v1/itens/{id}` | Um conceito ou uma tabela, com colunas, 20 linhas de amostra, a linhagem e onde é usado. |
 | `PUT /v1/itens/{id}/decisao` | Guarda a escolha enviada em `{"opcao": "…"}`. |

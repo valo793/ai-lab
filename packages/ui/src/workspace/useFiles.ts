@@ -88,6 +88,12 @@ export function useFiles(port: WorkspacePort | undefined, workspace: WorkspaceSt
       wanted.current = id
       if (await showNotebook(id)) select({ id, kind: 'notebook' })
     }
+    /** Brings the file without a tab, for a screen that edits it in its own place. */
+    const load = (id: string) => act(async () => {
+      if (!port || boxes.current.has(id)) return
+      const file = await port.openFile(id)
+      if (!boxes.current.has(id)) put(file)
+    }, 'Não foi possível abrir o arquivo.')
     const show = (tab: Tab) => tab.kind === 'file' ? open(tab.id) : openNotebook(tab.id)
 
     /** Takes the tab away and shows its neighbour. */
@@ -144,15 +150,15 @@ export function useFiles(port: WorkspacePort | undefined, workspace: WorkspaceSt
     }
 
     return {
-      open, openNotebook, show, close, write, run,
+      open, load, openNotebook, show, close, write, run,
       current: (id: string) => boxes.current.get(id)?.doc,
       rename: (id: string, nome: string) => change(id, { nome }),
       move: (id: string, pasta: string | null) => change(id, { pasta }),
       look: (id: string, change: Look) => setLooks(old => ({ ...old, [id]: { ...old[id], ...change } })),
-      /** Shows a result that came with the code, and drops any run still on its way. */
-      place: (id: string, output: Output) => {
+      /** Shows a result that came with the code, or none, and drops any run still on its way. */
+      place: (id: string, output?: Output) => {
         turns.current.set(id, (turns.current.get(id) ?? 0) + 1)
-        setOutputs(old => ({ ...old, [id]: output }))
+        setOutputs(old => Object.fromEntries([...Object.entries(old).filter(([key]) => key !== id), ...output ? [[id, output]] : []]))
       },
       createNotebook: async (pasta: string | null = null) => {
         const id = await newNotebook({ pasta })
@@ -179,13 +185,15 @@ export function useFiles(port: WorkspacePort | undefined, workspace: WorkspaceSt
         setAt(next.id)
         await refresh()
       }, 'Não foi possível abrir a versão guardada.'),
-      make: async (tipo: Language, taken: string[], { texto = '', nome, pasta = null }: { texto?: string; nome?: string; pasta?: string | null } = {}) => {
+      make: async (tipo: Language, taken: string[], { texto = '', nome, pasta = null, quiet = false }: { texto?: string; nome?: string; pasta?: string | null; /** Without a tab. */ quiet?: boolean } = {}) => {
         const file = await once(async () => port?.createFile({ nome: nome ?? freeName(taken), tipo, texto, pasta }), 'Não foi possível criar o arquivo.')
         if (!file) return
         put(file)
-        wanted.current = file.id
-        select({ id: file.id, kind: 'file' })
-        setFresh(nome ? '' : file.id)
+        if (!quiet) {
+          wanted.current = file.id
+          select({ id: file.id, kind: 'file' })
+          setFresh(nome ? '' : file.id)
+        }
         await refresh()
         return file.id
       },
@@ -194,7 +202,7 @@ export function useFiles(port: WorkspacePort | undefined, workspace: WorkspaceSt
 
   const { make, ...rest } = actions
   return {
-    ...rest, tabs, at, docs, saving, outputs, looks, failure, field, waitForSaves,
+    ...rest, tabs, at, docs, saving, outputs, looks, failure, field, waitForSaves, download: port?.download,
     create: (tipo: Language, input?: Parameters<typeof make>[2]) => make(tipo, index?.arquivos.map(({ nome }) => nome) ?? [], input),
   }
 }

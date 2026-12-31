@@ -7,11 +7,13 @@ import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { abrirEntrada } from './entrada.mjs'
 import { arquivoDaEtapa } from './arquivos.mjs'
+import { abrirBaixar } from './baixar.mjs'
 import { codigoDaEtapa, execucoes, rodar } from './execucoes.mjs'
 import { ErroDeDados } from './erro.mjs'
+import { abrirLab } from './lab.mjs'
 import { abrirMotor } from './motor.mjs'
 import { abrirPonte } from './ponte.mjs'
-import { abrirPython, validarCodigo } from './python.mjs'
+import { abrirPython, FIM_GRAVACAO, prepararPython } from './python.mjs'
 import { abrirWorkspace } from './workspace.mjs'
 
 /** Só a ponte usa estas rotas, com a chave de envio. */
@@ -34,13 +36,13 @@ async function lerJson(req) {
 }
 
 /** O pacote de uma fonte vem comprimido. */
-async function lerPacote(req) {
+async function lerPacote(req, limite = PACOTE) {
   if (req.headers['content-encoding'] !== 'gzip') throw new ErroDeDados(415, 'tipo_invalido', 'Envie o pacote em JSON comprimido com gzip.')
   const partes = []
   let tamanho = 0
   for await (const parte of req) {
     tamanho += parte.length
-    if (tamanho > PACOTE) throw new ErroDeDados(413, 'corpo_grande', 'O pacote é grande demais.')
+    if (tamanho > limite) throw new ErroDeDados(413, 'corpo_grande', 'O pacote é grande demais.')
     partes.push(parte)
   }
   try { return Object(JSON.parse(gunzipSync(Buffer.concat(partes), { maxOutputLength: PACOTE_ABERTO }))) } catch (erro) {
@@ -56,15 +58,7 @@ const consultas = celulas => celulas.filter(celula => celula.tipo === 'sql')
 const sqlDe = celulas => consultas(celulas).map(celula => celula.sql).join('\n;\n')
 
 /** Caminho, com `*` no lugar do identificador, e o que cada método faz. */
-function rotas(dados, workspace, python, ponte, log) {
-  const fontePython = () => dados.motor.definicao.fontes.find(({ id, python }) => python === true && ponte.ligada(id))
-  // Uma escolha feita durante a troca de versão não pode se perder: as duas mudam uma de cada vez.
-  let vez = Promise.resolve()
-  const naVez = acao => {
-    const resultado = vez.then(acao)
-    vez = resultado.catch(() => {})
-    return resultado
-  }
+function rotas(dados, workspace, python, ponte, lab, naVez, baixar, log) {
   /** De quando são os dados. `parada` avisa que não deu para ler a fonte agora e que estes são os últimos guardados. */
   const conferidas = (usa, desde) => {
     const datas = dados.motor.definicao.fontes.filter(({ nome }) => usa.some(({ fontes }) => fontes.some(fonte => fonte.nome === nome))).map(({ id }) => dados.conferida(id)).filter(Boolean)
@@ -92,6 +86,10 @@ function rotas(dados, workspace, python, ponte, log) {
     } },
     '/v1/ponte/*/*/consulta': { PUT: (fonte, corpo, _, pedido) => ponte.consulta(fonte, pedido, corpo, log) },
     '/v1/ponte/*/*': { PUT: (fonte, corpo, _, pedido) => ponte.respondeu(fonte, pedido, corpo) },
+    '/v1/lab/pipelines': { GET: lab.listar, POST: (_, corpo) => lab.criar(corpo) },
+    '/v1/lab/pipelines/*': { PUT: lab.salvar, DELETE: lab.apagar },
+    '/v1/lab/pipelines/*/rodar': { POST: lab.rodar },
+    '/v1/lab/pipelines/*/execucoes': { GET: lab.execucoes },
     '/v1/pipelines': { GET: doAgora(() => dados.motor.pipelines()) },
     '/v1/pipelines/*/execucoes': { GET: doAgora(fonte => execucoes(dados, ponte, fonte)) },
     '/v1/pipelines/*/rodar': { POST: fonte => rodar(dados, ponte, fonte) },
@@ -108,29 +106,22 @@ function rotas(dados, workspace, python, ponte, log) {
       const resultado = await dados.motor.consultar(sql)
       return { ...resultado, ...conferidas(resultado.usa, desde) }
     }) },
+    '/v1/consulta/arquivo': { POST: async (_, corpo, res) => { await ponte.atualizar(); await baixar(corpo, res) } },
     '/v1/python': { POST: doAgora(async ({ codigo }, desde) => {
-      const fonte = python ? undefined : fontePython()
-      if (!python && !fonte) throw new ErroDeDados(409, 'python_desligado', 'O Python ainda não está ligado neste serviço.')
-      validarCodigo(codigo)
-      const comecou = performance.now()
-      const consultas = []
-      const tabelas = dados.motor.usados(codigo, 'python').map(({ id }) => id)
-      const buscar = sql => { if (typeof sql === 'string') consultas.push(sql); return dados.motor.exportar(sql) }
-      const { colunas, ...resultado } = await (fonte ? ponte.python(fonte.id, codigo, buscar, tabelas) : python(codigo, buscar, tabelas))
-      const usa = dados.motor.usados(consultas.join('\n;\n'))
-      return { ...resultado, ...dados.motor.descrever(colunas, usa), ms: Math.round(performance.now() - comecou), ...conferidas(usa, desde) }
+      const { resultado: { colunas, ...resultado }, usa, ms } = await python.executar(codigo)
+      return { ...resultado, ...dados.motor.descrever(colunas, usa), ms, ...conferidas(usa, desde) }
     }) },
     '/v1/contexto': { POST: doAgora(({ pergunta }) => dados.motor.contexto(pergunta)) },
     '/v1/workspace': { GET: () => {
       const { pastas, notebooks, arquivos } = workspace.listar()
-      return { python: Boolean(python || fontePython()), pastas, arquivos: arquivos.map(({ id, pasta, nome, tipo, alterado_em }) => ({ id, pasta, nome, tipo, alterado_em })), notebooks: notebooks.map(({ celulas, ...notebook }) => ({
+      return { python: python.ligado(), pastas, arquivos: arquivos.map(({ id, pasta, nome, tipo, alterado_em }) => ({ id, pasta, nome, tipo, alterado_em })), notebooks: notebooks.map(({ celulas, ...notebook }) => ({
         ...notebook, usa: dados.motor.usados(sqlDe(celulas)), perguntas: consultas(celulas).map(celula => celula.titulo).filter(Boolean)
       })) }
     } },
     '/v1/pastas': { POST: (_, corpo) => workspace.criarPasta(corpo) },
     '/v1/pastas/*': { PUT: (id, corpo) => workspace.mudarPasta(id, corpo), DELETE: id => workspace.apagarPasta(id) },
     '/v1/arquivos': { POST: (_, corpo) => workspace.criarArquivo(corpo) },
-    '/v1/arquivos/*': { GET: id => workspace.arquivo(id), PUT: (id, corpo) => workspace.guardarArquivo(id, corpo), DELETE: id => workspace.apagarArquivo(id) },
+    '/v1/arquivos/*': { GET: id => workspace.arquivo(id), PUT: (id, corpo) => workspace.guardarArquivo(id, corpo), DELETE: lab.apagarArquivo },
     '/v1/notebooks': { POST: (_, corpo) => workspace.criarNotebook(corpo) },
     '/v1/notebooks/*': { GET: id => workspace.notebook(id), PUT: (id, corpo) => workspace.guardarNotebook(id, corpo), DELETE: id => workspace.apagarNotebook(id) }
   }
@@ -140,10 +131,20 @@ function rotas(dados, workspace, python, ponte, log) {
 export const fixo = motor => ({ motor, conferida: () => undefined })
 
 /** `dados` é o motor de uma pasta pronta ou a entrada que recebe leituras. Só com `chave` o serviço aceita pacotes, e `python` é a opção de execução local. */
-export function criarServidor(dados, workspace, { chave, python, ponte = abrirPonte(dados.conferida), log = console.error } = {}) {
-  const tabela = Object.entries(rotas(dados, workspace, python, ponte, log)).map(([caminho, metodos]) =>
+export function criarServidor(dados, workspace, { chave, python, ponte = abrirPonte(dados.conferida), agora, log = console.error } = {}) {
+  // Escolhas, tabelas do lab e trocas de motor usam a mesma vez.
+  let vez = Promise.resolve()
+  const naVez = acao => {
+    const resultado = vez.then(acao)
+    vez = resultado.catch(() => {})
+    return resultado
+  }
+  const codigoPython = prepararPython(dados, python, ponte)
+  const lab = abrirLab({ dados, workspace, ponte, executarPython: codigoPython.executar, naVez, agora, log })
+  const baixar = abrirBaixar({ dados, executarPython: codigoPython.executar, estado: workspace.estado, log })
+  const tabela = Object.entries(rotas(dados, workspace, codigoPython, ponte, lab, naVez, baixar, log)).map(([caminho, metodos]) =>
     [new RegExp('^' + caminho.replaceAll('*', '([a-z0-9_.-]+)') + '$', 'i'), metodos, DA_PONTE.includes(caminho)])
-  return createServer(async (req, res) => {
+  const app = createServer(async (req, res) => {
     const responder = (status, corpo) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
       res.end(JSON.stringify(corpo))
@@ -163,16 +164,23 @@ export function criarServidor(dados, workspace, { chave, python, ponte = abrirPo
       }
       if (daPonte && !chave) throw new ErroDeDados(404, 'nao_encontrado', 'Este serviço não recebe pacotes.')
       if (daPonte && !chaveCerta(req, chave)) throw new ErroDeDados(401, 'chave_invalida', 'A chave de envio não confere.')
-      const corpo = ['POST', 'PUT'].includes(req.method) ? await (daPonte ? lerPacote : lerJson)(req) : undefined
       const [, id, outro] = rota.exec(caminho)
-      responder(200, await metodos[req.method](id, corpo, res, outro, busca))
+      const gravacao = outro && caminho === `/v1/ponte/${id}/${outro}` && ponte.gravando?.(id, outro)
+      const corpo = ['POST', 'PUT'].includes(req.method)
+        ? await (daPonte ? lerPacote(req, gravacao ? FIM_GRAVACAO : PACOTE) : lerJson(req))
+        : undefined
+      const resposta = await metodos[req.method](id, corpo, res, outro, busca)
+      if (!res.headersSent && !res.destroyed) responder(200, resposta)
     } catch (erro) {
-      if (res.destroyed) return
+      if (res.headersSent || res.destroyed) return
       if (erro instanceof ErroDeDados) return responder(erro.status, { erro: { codigo: erro.codigo, mensagem: erro.message } })
       log(erro)
       responder(500, { erro: { codigo: 'interno', mensagem: 'O serviço de dados falhou.' } })
     }
   })
+  app.lab = lab
+  app.once('close', () => { void lab.fechar().catch(log) })
+  return app
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -197,7 +205,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const app = criarServidor(dados, workspace, { chave, ponte, python: env.DADOS_PYTHON && abrirPython({ comando: env.DADOS_PYTHON }) })
   app.listen(Number(env.PORT ?? 8080), env.DADOS_ENDERECO ?? '127.0.0.1')
   for (const sinal of ['SIGTERM', 'SIGINT']) process.on(sinal, () => {
-    app.close(async () => { await dados.motor.fechar(); workspace.fechar() })
+    const labFechado = app.lab.fechar()
+    app.close(async () => { await labFechado; await dados.motor.fechar(); workspace.fechar() })
     ponte.fechar()
   })
 }

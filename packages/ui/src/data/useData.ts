@@ -9,7 +9,8 @@ export const reason = (error: unknown, otherwise: string) =>
 export function useData(port: DataPort | undefined, need: 'tree' | 'item' | undefined) {
   const [catalog, setCatalog] = useState<DataCatalog>()
   const [selected, setSelected] = useState<string>()
-  const [item, setItem] = useState<DataItem>()
+  /** Every table seen, to show it at once while it is read again. */
+  const [items, setItems] = useState<Record<string, DataItem>>({})
   const [failure, setFailure] = useState('')
   const [deciding, setDeciding] = useState(false)
   const latest = useRef<string>(undefined)
@@ -21,8 +22,9 @@ export function useData(port: DataPort | undefined, need: 'tree' | 'item' | unde
     setFailure('')
     try {
       const next = await port.item(id)
-      if (latest.current === id) setItem(next)
+      setItems(old => ({ ...old, [id]: next }))
     } catch (error) {
+      setItems(({ ...old }) => { delete old[id]; return old })
       if (latest.current === id) setFailure(reason(error, 'Não foi possível abrir este item.'))
     }
   }, [port])
@@ -50,7 +52,7 @@ export function useData(port: DataPort | undefined, need: 'tree' | 'item' | unde
     setFailure('')
     try {
       const next = await port.decide(id, option)
-      if (latest.current === id) setItem(next)
+      setItems(old => ({ ...old, [id]: next }))
       setCatalog(old => old && { catalogos: old.catalogos.map(item => ({ ...item, esquemas: item.esquemas.map(schema => ({ ...schema, tabelas: schema.tabelas.map(table => table.id === id ? { ...table, pendente: false } : table) })) })) })
     } catch (error) {
       setFailure(reason(error, 'Não foi possível guardar a decisão.'))
@@ -59,6 +61,6 @@ export function useData(port: DataPort | undefined, need: 'tree' | 'item' | unde
     }
   }
 
-  return { catalog, selected, item: item?.id === selected ? item : undefined, failure, deciding, select, decide, retry: load }
+  return { catalog, selected, item: selected === undefined ? undefined : items[selected], failure, deciding, select, decide, retry: load }
 }
 export type DataState = ReturnType<typeof useData>

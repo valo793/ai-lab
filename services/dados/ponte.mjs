@@ -125,7 +125,7 @@ export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, valida
       if (!ponte) throw semPonte()
       return solicitar(ponte, { id: randomUUID(), acao, etapa, caminho })
     },
-    async python(fonte, codigo, buscar, tabelas = []) {
+    async python(fonte, codigo, buscar, tabelas = [], gravar = false) {
       const ponte = pontes.get(fonte)
       if (!ponte || ponte.desligada) throw semPonte()
       // Um código por vez: os outros esperam a sua vez, na ordem em que chegaram.
@@ -137,7 +137,7 @@ export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, valida
       try {
         if (await Promise.race([anterior, demorou])) throw new ErroDeDados(429, 'ocupado', 'Outro código ainda está rodando. Tente de novo daqui a pouco.')
         if (pontes.get(fonte) !== ponte || ponte.desligada) throw semPonte()
-        return await solicitar(ponte, { id: randomUUID(), acao: 'python', codigo, tabelas }, buscar)
+        return await solicitar(ponte, { id: randomUUID(), acao: 'python', codigo, tabelas, ...(gravar && { gravar }) }, buscar)
       } finally {
         clearTimeout(relogio)
         acabar()
@@ -148,11 +148,15 @@ export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, valida
       if (!codigo || pontes.get(fonte)?.python !== codigo) throw new ErroDeDados(404, 'nao_encontrado', 'Este código Python não está rodando nesta fonte.')
       return consultarPython(codigo.buscar, consulta, log)
     },
+    gravando(fonte, id) {
+      const codigo = codigos.get(id)
+      return Boolean(codigo?.pedido.gravar && pontes.get(fonte)?.python === codigo)
+    },
     respondeu(fonte, id, corpo) {
       const codigo = codigos.get(id)
       if (codigo && pontes.get(fonte)?.python === codigo) {
         if (corpo.erro === 'demorou') codigo.falhar(pythonDemorou())
-        else if (corpo.erro || !fimValido(corpo.fim)) codigo.falhar(pythonFalhou())
+        else if (corpo.erro || !fimValido(corpo.fim, codigo.pedido.gravar)) codigo.falhar(pythonFalhou())
         else codigo.pronto(corpo.fim)
       }
       const arquivo = pontes.get(fonte)?.arquivos[0]

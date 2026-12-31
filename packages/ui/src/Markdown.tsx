@@ -1,4 +1,4 @@
-import { useState, type ComponentPropsWithoutRef } from 'react'
+import { memo, useState, type ComponentPropsWithoutRef } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
@@ -24,10 +24,10 @@ function CodeBlock({ children, node, ...props }: ComponentPropsWithoutRef<'pre'>
   </div>
 }
 
-export function Markdown({ children, preview = false }: { children: string; preview?: boolean }) {
+export const Markdown = memo(function Markdown({ children, preview = false }: { children: string; preview?: boolean }) {
   return <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]} components={{
     pre: CodeBlock,
     ...(preview && { a: ({ children }) => <span>{children}</span> }),
     img: ({ alt }) => alt ? <span>{alt}</span> : null,
   }}>{children}</ReactMarkdown>
-}
+})

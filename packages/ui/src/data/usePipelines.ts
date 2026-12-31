@@ -3,17 +3,26 @@ import { outdated } from '../workspace/useWorkspace'
 import type { DataPort, Pipeline, PipelineRuns } from './contract'
 import { reason } from './useData'
 
-/** Asks once when it appears and again on demand. Use it in a component keyed by what it asks for. */
-export function useAnswer<T>(ask: () => Promise<T>, otherwise: string) {
-  const [data, setData] = useState<T>()
+/** The last answers of each service, to show at once while the new one comes. */
+const kept = new WeakMap<object, Map<string, unknown>>()
+
+/** Asks once when it appears and again on demand. Use it in a component keyed by what it asks for. With `keep`, it starts with the last answer. */
+export function useAnswer<T>(ask: () => Promise<T>, otherwise: string, keep?: { of: object; as: string }) {
+  const { of, as = '' } = keep ?? {}
+  const [data, setData] = useState(() => of && kept.get(of)?.get(as) as T | undefined)
   const [failure, setFailure] = useState('')
   const [tries, setTries] = useState(0)
   const request = useRef(ask)
   useEffect(() => {
     let here = true
-    request.current().then(answer => { if (here) setData(answer) }, error => { if (here) setFailure(reason(error, otherwise)) })
+    const show = (answer?: T) => {
+      if (of) kept.set(of, (kept.get(of) ?? new Map<string, unknown>()).set(as, answer))
+      if (here) setData(answer)
+    }
+    // An old answer must not hide that the new one failed.
+    request.current().then(show, error => { show(); if (here) setFailure(reason(error, otherwise)) })
     return () => { here = false }
-  }, [tries, otherwise])
+  }, [tries, otherwise, of, as])
   return { data, failure, retry: () => { setFailure(''); setTries(old => old + 1) } }
 }
 

@@ -7,6 +7,7 @@ import type { Cell, Notebook, SqlCell, TextCell, UsedData } from './contract'
 import { AskBar, Writing } from './AskBar'
 import { CodeEditor } from './CodeEditor'
 import { byName, trail } from './format'
+import { Download } from './Download'
 import { Editable, Menu, type MenuItem } from './parts'
 import { isSpare, type AskState } from './useAsk'
 import { newSql, type CellResult, type WorkspaceState } from './useWorkspace'
@@ -19,7 +20,7 @@ function Counted({ data, onOpen }: { data: CellResult['data'] & object; onOpen: 
     {data.usa.length > 0 && <> de {data.usa.map((item, at) => <span key={item.id}>{at > 0 && ', '}<button type="button" className="ws-link" onClick={() => onOpen(item.id)}>{item.nome}</button></span>)}</>}</p>
 }
 
-function Result({ cell, result, onFix, onChange, onOpen }: { cell: SqlCell; result?: CellResult; /** Asks the AI to fix the query. */ onFix?: () => void; onChange: (change: Partial<SqlCell>) => void; onOpen: (id: string) => void }) {
+function Result({ cell, result, download, onFix, onChange, onOpen }: { cell: SqlCell; result?: CellResult; download: WorkspaceState['download']; /** Asks the AI to fix the query. */ onFix?: () => void; onChange: (change: Partial<SqlCell>) => void; onOpen: (id: string) => void }) {
   if (!result) return null
   if (result.error) return <div className="ws-error" role="alert"><strong>A consulta não rodou</strong><pre>{result.error}</pre>
     {onFix && result.sql === cell.sql && <button type="button" className="button-outline" onClick={onFix}>Corrigir com a IA</button>}</div>
@@ -30,6 +31,7 @@ function Result({ cell, result, onFix, onChange, onOpen }: { cell: SqlCell; resu
     {cell.leitura && <p className="ws-counted"><b>O que foi contado:</b> {cell.leitura}</p>}
     <footer>
       {result.sql !== cell.sql ? <p className="ws-stale">O SQL mudou depois deste resultado. Rode de novo.</p> : <Counted data={data} onOpen={onOpen} />}
+      {data.linhas.length > 0 && <Download key={data.ms} download={download} name={cell.titulo || 'resultado'} code={result.sql} language="sql" />}
       <ViewTools data={data} look={cell} onChange={onChange} />
     </footer>
   </div>
@@ -48,7 +50,7 @@ function Question({ cell, result, menu, workspace, ask, onOpen }: { cell: SqlCel
     </div>
     {!cell.recolhido && <CodeEditor language="sql" label="SQL" value={cell.sql} placeholder="SELECT …" onChange={sql => change({ sql, leitura: undefined })} onRun={run} />}
     {ask.before?.id === cell.id && <p className="ws-removed" role="status">A IA mudou esta consulta.<button type="button" className="ws-link" onClick={ask.undo}>Voltar à anterior</button></p>}
-    {changing ? <Writing changing /> : <Result cell={cell} result={result} onChange={change} onOpen={onOpen}
+    {changing ? <Writing changing /> : <Result cell={cell} result={result} download={workspace.download} onChange={change} onOpen={onOpen}
       onFix={ask.enabled && ask.model && !ask.pending && result?.error ? () => void ask.ask('Corrija a consulta para ela rodar.', cell, result.error) : undefined} />}
   </article>
 }

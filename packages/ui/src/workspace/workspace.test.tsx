@@ -91,6 +91,28 @@ it('mudar o SQL avisa que o resultado é antigo, e Ctrl+Enter roda o novo', asyn
   await waitFor(() => expect(screen.queryByText(/O SQL mudou/)).toBeNull())
 })
 
+it('baixa o resultado inteiro, com o código que rodou, e diz onde salvou ou por que não deu', async () => {
+  const download = vi.fn<NonNullable<WorkspacePort['download']>>().mockResolvedValueOnce('por_mes.xlsx').mockResolvedValueOnce(null)
+    .mockRejectedValueOnce({ code: 'refused', message: 'Baixe em CSV.' }).mockRejectedValueOnce({ code: 'not_found', message: 'Rota não encontrada.' })
+  fireEvent.keyDown(await openFile(createPort({ download }), 'por_mes.sql'), { key: 'Enter', ctrlKey: true })
+  await screen.findByRole('button', { name: 'Baixar resultado' })
+  type('por_mes.sql', 'SELECT outra coisa')
+  const save = async (kind: RegExp) => {
+    await userEvent.click(screen.getByRole('button', { name: 'Baixar resultado' }))
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: kind }))
+  }
+  await save(/Excel/)
+  expect(download).toHaveBeenLastCalledWith('por_mes', 'SELECT mes', 'sql', 'xlsx')
+  expect(await screen.findByText('Salvo: por_mes.xlsx')).toBeVisible()
+  await save(/CSV/)
+  expect(download).toHaveBeenLastCalledWith('por_mes', 'SELECT mes', 'sql', 'csv')
+  await waitFor(() => expect(screen.queryByText(/Salvo:|Preparando/)).toBeNull())
+  await save(/Excel/)
+  expect(await screen.findByText('Baixe em CSV.')).toBeVisible()
+  await save(/Excel/)
+  expect(await screen.findByText(/versão anterior/)).toBeVisible()
+})
+
 it('mostra o erro da consulta como veio', async () => {
   await openNotebook(createPort({ query: vi.fn(async () => { throw { code: 'refused', message: 'Binder Error: coluna "mess" não existe' } }) }))
   expect(await screen.findByRole('alert')).toHaveTextContent('Binder Error: coluna "mess" não existe')

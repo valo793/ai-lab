@@ -8,6 +8,14 @@ Toda tabela tem um endereço de três partes, `catálogo.schema.tabela`, como `f
 
 Um **arquivo** guarda uma consulta em SQL ou um código em Python. Um **notebook** junta perguntas em SQL, textos e gráficos. O serviço guarda as consultas, não os resultados: eles são calculados de novo a cada abertura.
 
+## Pipelines próprias
+
+Uma pipeline roda em sequência arquivos SQL ou Python do workspace. Cada passo grava uma tabela em `lab.bronze`, `lab.silver` ou `lab.gold`. O passo seguinte já pode consultar a tabela gravada. As fontes continuam disponíveis para leitura. Um passo SQL recebe um único `SELECT`. Um passo Python precisa terminar com um DataFrame do pandas ou do Spark, ou uma Series do pandas. Para gravar, o Python local precisa de pyarrow e a ponte precisa ser compatível com o pedido de gravação. O limite é de 24 MiB de Parquet por passo Python.
+
+As rotas ficam em `/v1/lab/pipelines`. Use `POST /{id}/rodar` para enfileirar uma execução e `GET /{id}/execucoes` para ver as últimas 100. A agenda diária usa a hora e o fuso escolhidos e recupera o horário do dia se o serviço voltar depois dele. Se um passo falhar, as tabelas dos passos concluídos ficam disponíveis.
+
+O serviço guarda as pipelines e as execuções no `workspace.sqlite`, e as tabelas em Parquet em `<estado>/lab/`. Apagar a pipeline remove suas tabelas e execuções. A pasta e os arquivos do workspace continuam disponíveis.
+
 ## Experimentar com dados inventados
 
 ```bash
@@ -187,6 +195,7 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 | `GET /v1/itens/{id}` | Um conceito ou uma tabela, com colunas, 20 linhas de amostra, a linhagem e onde é usado. |
 | `PUT /v1/itens/{id}/decisao` | Guarda a escolha enviada em `{"opcao": "…"}`. |
 | `POST /v1/consulta` | Roda o `{"sql": "…"}` e devolve até 1.000 linhas, com os conceitos e as tabelas que ele usa. |
+| `POST /v1/consulta/arquivo` | Recebe `{"codigo": "…", "tipo": "sql" ou "python", "formato": "csv" ou "xlsx"}`, roda de novo e devolve o arquivo com todas as linhas, até 1 GB. O Excel aceita até 1.048.575 linhas, e uma tabela do Python, até 24 MiB de Parquet. Prepara um arquivo por vez. |
 | `POST /v1/python` | Roda localmente ou na ponte de uma fonte ligada. Recebe o `{"codigo": "…"}` e devolve a tabela, o que foi impresso e o erro com a linha. Responde 409 se o Python estiver desligado. |
 | `POST /v1/contexto` | Descreve tabelas, campos e regras para um modelo escrever o SQL da `{"pergunta": "…"}`. Leva nomes e valores que se repetem, nunca linhas inteiras. |
 | `GET /v1/workspace` | Pastas, arquivos, resumo dos notebooks e se há Python. |

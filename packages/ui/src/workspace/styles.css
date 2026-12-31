@@ -46,6 +46,8 @@
 .queries-empty h2 { margin: 0; font-size: 20px; font-weight: 600; }
 .queries-empty p { margin: 6px 0 18px; color: var(--muted); }
 .queries-empty > div { display: flex; gap: 8px; }
+/* Sem herança: cada arraste refaria o estilo de tudo que está dentro. */
+@property --first { syntax: '*'; inherits: false; }
 .split { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0, var(--first)) 11px minmax(0, 1fr); border-top: 1px solid var(--line); }
 .split[data-beside] { grid-template: minmax(0, 1fr) / minmax(0, var(--first)) 11px minmax(0, 1fr); }
 .split-bar { position: relative; cursor: row-resize; touch-action: none; outline: none; }
@@ -115,6 +117,8 @@
 .ws-rule .ws-link { margin-left: 8px; }
 .ws-link[data-pending] { color: var(--amber); }
 .ws-stale { color: var(--amber); }
+.ws-download { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.ws-download[data-failed] { color: var(--amber); }
 .ws-axes { display: flex; align-items: center; gap: 2px; }
 .ws-axes .pill { height: 28px; min-height: 28px; }
 .ws-axes > span { padding: 0 2px; font-size: 13px; color: var(--muted); }

@@ -48,6 +48,8 @@ export interface Answer {
   aviso: string; resultado: (QueryResult & Partial<PythonResult>) | null; erro: string | null
 }
 
+export type FileFormat = 'csv' | 'xlsx'
+
 export interface WorkspacePort {
   list(): Promise<WorkspaceIndex>
   createFolder(input: { nome: string; pai: string | null }): Promise<{ id: string }>
@@ -66,6 +68,8 @@ export interface WorkspacePort {
   runPython(code: string): Promise<PythonResult>
   /** Only reads; one query at a time. */
   query(sql: string): Promise<QueryResult>
+  /** Runs the code again and keeps every row in a file that the person chooses. Returns its name, or nothing when they give up. */
+  download?(name: string, code: string, language: Language, format: FileFormat): Promise<string | null>
   /** A local model writes the query or the Python and it already runs. Without this nothing offers the AI. */
   ask?(question: Question, model: string): Promise<Answer>
   stopAsking?(): Promise<void>

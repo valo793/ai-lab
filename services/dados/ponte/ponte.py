@@ -40,6 +40,7 @@ LIMITE_ARQUIVO = 10 * 1024 * 1024
 LIMITE_LISTA = 1000
 LIMITE_CODIGO = 1024 * 1024
 LIMITE_LINHA_PYTHON = 8 * 1024 * 1024
+LIMITE_GRAVACAO_PYTHON = 36 * 1024 * 1024
 UNIDADE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@-]*$")
 # Como o systemd marca o fim de uma execução (journalctl --catalog).
 TERMINOU, SAIU = "39f53479d3a045ac8e11786248231fbf", "98e322203f7a4ed290d09fe03c09fe15"
@@ -380,9 +381,14 @@ def rodar_python(configuracao, chave, rota, pedido):
                     processo.stdin.write(json.dumps(mensagem, ensure_ascii=False).encode("utf-8") + b"\n")
                     processo.stdin.flush()
 
-                enviar({"codigo": pedido["codigo"], "tabelas": pedido["tabelas"]})
-                while linha := processo.stdout.readline(LIMITE_LINHA_PYTHON + 1):
-                    if len(linha) > LIMITE_LINHA_PYTHON or not linha.endswith(b"\n"):
+                gravar = pedido.get("gravar") is True
+                limite = LIMITE_GRAVACAO_PYTHON if gravar else LIMITE_LINHA_PYTHON
+                entrada = {"codigo": pedido["codigo"], "tabelas": pedido["tabelas"]}
+                if gravar:
+                    entrada["gravar"] = True
+                enviar(entrada)
+                while linha := processo.stdout.readline(limite + 1):
+                    if len(linha) > limite or not linha.endswith(b"\n"):
                         break
                     mensagem = json.loads(linha)
                     if "fim" in mensagem:

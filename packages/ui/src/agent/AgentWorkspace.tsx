@@ -23,6 +23,8 @@ import { CatalogTree, tableName } from '../data/CatalogTree'
 import { useData } from '../data/useData'
 import { PipelinePane } from '../data/PipelinePane'
 import { usePipelines } from '../data/usePipelines'
+import { Dot, LabPane } from '../data/LabPane'
+import { useLab } from '../data/useLab'
 import type { WorkspacePort } from '../workspace/contract'
 import { FilesTree } from '../workspace/FilesTree'
 import { QueriesPane } from '../workspace/QueriesPane'
@@ -140,6 +142,11 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const [tables, setTables] = useState(false)
   const data = useData(dataPort, inCatalog ? 'item' : inQueries && tables ? 'tree' : undefined)
   const pipelines = usePipelines(dataPort, inPipeline)
+  const lab = useLab(workspacePort && dataPort, inPipeline)
+  // Without an automation to show first, the person's own pipelines come first.
+  const labAt = lab.creating || lab.pipeline || pipelines.pipelines?.length !== 0 ? undefined : lab.pipelines?.[0]
+  if (labAt && inPipeline) lab.show(labAt.id)
+  const inLab = lab.creating || Boolean(lab.pipeline)
   const workspace = useWorkspace(workspacePort, inQueries)
   const codeFiles = useFiles(workspacePort, workspace)
   const [sessions, setSessions] = useState<Entry[]>([])
@@ -606,8 +613,13 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
         </nav>}
         content={inCatalog ? <CatalogTree catalog={data.catalog} selected={data.selected} onPick={({ id }) => { void data.select(id); settle() }} /> :
           inQueries ? <FilesTree files={codeFiles} workspace={workspace} catalog={data.catalog} tables={tables} onTables={setTables} onPick={settle} /> :
-          inPipeline ? <div className="sidebar-lists tree"><ul>{pipelines.pipelines?.map(({ id, nome }) => <li key={id}><button type="button" className="session" data-depth="0" aria-current={id === pipelines.pipeline?.id ? 'true' : undefined}
-            onClick={() => { pipelines.go(id); settle() }}><Icon name="pipeline" /><span>{nome}</span></button></li>)}</ul></div> : undefined} open={sidebar} onClose={() => setSidebar(false)} newLabel="Nova sessão"
+          inPipeline ? <>
+            {lab.pipelines && <button type="button" className="sidebar-new" aria-pressed={lab.creating} onClick={() => { lab.go('new'); settle() }}><Icon name="plus" />Nova pipeline</button>}
+            <div className="sidebar-lists tree"><ul>
+              {lab.pipelines?.map(({ id, nome, rodando, ultima }) => <li key={id}><button type="button" className="session" data-depth="0" aria-current={id === lab.pipeline?.id ? 'true' : undefined}
+                onClick={() => { lab.go(id); settle() }}><Icon name="pipeline" /><span>{nome}</span>{(rodando || ultima?.situacao === 'falhou') && <Dot of={rodando ? 'rodando' : 'falhou'} />}</button></li>)}
+              {pipelines.pipelines?.map(({ id, nome }) => <li key={id}><button type="button" className="session" data-depth="0" aria-current={!inLab && id === pipelines.pipeline?.id ? 'true' : undefined}
+                onClick={() => { lab.go(undefined); pipelines.go(id); settle() }}><Icon name="pipeline" /><span>{nome}</span></button></li>)}</ul></div></> : undefined} open={sidebar} onClose={() => setSidebar(false)} newLabel="Nova sessão"
         onNew={newSession}
         searchLabel="Buscar sessões" query={query} onQuery={setQuery} listLabel="Abertas agora" empty="Suas sessões aparecem aqui."
         more={store && <>
@@ -651,7 +663,8 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
       </Sidebar>
       {inCatalog && <DataPane data={data} onFile={id => { go('queries'); void codeFiles.open(id) }} onNotebook={id => { go('queries'); void codeFiles.openNotebook(id) }}
         onQuery={workspacePort && (({ id }) => { go('queries'); void codeFiles.create('sql', { nome: tableName(id), texto: `SELECT *\nFROM ${id}\nLIMIT 100` }).then(made => { if (made) void codeFiles.run(made) }) })} />}
-      {inPipeline && dataPort && <PipelinePane state={pipelines} port={dataPort} onTable={id => { go('catalog'); void data.select(id) }} />}
+      {inPipeline && inLab && dataPort && <LabPane lab={lab} port={dataPort.lab} files={codeFiles} workspace={workspace} ask={fileAsk} onTable={id => { go('catalog'); void data.select(id) }} />}
+      {inPipeline && !inLab && dataPort && <PipelinePane state={pipelines} port={dataPort} onTable={id => { go('catalog'); void data.select(id) }} />}
       {inQueries && <QueriesPane files={codeFiles} workspace={workspace} fileAsk={fileAsk} notebookAsk={notebookAsk} onOpenData={id => { go('catalog'); void data.select(id) }} />}
       <section className="conversation-pane" aria-label="Conversa do agente" hidden={!inChat} inert={Boolean(panel && smallScreen)}
         data-file-drag={dragging || undefined}

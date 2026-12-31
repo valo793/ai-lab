@@ -8,7 +8,7 @@ mod update;
 use local_agent::{
     analyst::{self, Answer, Question},
     conversations::{Conversations, Draft, Page, Saved},
-    data::{Data, Pipelines, Workspace},
+    data::{Data, Export, Pipelines, Workspace},
     model::{CustomModels, DataPolicy, HttpClient, ModelClient, ModelInfo},
     session::{Access, Decision, Session},
     Error, Turn,
@@ -486,6 +486,32 @@ async fn workspace(request: Workspace) -> Reply<serde_json::Value> {
     Ok(data()?.workspace(request).await?)
 }
 
+/// Asks where to keep the file and returns its name, or nothing when the person gives up.
+#[tauri::command]
+async fn save_result(app: AppHandle, name: String, export: Export) -> Reply<Option<String>> {
+    let kind = match export.format.as_str() {
+        "csv" => "CSV",
+        "xlsx" => "Excel",
+        _ => return Err(Error::new("invalid_arguments", "Escolha CSV ou Excel").into()),
+    };
+    let name = name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "-");
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Salvar resultado")
+        .set_file_name(format!("{name}.{}", export.format))
+        .add_filter(kind, &[&export.format])
+        .blocking_save_file()
+        .and_then(|file| file.into_path().ok());
+    let Some(target) = picked else {
+        return Ok(None);
+    };
+    data()?.download(&export, &target).await?;
+    Ok(target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned()))
+}
+
 /// Low reasoning got the most right in our tests; no reasoning is next for models without it.
 fn quick_effort(model: &ModelInfo) -> Option<String> {
     ["low", "none"]
@@ -623,6 +649,7 @@ fn main() {
             pipelines,
             decide_concept,
             workspace,
+            save_result,
             ask_data,
             stop_asking,
             dictation::dictation_status,

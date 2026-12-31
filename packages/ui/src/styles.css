@@ -112,12 +112,12 @@ button.primary:disabled { background: var(--press); color: var(--muted); box-sha
 .level-track:has(:focus-visible) { outline: 2px solid var(--rose); outline-offset: 3px; }
 .level-track::after { content: ''; position: absolute; inset: -2px; z-index: -1; border-radius: 17px; background: var(--glow) 0 0 / 300% 100%; filter: blur(11px); opacity: 0; transition: opacity 450ms; }
 .level-track { isolation: isolate; }
-.level[data-full] .level-fill::before { opacity: 1; animation: slide 3.2s linear infinite; }
+.level[data-full] .level-fill::before { opacity: 1; animation: slide 3.2s steps(96) infinite; }
 .level[data-full] .level-fill i { animation: spark 2.2s ease-in-out infinite; }
 .level[data-full] .level-stop { background: transparent; }
-.level[data-full] .level-track::after { opacity: .75; animation: slide 3.2s linear infinite; }
+.level[data-full] .level-track::after { opacity: .75; animation: slide 3.2s steps(96) infinite; }
 .level[data-full] .level-thumb { box-shadow: 0 0 0 4px #ffffff33, 0 0 20px 5px #ffb3d6cc; animation: burst 480ms var(--ease); }
-.level[data-full] .level-name strong, .pill-effort span[data-full] { background: var(--glow) 0 0 / 300% 100%; background-clip: text; -webkit-background-clip: text; color: transparent; animation: slide 4s linear infinite; }
+.level[data-full] .level-name strong, .pill-effort span[data-full] { background: var(--glow) 0 0 / 300% 100%; background-clip: text; -webkit-background-clip: text; color: transparent; animation: slide 4s steps(120) infinite; }
 .level-ends { display: flex; justify-content: space-between; margin-top: 7px; font-size: 11.5px; color: var(--muted); }
 .level-hint { min-height: calc(2lh + 11px); margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
 .level-bars { display: flex; align-items: flex-end; gap: 2px; height: 12px; }
@@ -189,7 +189,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 
 /* Andamento */
 .working { display: flex; align-items: center; gap: 10px; margin: 4px 0 0; font-size: 13.5px; color: var(--muted); }
-.working-text { background: linear-gradient(90deg, #858894 35%, #fff 50%, #858894 65%) 0 0 / 250% 100%; background-clip: text; -webkit-background-clip: text; color: transparent; animation: slide 2.2s linear infinite; }
+.working-text { background: linear-gradient(90deg, #858894 35%, #fff 50%, #858894 65%) 0 0 / 250% 100%; background-clip: text; -webkit-background-clip: text; color: transparent; animation: slide 2.2s steps(66) infinite; }
 .working[data-waiting] .working-text { background: none; color: var(--amber); animation: none; }
 .elapsed { font-size: 12.5px; font-variant-numeric: tabular-nums; color: #7c7f8a; }
 
@@ -199,7 +199,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .composer:focus-within { border-color: #ffffff47; box-shadow: 0 12px 32px -20px #000, 0 0 0 4px #ffffff0a; }
 .composer::before { content: ''; position: absolute; inset: -1px; padding: 1px; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity 500ms;
   background: conic-gradient(from var(--turn), #f4579c00, #f4579c, #a86bff, #ff9d5c, #f4579c00 70%); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
-.composer[data-full]::before { opacity: .85; animation: turn 6s linear infinite; }
+.composer[data-full]::before { opacity: .85; animation: turn 6s steps(180) infinite; }
 .composer textarea { display: block; resize: none; width: 100%; border: 0; background: transparent; padding: 6px 8px; outline: none; field-sizing: content; min-height: 36px; max-height: min(calc(8lh + 12px), 28dvh); scrollbar-width: thin; }
 .composer-footer { display: flex; align-items: center; gap: 2px; margin-top: 4px; }
 .composer-footer > .pill { max-width: 170px; }
@@ -217,6 +217,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 
 @keyframes pop { from { opacity: 0; transform: scale(.95); } }
 @keyframes rise { from { opacity: 0; transform: translateY(7px); } }
+/* Os brilhos andam 30 vezes por segundo: um monitor rápido pediria quase dez vezes mais desenhos, sem diferença para o olho. */
 @keyframes slide { to { background-position: -300% 0; } }
 @keyframes turn { to { --turn: 360deg; } }
 @keyframes pulse { 50% { opacity: .35; transform: scale(.8); } }
@@ -243,6 +244,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 }
 
 /* Letras que chegam como sinais japoneses */
+/* O mouse vê só o botão: um clique em cima de uma letra que a animação troca se perderia. */
+.decoded { pointer-events: none; }
 .decoded .glyph { position: relative; color: transparent; }
 .decoded .glyph[data-sign]::after { content: attr(data-sign); position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(.82); color: #d3a9bf; font-family: 'Yu Gothic UI', 'Meiryo', sans-serif; font-weight: 400; }
 .decoded .glyph[data-settled] { color: inherit; animation: settle .22s var(--ease); }

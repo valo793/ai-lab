@@ -200,6 +200,6 @@ export function useWorkspace(port: WorkspacePort | undefined, active: boolean) {
     }
   }, [port, act, create, refresh, settle, show, way])
 
-  return { index, doc, saving, results, failure, fresh, setFresh, current, place, run, runAll, refresh, act, create, waitForSaves, ...actions }
+  return { index, doc, saving, results, failure, fresh, setFresh, current, place, run, runAll, refresh, act, create, waitForSaves, download: port?.download, ...actions }
 }
 export type WorkspaceState = ReturnType<typeof useWorkspace>

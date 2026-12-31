@@ -53,6 +53,32 @@ export type FileContent = FileInfo & (
   | { formato: 'csv' | 'parquet'; colunas: { nome: string; tipo: string }[]; linhas: DataValue[][]; cortado: boolean }
   | { formato: 'json' | 'texto'; texto: string; cortado: boolean })
 
+/** The pipelines the person builds. They only write in the `lab` catalog. */
+export type Layer = 'bronze' | 'silver' | 'gold'
+export interface LabStep { id: string; /** The workspace file with its code. */ arquivo: string; nome: string; tipo: 'sql' | 'python'; esquema: Layer; tabela: string }
+export interface LabRunStep {
+  passo: string; nome: string; tabela: string; situacao: 'esperando' | 'rodando' | 'certo' | 'falhou' | 'pulado'
+  inicio: string | null; fim: string | null; linhas: number | null; erro: string | null; saida: string | null
+}
+export interface LabRun { id: string; inicio: string; fim: string | null; situacao: 'rodando' | 'certo' | 'falhou'; origem: 'pedido' | 'horario'; passos: LabRunStep[] }
+export interface LabSchedule { /** HH:MM, every day. */ hora: string; fuso: string }
+export interface LabPipeline {
+  id: string; nome: string; /** Where its new files go. */ pasta: string | null; horario: LabSchedule | null; passos: LabStep[]
+  revisao: number; alterado_em: string; rodando: boolean; proxima: string | null; ultima: LabRun | null
+}
+export type LabStepDraft = Pick<LabStep, 'arquivo' | 'esquema' | 'tabela'> & { id?: string }
+export interface LabPort {
+  list(): Promise<LabPipeline[]>
+  create(nome: string): Promise<LabPipeline>
+  /** Changes only what is given. Fails with the code `conflict` when another window saved first. */
+  save(id: string, input: { revisao: number; nome?: string; horario?: LabSchedule | null; passos?: LabStepDraft[] }): Promise<LabPipeline>
+  /** Its tables go too; the files stay. */
+  remove(id: string): Promise<unknown>
+  run(id: string): Promise<{ id: string }>
+  /** From the newest to the oldest. */
+  runs(id: string): Promise<LabRun[]>
+}
+
 export interface DataPort {
   catalog(): Promise<DataCatalog>
   item(id: string): Promise<DataItem>
@@ -65,4 +91,5 @@ export interface DataPort {
   file(source: string, stage: string, path: string): Promise<FileContent>
   /** Returns the concept as it reads after the choice. */
   decide(id: string, option: string): Promise<DataItem>
+  lab: LabPort
 }

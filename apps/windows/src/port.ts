@@ -44,6 +44,14 @@ export const data: DataPort = {
   files: (source, stage) => pipeline('files', { source, stage }),
   file: (source, stage, file) => pipeline('file', { source, stage, file }),
   decide: (id, option) => invoke('decide_concept', { id, option }),
+  lab: {
+    list: () => pipeline('lab_list'),
+    create: nome => pipeline('lab_create', { input: { nome } }),
+    save: (id, input) => pipeline('lab_save', { id, input }),
+    remove: id => pipeline('lab_delete', { id }),
+    run: id => pipeline('lab_run', { id }),
+    runs: id => pipeline('lab_runs', { id }),
+  },
 }
 
 const ask = <T>(action: string, rest: object = {}) => invoke<T>('workspace', { request: { action, ...rest } })
@@ -62,6 +70,7 @@ export const workspace: WorkspacePort = {
   deleteFile: id => ask('delete_file', { id }),
   runPython: code => ask('run_python', { code }),
   query: sql => ask('query', { sql }),
+  download: (name, code, language, format) => invoke('save_result', { name, export: { code, language, format } }),
   ask: (question, model) => invoke('ask_data', { question, model }),
   stopAsking: () => invoke('stop_asking'),
 }

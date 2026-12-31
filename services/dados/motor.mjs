@@ -2,11 +2,12 @@ import { DuckDBInstance, StatementType } from '@duckdb/node-api'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { ErroDeDados } from './erro.mjs'
+import { ESQUEMAS, NOME, tabelasLab } from './lab.mjs'
 
-export const NOME = /^[a-z_][a-z0-9_]*$/i
+export { NOME }
 const ESQUEMA = /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/i
 const CITADO = /(?<![\w.])[a-z_]\w*(?:\s*\.\s*[a-z_]\w*){1,2}(?!\w)/gi
-export const RESERVADOS = ['meu', 'main', 'memory', 'system', 'temp']
+export const RESERVADOS = ['meu', 'main', 'memory', 'system', 'temp', 'lab']
 const AMOSTRA = 20
 const TEXTO = 200
 const LINHAS = 1000
@@ -49,11 +50,15 @@ export function legivel(valor, tipo) {
 function enderecar({ fontes, conceitos }) {
   const camadas = fontes.flatMap(fonte => fonte.camadas.map(camada => ({ fonte, camada, esquema: camada.esquema ?? `${fonte.id}.${camada.id}` })))
   const definicoes = conceitos.map(conceito => ({ conceito, esquema: conceito.esquema ?? 'conceitos.geral' }))
+  if (fontes.some(fonte => fonte.id.toLowerCase() === 'lab') || camadas.some(({ camada }) => camada.id.toLowerCase() === 'lab')) {
+    throw new ErroDeDados(422, 'pacote_invalido', 'O nome lab está reservado para pipelines próprias.')
+  }
   const curtos = [...RESERVADOS, ...camadas.map(({ camada }) => camada.id.toLowerCase())]
   if (new Set(curtos).size !== curtos.length) throw new ErroDeDados(422, 'pacote_invalido', 'Há camadas com o mesmo id no catálogo.')
   for (const { esquema } of [...camadas, ...definicoes]) {
     if (!ESQUEMA.test(esquema)) throw new ErroDeDados(422, 'pacote_invalido', `O esquema ${esquema} precisa ter a forma catalogo.esquema.`)
     const [catalogo] = esquema.toLowerCase().split('.')
+    if (catalogo === 'lab') throw new ErroDeDados(422, 'pacote_invalido', 'O catálogo lab está reservado para pipelines próprias.')
     if (curtos.includes(catalogo)) throw new ErroDeDados(422, 'pacote_invalido', `O catálogo ${catalogo} tem o mesmo nome de uma camada.`)
   }
   return { camadas, definicoes }
@@ -67,7 +72,8 @@ function enderecar({ fontes, conceitos }) {
 export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado', prazoMs = 15_000, memoria = '512MB', log = console.error }) {
   const pasta = caminho && resolve(caminho)
   const definicao = pasta ? JSON.parse(readFileSync(join(pasta, 'catalogo.json'), 'utf8')) : { fontes: [], conceitos: [] }
-  mkdirSync(estado, { recursive: true })
+  const pastaLab = resolve(estado, 'lab')
+  mkdirSync(pastaLab, { recursive: true })
   const decisoes = join(estado, 'decisoes.json')
   const escolhas = existsSync(decisoes) ? JSON.parse(readFileSync(decisoes, 'utf8')) : {}
   const { camadas, definicoes } = enderecar(definicao)
@@ -80,15 +86,16 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
   /** Nome curto e nome completo, em minúsculas, para o nome completo. */
   const nomes = new Map()
   const falhas = []
-  let emUso = 0
-  let aoSoltar
+  const emUso = new Set()
+  const esperarLeituras = () => Promise.all(emUso)
 
-  async function usar(acao) {
-    emUso++
-    const conexao = await banco.connect()
-    let venceu = false
-    const relogio = setTimeout(() => { venceu = true; conexao.interrupt() }, prazoMs)
+  async function usar(acao, prazo = prazoMs, erroDoPasso = false) {
+    const { promise, resolve: soltar } = Promise.withResolvers()
+    emUso.add(promise)
+    let conexao, relogio, venceu
     try {
+      conexao = await banco.connect()
+      relogio = setTimeout(() => { venceu = true; conexao.interrupt() }, prazo)
       return await acao(async sql => {
         const leitor = await conexao.runAndReadAll(sql)
         const tipos = leitor.columnTypes().map(String)
@@ -96,13 +103,15 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
       }, conexao)
     } catch (erro) {
       if (erro instanceof ErroDeDados) throw erro
+      if (!venceu && erroDoPasso) throw erro
       log(erro.message)
       throw venceu ? new ErroDeDados(504, 'demorou', 'A leitura demorou demais e foi interrompida.')
         : new ErroDeDados(502, 'fonte_indisponivel', 'Não foi possível ler esta fonte agora.')
     } finally {
       clearTimeout(relogio)
-      conexao.closeSync()
-      if (!--emUso) aoSoltar?.()
+      conexao?.closeSync()
+      emUso.delete(promise)
+      soltar()
     }
   }
 
@@ -137,39 +146,71 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
     const origem = camadas.some(outra => outra.camada.id === camada && outra.camada.tipo === 'duckdb') ? [camada, 'main', nome] : ['memory', camada, nome]
     return consulta(`CREATE OR REPLACE VIEW ${referencia(chave)} AS SELECT * FROM ${origem.map(id).join('.')}`)
   }
-  async function montar(consulta, chave, conceito) {
+  async function montar(consulta, conexao, chave, conceito) {
     nomes.set(chave.toLowerCase(), chave).set('meu.' + conceito.id.toLowerCase(), chave)
-    await consulta(`CREATE OR REPLACE VIEW meu.${id(conceito.id)} AS ${sqlDo(conceito)}`)
+    const sql = sqlDo(conceito)
+    const consultas = [sql, ...(conceito.fora ?? []).map(motivo => sqlDo(conceito, motivo.sql))]
+    for (const consulta of consultas) {
+      if (conexao.getTableNames(consulta, true).some(tabela => /^"?lab"?\./i.test(tabela))) {
+        throw new ErroDeDados(422, 'pacote_invalido', 'Um conceito de pacote não pode depender do catálogo lab.')
+      }
+    }
+    await ler(conexao, sql, () => consulta(`CREATE OR REPLACE VIEW meu.${id(conceito.id)} AS ${sql}`))
     await publicar(consulta, chave, 'meu.' + conceito.id)
   }
 
-  await usar(async consulta => {
-    await consulta('CREATE SCHEMA meu')
-    const esquemas = [...definicoes, ...camadas].map(({ esquema }) => esquema)
-    for (const catalogo of new Set(esquemas.map(esquema => esquema.split('.')[0]))) await consulta(`ATTACH ':memory:' AS ${id(catalogo)}`)
-    for (const esquema of new Set(esquemas)) await consulta(`CREATE SCHEMA ${referencia(esquema)}`)
-    for (const { camada, esquema } of camadas) {
-      try {
-        for (const [nome, tabela] of await abrirCamada(consulta, camada)) {
-          const chave = `${esquema}.${nome}`
-          if (conceitos.has(chave) || tabelas.has(chave)) throw new Error('Nome repetido: ' + chave)
-          await publicar(consulta, chave, `${camada.id}.${nome}`)
-          tabelas.set(chave, { nome, camada, esquema, ...tabela })
+  const camadasLab = new Map(ESQUEMAS.map(nome => [`lab.${nome}`, { id: nome, nome }]))
+  const doLab = new Map()
+  function criarVisaoLab(consulta, { endereco, arquivo, tipos }) {
+    const colunas = tipos?.map(([nome, tipo]) => `${id(nome)}::${tipo} AS ${id(nome)}`).join(', ') ?? '*'
+    return consulta(`CREATE OR REPLACE VIEW ${referencia(endereco)} AS SELECT ${colunas} FROM read_parquet(${texto(join(pastaLab, arquivo))})`)
+  }
+  function registrarLab(registro) {
+    const { endereco, vem_de } = registro
+    const [catalogo, esquema, nome] = endereco.split('.')
+    doLab.set(endereco.toLowerCase(), registro)
+    nomes.set(endereco.toLowerCase(), endereco)
+    tabelas.set(endereco, { nome, vem_de, camada: camadasLab.get(`${catalogo}.${esquema}`) })
+  }
+
+  try {
+    await usar(async (consulta, conexao) => {
+      await consulta('CREATE SCHEMA meu')
+      await consulta("ATTACH ':memory:' AS lab")
+      for (const esquema of camadasLab.keys()) await consulta(`CREATE SCHEMA ${referencia(esquema)}`)
+      const esquemas = [...definicoes, ...camadas].map(({ esquema }) => esquema)
+      for (const catalogo of new Set(esquemas.map(esquema => esquema.split('.')[0]))) await consulta(`ATTACH ':memory:' AS ${id(catalogo)}`)
+      for (const esquema of new Set(esquemas)) await consulta(`CREATE SCHEMA ${referencia(esquema)}`)
+      for (const { camada, esquema } of camadas) {
+        try {
+          for (const [nome, tabela] of await abrirCamada(consulta, camada)) {
+            const chave = `${esquema}.${nome}`
+            if (conceitos.has(chave) || tabelas.has(chave)) throw new Error('Nome repetido: ' + chave)
+            await publicar(consulta, chave, `${camada.id}.${nome}`)
+            tabelas.set(chave, { nome, camada, esquema, ...tabela })
+          }
+        } catch (erro) {
+          falhas.push(`Camada ${camada.id}: ${erro.message}`)
+          log(falhas.at(-1))
+          camada.erro = 'Não foi possível abrir esta camada.'
         }
-      } catch (erro) {
-        falhas.push(`Camada ${camada.id}: ${erro.message}`)
-        log(falhas.at(-1))
-        camada.erro = 'Não foi possível abrir esta camada.'
       }
-    }
-    // A trava vem antes dos conceitos: o SQL deles também não pode alcançar nada fora da pasta.
-    if (pasta) await consulta(`SET allowed_directories = [${texto(pasta)}]`)
-    await consulta('SET enable_external_access = false')
-    await consulta('SET lock_configuration = true')
-    for (const [chave, conceito] of conceitos) {
-      await montar(consulta, chave, conceito).catch(erro => { falhas.push(`Conceito ${conceito.id}: ${erro.message}`); log(falhas.at(-1)) })
-    }
-  })
+      // A trava vem antes dos conceitos: o SQL deles também não pode alcançar nada fora da pasta.
+      await consulta(`SET allowed_directories = [${[pasta, pastaLab].filter(Boolean).map(texto).join(', ')}]`)
+      await consulta('SET enable_external_access = false')
+      await consulta('SET lock_configuration = true')
+      for (const [chave, conceito] of conceitos) {
+        await montar(consulta, conexao, chave, conceito).catch(erro => { falhas.push(`Conceito ${conceito.id}: ${erro.message}`); log(falhas.at(-1)) })
+      }
+      for (const registro of tabelasLab(estado)) {
+        await criarVisaoLab(consulta, registro)
+        registrarLab(registro)
+      }
+    })
+  } catch (erro) {
+    banco.closeSync()
+    throw erro
+  }
 
   /** Os itens que um texto cita, para mostrar de onde os dados vêm sem alguém ter de escrever isso à mão. */
   function citados(itens, texto) {
@@ -214,7 +255,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
     // No Python o nome da tabela é justamente um texto entre aspas.
     const sql = linguagem === 'python' ? texto.replace(/#.*/g, ' ') : semTextos(texto)
     const fontes = itens => [...Map.groupBy(itens, ([, { camada }]) => camada)].map(([camada, lista]) => ({
-      nome: definicao.fontes.find(fonte => fonte.camadas.includes(camada)).nome, camada: camada.nome, tabelas: lista.length
+      nome: definicao.fontes.find(fonte => fonte.camadas.includes(camada))?.nome ?? 'Lab', camada: camada.nome, tabelas: lista.length
     }))
     return [
       ...citados(conceitos, sql).map(([chave, conceito]) => ({
@@ -275,11 +316,97 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
       abrir(esquema, { descricao: camada.descricao ?? '', ...(camada.erro && { erro: camada.erro }) })
         .tabelas.push(...[...tabelas].filter(([, tabela]) => tabela.camada === camada).map(tabela => ({ ...resumo(tabela), tipo: 'tabela', pendente: false })))
     }
+    for (const { endereco } of doLab.values()) {
+      const esquema = endereco.split('.').slice(0, 2).join('.')
+      abrir(esquema, {}).tabelas.push({ ...resumo([endereco, tabelas.get(endereco)]), tipo: 'tabela' })
+    }
     return [...catalogos].map(([catalogo, esquemas]) => ({ id: catalogo, esquemas: [...esquemas.values()] }))
   }
 
+  function conferirColunas(colunas) {
+    if (!colunas.length || colunas.some(nome => !NOME.test(nome))) {
+      throw new ErroDeDados(400, 'colunas_invalidas', 'Dê nomes válidos às colunas do resultado, usando letras, números e sublinhados.')
+    }
+    if (new Set(colunas.map(nome => nome.toLowerCase())).size !== colunas.length) {
+      throw new ErroDeDados(400, 'colunas_invalidas', 'O resultado tem colunas com nomes repetidos.')
+    }
+  }
+
+  const gravarLab = (arquivo, codigo, entrada) => usar(async (consulta, conexao) => {
+    const copiar = async select => (await consulta(`COPY (${select}) TO ${texto(join(pastaLab, arquivo))} (FORMAT parquet)`)).linhas[0][0]
+    if (!entrada) return ler(conexao, codigo, async preparado => {
+      const colunas = Array.from({ length: preparado.columnCount }, (_, i) => preparado.columnName(i))
+      conferirColunas(colunas)
+      const tipos = colunas.map((nome, i) => [nome, String(preparado.columnType(i))])
+      const projecao = tipos.map(([nome, tipo]) => {
+        // O DuckDB perde precisão nesses tipos na conversão para Parquet.
+        const fisico = tipo.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(?:UHUGEINT|HUGEINT|INTERVAL|TIME_NS)\b/g, trecho =>
+          /^[A-Z]/.test(trecho) ? 'VARCHAR' : trecho)
+        return fisico === tipo ? id(nome) : `${id(nome)}::${fisico} AS ${id(nome)}`
+      })
+      const linhas = await copiar(`SELECT ${projecao.join(', ')} FROM query(${texto(codigo)})`)
+      return { linhas, tipos }
+    })
+
+    const caminho = texto(join(pastaLab, entrada))
+    const origem = `read_parquet(${caminho})`
+    try {
+      const { linhas } = await consulta(`SELECT name, num_children FROM parquet_schema(${caminho})`)
+      let i = 0
+      function campo() {
+        const [nome, filhos] = linhas[i++]
+        return { nome, filhos: Array.from({ length: filhos ?? 0 }, campo) }
+      }
+      conferirColunas(campo().filhos.map(({ nome }) => nome))
+      const { linhas: campos } = await consulta(`DESCRIBE SELECT * FROM ${origem}`)
+      const datas = campos.filter(([, tipo]) => tipo.startsWith('TIMESTAMP'))
+      const meiaNoite = datas.length ? (await consulta(`SELECT ${datas.map(([nome, tipo]) => {
+        const valor = tipo === 'TIMESTAMP WITH TIME ZONE' ? `(${id(nome)} AT TIME ZONE 'UTC')` : id(nome)
+        return `coalesce(bool_and(${valor} = date_trunc('day', ${valor})), true)`
+      }).join(', ')} FROM ${origem}`)).linhas[0] : []
+      const converter = new Set(datas.filter((_, i) => meiaNoite[i]).map(([nome]) => nome))
+      const colunas = campos.map(([nome, tipo]) => {
+        if (!converter.has(nome)) return id(nome)
+        const valor = tipo === 'TIMESTAMP WITH TIME ZONE' ? `(${id(nome)} AT TIME ZONE 'UTC')` : id(nome)
+        return `${valor}::DATE AS ${id(nome)}`
+      })
+      return { linhas: await copiar(`SELECT ${colunas.join(', ')} FROM ${origem}`), tipos: null }
+    } catch (erro) {
+      if (erro instanceof ErroDeDados || /^INTERRUPT/i.test(erro.message)) throw erro
+      log(erro.message)
+      throw new ErroDeDados(400, 'parquet_invalido', 'Não foi possível ler a tabela Parquet que o Python devolveu.')
+    }
+  }, 60_000, true)
+
+  async function mudarLab(sair, entrar, guardar) {
+    const anteriores = sair.map(chave => doLab.get(chave.toLowerCase())).filter(Boolean)
+    if (!anteriores.length && !entrar.length) return guardar()
+    const mudar = (remover, criar) => usar(async (consulta, conexao) => {
+      await conexao.run('BEGIN')
+      try {
+        for (const { endereco } of remover) await conexao.run(`DROP VIEW IF EXISTS ${referencia(endereco)}`)
+        for (const registro of criar) await criarVisaoLab(consulta, registro)
+        await conexao.run('COMMIT')
+      } catch (erro) {
+        await conexao.run('ROLLBACK')
+        throw erro
+      }
+    }, prazoMs, true)
+    await mudar(anteriores, entrar)
+    try { guardar() } catch (erro) {
+      await mudar(entrar, anteriores)
+      throw erro
+    }
+    for (const { endereco } of anteriores) {
+      doLab.delete(endereco.toLowerCase())
+      nomes.delete(endereco.toLowerCase())
+      tabelas.delete(endereco)
+    }
+    for (const registro of entrar) registrarLab(registro)
+  }
+
   return {
-    definicao,
+    definicao, gravarLab, mudarLab,
     pipelines: () => usar(async consulta => {
       const pipelines = []
       for (const { id, pipeline } of definicao.fontes) {
@@ -456,12 +583,13 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
         log(erro.message)
         throw new ErroDeDados(500, 'nao_guardou', 'Não foi possível guardar a decisão.')
       }
-      await usar(consulta => montar(consulta, chave, conceito))
+      await usar((consulta, conexao) => montar(consulta, conexao, chave, conceito))
     },
 
+    esperarLeituras,
     /** Espera as leituras em andamento. */
     async fechar() {
-      if (emUso) await new Promise(pronto => { aoSoltar = pronto })
+      await esperarLeituras()
       banco.closeSync()
     }
   }

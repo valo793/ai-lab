@@ -4,6 +4,7 @@ Conversa em linhas de JSON com quem o abriu: recebe o código, pede as tabelas e
 Não usa rede nem senha. O isolamento do código é de quem abre este processo.
 """
 import ast
+import base64
 import io
 import json
 import math
@@ -20,6 +21,7 @@ import pandas as pd
 
 LINHAS, TAMANHO, TEXTO, SAIDA = 1000, 1_500_000, 200, 100_000
 ARQUIVO = '<arquivo>'
+LIMITE_PARQUET = 24 * 1024 * 1024
 
 
 def enviar(mensagem):
@@ -184,13 +186,25 @@ def celula(valor, dia):
     return texto if len(texto) <= TEXTO else texto[:TEXTO] + '…'
 
 
-def em_tabela(valor):
-    """As colunas e linhas de um DataFrame ou de uma Series."""
+def com_indice(valor):
     if isinstance(valor, pd.Series):
         valor = valor.to_frame('valor' if valor.name is None else valor.name)
     # Um número de linha sem nome não diz nada a quem lê; um índice com nome é um dado.
     if any(valor.index.names) or not pd.api.types.is_integer_dtype(valor.index):
         valor = valor.reset_index(names=[nome or 'indice' for nome in valor.index.names])
+    return valor
+
+
+def nome_coluna(nome):
+    return '_'.join(map(str, nome)).strip('_') if isinstance(nome, tuple) else str(nome)
+
+
+def em_tabela(valor):
+    """As colunas e linhas de um DataFrame ou de uma Series."""
+    return amostrar(com_indice(valor))
+
+
+def amostrar(valor):
     mostradas = valor.head(LINHAS)
     colunas, dados = [], []
     for posicao, nome in enumerate(valor.columns):
@@ -201,9 +215,40 @@ def em_tabela(valor):
         else:
             tipo = ('BOOLEAN' if pd.api.types.is_bool_dtype(serie) else 'BIGINT' if pd.api.types.is_integer_dtype(serie)
                     else 'DOUBLE' if pd.api.types.is_float_dtype(serie) else 'VARCHAR')
-        colunas.append({'nome': '_'.join(map(str, nome)).strip('_') if isinstance(nome, tuple) else str(nome), 'tipo': tipo})
+        colunas.append({'nome': nome_coluna(nome), 'tipo': tipo})
         dados.append([celula(item, dia) for item in serie])
     return limitar(colunas, zip(*dados), len(valor))
+
+
+def em_parquet(valor, spark):
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except ImportError:
+        raise Erro('Instale pyarrow no Python para gravar tabelas da pipeline.') from None
+
+    if spark and hasattr(valor, 'toArrow'):
+        tabela = valor.toArrow()
+        amostra = amostrar(tabela.slice(0, LINHAS + 1).to_pandas())
+    else:
+        if spark:
+            valor = valor.toPandas()
+        valor = com_indice(valor)
+        nomes = [nome_coluna(nome) for nome in valor.columns]
+        if len({nome.lower() for nome in nomes}) != len(nomes):
+            raise Erro('O resultado tem colunas com nomes repetidos.')
+        tabela = pa.Table.from_pandas(valor.set_axis(nomes, axis=1), preserve_index=False)
+        amostra = amostrar(valor)
+
+    class Parquet(io.BytesIO):
+        def write(self, dados):
+            if self.tell() + len(dados) > LIMITE_PARQUET:
+                raise Erro('A tabela Python passou de 24 MiB de Parquet.')
+            return super().write(dados)
+
+    arquivo = Parquet()
+    pq.write_table(tabela, arquivo)
+    return {**amostra, 'parquet': base64.b64encode(arquivo.getbuffer()).decode('ascii')}
 
 
 def limitar(colunas, dados, total):
@@ -229,7 +274,7 @@ def explicar(erro):
     return (f'Linha {onde[-1]}: ' if onde else '') + texto[:2000]
 
 
-def rodar(codigo, tabelas=()):
+def rodar(codigo, tabelas=(), gravar=False):
     resultado = {'colunas': [], 'linhas': [], 'cortado': False}
     try:
         arvore = ast.parse(codigo, ARQUIVO)
@@ -241,9 +286,14 @@ def rodar(codigo, tabelas=()):
         nomes = {'__name__': '__main__', 'spark': spark}
         exec(compile(arvore, ARQUIVO, 'exec'), nomes)
         valor = eval(compile(ast.Expression(ultima.value), ARQUIVO, 'eval'), nomes) if ultima else None
-        if isinstance(valor, (pd.DataFrame, pd.Series)):
+        e_spark = isinstance(valor, getattr(sys.modules.get('pyspark.sql'), 'DataFrame', ()))
+        if gravar:
+            if not e_spark and not isinstance(valor, (pd.DataFrame, pd.Series)):
+                raise Erro('Termine o código com a tabela que ele deve gravar.')
+            resultado = em_parquet(valor, e_spark)
+        elif isinstance(valor, (pd.DataFrame, pd.Series)):
             resultado = em_tabela(valor)
-        elif isinstance(valor, getattr(sys.modules.get('pyspark.sql'), 'DataFrame', ())):
+        elif e_spark:
             resultado = tabela_spark(valor)
         elif valor is not None:
             print(valor)
@@ -262,5 +312,5 @@ if __name__ == '__main__':
     os.close(nada)
     pedido = json.loads(recebe.readline())
     mostrado = sys.stdout = sys.stderr = Saida()
-    fim = rodar(pedido['codigo'], pedido.get('tabelas', []))
-    enviar({'fim': {**fim, 'saida': mostrado.getvalue()}})
+    fim = rodar(pedido['codigo'], pedido.get('tabelas', []), pedido.get('gravar') is True)
+    enviar({'fim': {**fim, 'saida': mostrado.getvalue()[:2000] if pedido.get('gravar') is True else mostrado.getvalue()}})

@@ -8,6 +8,14 @@ Toda tabela tem um endereço de três partes, `catálogo.schema.tabela`, como `f
 
 Um **arquivo** guarda uma consulta em SQL ou um código em Python. Um **notebook** junta perguntas em SQL, textos e gráficos. O serviço guarda as consultas, não os resultados: eles são calculados de novo a cada abertura.
 
+## Pipelines próprias
+
+Uma pipeline roda em sequência arquivos SQL ou Python do workspace. Cada passo grava uma tabela em `lab.bronze`, `lab.silver` ou `lab.gold`. O passo seguinte já pode consultar a tabela gravada. As fontes continuam disponíveis para leitura. Um passo SQL recebe um único `SELECT`. Um passo Python precisa terminar com um DataFrame do pandas ou do Spark, ou uma Series do pandas. Para gravar, o Python local precisa de pyarrow e a ponte precisa ser compatível com o pedido de gravação. O limite é de 24 MiB de Parquet por passo Python.
+
+As rotas ficam em `/v1/lab/pipelines`. Use `POST /{id}/rodar` para enfileirar uma execução e `GET /{id}/execucoes` para ver as últimas 100. A agenda diária usa a hora e o fuso escolhidos e recupera o horário do dia se o serviço voltar depois dele. Se um passo falhar, as tabelas dos passos concluídos ficam disponíveis.
+
+O serviço guarda as pipelines e as execuções no `workspace.sqlite`, e as tabelas em Parquet em `<estado>/lab/`. Apagar a pipeline remove suas tabelas e execuções. A pasta e os arquivos do workspace continuam disponíveis.
+
 ## Experimentar com dados inventados
 
 ```bash

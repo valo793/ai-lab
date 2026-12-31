@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { ErroDeDados } from './erro.mjs'
 
@@ -37,7 +37,8 @@ function celulas(lista) {
 }
 
 /** Guarda pastas, arquivos e notebooks em SQLite, separado das fontes de dados. */
-export function abrirWorkspace(estado) {
+export function abrirWorkspace(caminho) {
+  const estado = resolve(caminho)
   mkdirSync(estado, { recursive: true })
   const banco = new DatabaseSync(join(estado, 'workspace.sqlite'))
   banco.exec(`PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;
@@ -67,6 +68,7 @@ export function abrirWorkspace(estado) {
   const conteudo = valor => texto(valor, 100_000, 'O conteúdo do arquivo')
 
   return {
+    banco, estado,
     listar: () => ({ pastas: todos('SELECT * FROM pastas').map(linha => ({ ...linha })), notebooks: todos('SELECT * FROM notebooks').map(completo),
       arquivos: todos('SELECT * FROM arquivos').map(linha => ({ ...linha })) }),
     notebook,

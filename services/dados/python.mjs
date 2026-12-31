@@ -9,6 +9,30 @@ import { ErroDeDados } from './erro.mjs'
 
 const RODANDO = 2
 const CODIGO = 100_000
+export const PARQUET = 24 * 1024 * 1024
+export const FIM_GRAVACAO = 36 * 1024 * 1024
+const FIM = 8 * 1024 * 1024
+
+export function prepararPython(dados, python, ponte) {
+  const fontePython = () => dados.motor.definicao.fontes.find(({ id, python }) => python === true && ponte.ligada(id))
+  return {
+    ligado: () => Boolean(python || fontePython()),
+    async executar(codigo, gravar = false) {
+      const fonte = python ? undefined : fontePython()
+      if (!python && !fonte) throw new ErroDeDados(409, 'python_desligado', 'O Python ainda não está ligado neste serviço.')
+      validarCodigo(codigo)
+      const comecou = performance.now()
+      const consultas = []
+      const tabelas = dados.motor.usados(codigo, 'python').map(({ id }) => id)
+      const buscar = sql => {
+        if (typeof sql === 'string') consultas.push(sql)
+        return dados.motor.exportar(sql)
+      }
+      const resultado = await (fonte ? ponte.python(fonte.id, codigo, buscar, tabelas, gravar) : python(codigo, buscar, tabelas, gravar))
+      return { resultado, usa: dados.motor.usados(consultas.join('\n;\n')), ms: Math.round(performance.now() - comecou) }
+    }
+  }
+}
 
 export function validarCodigo(codigo) {
   if (typeof codigo !== 'string' || !codigo.trim()) throw new ErroDeDados(400, 'python_invalido', 'Escreva um código para rodar.')
@@ -26,10 +50,11 @@ export const pythonDemorou = segundos => new ErroDeDados(504, 'demorou',
   `O código passou ${segundos === undefined ? 'do prazo' : 'de ' + segundos + ' segundos'} e foi interrompido.`)
 export const pythonFalhou = () => new ErroDeDados(502, 'python_falhou', 'O Python parou antes de terminar. Pode ter faltado memória.')
 
-export function fimValido(fim) {
+export function fimValido(fim, gravar) {
   return Array.isArray(fim?.colunas) && fim.colunas.every(coluna => typeof coluna?.nome === 'string' && typeof coluna.tipo === 'string')
     && Array.isArray(fim.linhas) && fim.linhas.every(linha => Array.isArray(linha) && linha.length === fim.colunas.length)
     && typeof fim.saida === 'string' && typeof fim.cortado === 'boolean'
+    && (!Object.hasOwn(fim, 'parquet') || gravar && typeof fim.parquet === 'string')
     && (!Object.hasOwn(fim, 'erro') || typeof fim.erro === 'string')
 }
 
@@ -40,7 +65,7 @@ export function fimValido(fim) {
 export function abrirPython({ comando, prazoMs = 60_000, log = console.error }) {
   let rodando = 0
   /** `buscar` recebe um SQL e devolve as colunas dele. */
-  return async function executar(codigo, buscar, tabelas = []) {
+  return async function executar(codigo, buscar, tabelas = [], gravar = false) {
     validarCodigo(codigo)
     if (rodando >= RODANDO) throw new ErroDeDados(429, 'ocupado', 'Já há códigos Python rodando. Espere um terminar.')
     const pasta = mkdtempSync(join(tmpdir(), 'ai-lab-python-'))
@@ -58,10 +83,11 @@ export function abrirPython({ comando, prazoMs = 60_000, log = console.error }) 
       processo.stderr.setEncoding('utf8').on('data', parte => { queixa = (queixa + parte).slice(-2000) })
       processo.stdin.on('error', () => {})
       const enviar = mensagem => processo.stdin.write(JSON.stringify(mensagem) + '\n')
-      enviar({ codigo, tabelas })
+      enviar({ codigo, tabelas, ...(gravar && { gravar }) })
       for await (const linha of createInterface({ input: processo.stdout })) {
+        if (Buffer.byteLength(linha) > (gravar ? FIM_GRAVACAO : FIM)) break
         const mensagem = JSON.parse(linha)
-        if (fimValido(mensagem.fim)) return mensagem.fim
+        if (fimValido(mensagem.fim, gravar)) return mensagem.fim
         if (typeof mensagem.consulta !== 'string') break
         enviar(await consultarPython(buscar, mensagem.consulta, log))
       }

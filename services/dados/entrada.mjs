@@ -34,9 +34,12 @@ function conferirPipeline(pipeline) {
 
 function conferir({ fonte, linhas }) {
   const { camadas, conceitos = [] } = objeto(fonte)
-  if (!NOME.test(fonte?.id ?? '') || typeof fonte.nome !== 'string' || !lista(camadas).length || !Array.isArray(conceitos)) recusar('O pacote precisa de uma fonte com id, nome e camadas.')
+  if (typeof fonte?.id !== 'string' || !NOME.test(fonte.id) || typeof fonte.nome !== 'string' || !lista(camadas).length || !Array.isArray(conceitos)) recusar('O pacote precisa de uma fonte com id, nome e camadas.')
+  if (fonte.id.toLowerCase() === 'lab' || camadas.some(camada => /^lab$/i.test(camada?.id ?? ''))) {
+    recusar('O nome lab está reservado para pipelines próprias.')
+  }
   for (const camada of camadas) {
-    if (!NOME.test(camada?.id ?? '') || RESERVADOS.includes(camada.id.toLowerCase())) recusar('Há uma camada com nome inválido.')
+    if (typeof camada?.id !== 'string' || !NOME.test(camada.id) || RESERVADOS.includes(camada.id.toLowerCase())) recusar('Há uma camada com nome inválido.')
     for (const [nome, tabela] of Object.entries(objeto(camada.tabelas))) {
       const tipos = Object.entries(objeto(tabela.tipos))
       if (!NOME.test(nome) || !tipos.length || tipos.some(([campo, tipo]) => !NOME.test(campo) || !TIPO.test(tipo))) recusar(`A tabela ${camada.id}.${nome} tem nome, campo ou tipo inválido.`)
@@ -106,13 +109,13 @@ export async function abrirEntrada({ pasta: caminho, estado, log = console.error
     renameSync(registro + '.novo', registro)
     atual = novo
   }
-  const limpar = () => {
-    for (const versao of readdirSync(versoes)) {
-      if (versao === atual.versao) continue
-      try { rmSync(pastaDa(versao), { recursive: true, force: true }) } catch (erro) { log(erro.message) }
-    }
+  const retirando = new Map()
+  const limpar = versao => {
+    try { rmSync(pastaDa(versao), { recursive: true, force: true }) } catch (erro) { log(erro.message) }
   }
-  limpar()
+  for (const versao of readdirSync(versoes)) {
+    if (versao !== atual.versao) limpar(versao)
+  }
   let motor = await abrir(atual.versao)
 
   async function receber(pacote) {
@@ -126,6 +129,7 @@ export async function abrirEntrada({ pasta: caminho, estado, log = console.error
       registrar({ ...atual, fontes: { ...atual.fontes, [fonte.id]: { resumo, conferido_em } } })
       return { mudou: false, linhas: total }
     }
+    const versaoAnterior = atual.versao
     const antes = motor.definicao
     const outras = antes.fontes.filter(({ id: outra }) => outra !== fonte.id)
     const outros = antes.conceitos.filter(({ fonte: dona }) => dona !== fonte.id)
@@ -157,12 +161,17 @@ export async function abrirEntrada({ pasta: caminho, estado, log = console.error
     }
     const velho = motor
     motor = novo
-    void velho.fechar().then(limpar)
+    const fechado = velho.fechar().catch(erro => log(erro.message)).finally(() => {
+      retirando.delete(versaoAnterior)
+      if (versaoAnterior) limpar(versaoAnterior)
+    })
+    retirando.set(versaoAnterior, fechado)
     return { mudou: true, linhas: total }
   }
 
   return {
     get motor() { return motor },
+    esperarLeituras: () => Promise.all([...retirando.values(), motor.esperarLeituras()]),
     /** Quando cada fonte foi conferida pela última vez, mudando ou não. */
     conferida: fonte => atual.fontes[fonte]?.conferido_em,
     receber

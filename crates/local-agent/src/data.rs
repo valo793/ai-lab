@@ -36,6 +36,23 @@ pub enum Workspace {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Pipelines {
     List,
+    LabList,
+    LabCreate {
+        input: Value,
+    },
+    LabSave {
+        id: String,
+        input: Value,
+    },
+    LabDelete {
+        id: String,
+    },
+    LabRun {
+        id: String,
+    },
+    LabRuns {
+        id: String,
+    },
     Runs {
         source: String,
     },
@@ -90,6 +107,27 @@ impl Data {
         };
         let path = match action {
             Pipelines::List => "/v1/pipelines".into(),
+            Pipelines::LabList => "/v1/lab/pipelines".into(),
+            Pipelines::LabCreate { input } => {
+                return self
+                    .ask(Method::POST, "/v1/lab/pipelines", Some(input))
+                    .await;
+            }
+            Pipelines::LabSave { id, input } => {
+                return self
+                    .ask(Method::PUT, &path("lab/pipelines", &id)?, Some(input))
+                    .await;
+            }
+            Pipelines::LabDelete { id } => {
+                return self
+                    .ask(Method::DELETE, &path("lab/pipelines", &id)?, None)
+                    .await;
+            }
+            Pipelines::LabRun { id } => {
+                let path = format!("{}/rodar", path("lab/pipelines", &id)?);
+                return self.ask(Method::POST, &path, Some(json!({}))).await;
+            }
+            Pipelines::LabRuns { id } => format!("{}/execucoes", path("lab/pipelines", &id)?),
             Pipelines::Runs { source } => format!("{}/execucoes", pipeline(source)?),
             Pipelines::Start { source } => {
                 let path = format!("{}/rodar", pipeline(source)?);

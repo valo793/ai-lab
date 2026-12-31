@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { modelOption } from '../agent/models'
 import { Notice, Select } from '../controls'
 import { Icon } from '../conversation'
@@ -21,9 +21,9 @@ const savedBeside = () => { try { return localStorage.getItem(besideKey) === 'si
 const seconds = (ms: number) => `${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: ms < 1000 ? 2 : 1, minimumFractionDigits: ms < 1000 ? 2 : 1 }).format(Math.max(ms, 10) / 1000)} s`
 
 /** A name that becomes a field. The file only changes when the person finishes. */
-export function FileName({ file, onDone }: { file: { nome: string; tipo: CodeFile['tipo'] }; onDone: (nome?: string) => void }) {
+export function FileName({ file, label = 'Nome do arquivo', onDone }: { file: { nome: string; tipo: CodeFile['tipo'] }; label?: string; onDone: (nome?: string) => void }) {
   const [name, setName] = useState(file.nome)
-  return <Editable label="Nome do arquivo" value={name} onChange={setName} start limit={100}
+  return <Editable label={label} value={name} onChange={setName} start limit={100}
     onDone={() => { const nome = name.trim().replace(/\.(?:sql|py)$/i, ''); onDone(nome && nome !== file.nome ? nome : undefined) }} />
 }
 
@@ -65,11 +65,11 @@ function Origin({ data, onOpen }: { data: QueryResult; onOpen: (id: string) => v
     {data.parada && data.atualizado_em && <span className="ws-stale"> · não foi possível ler a fonte agora, dados de {readAt(data.atualizado_em)}</span>}</p>
 }
 
-function Result({ file, files, ask, onOpenData }: { file: CodeFile; files: FilesState; ask: FileAskState; onOpenData: (id: string) => void }) {
+function Result({ file, files, ask, idle = 'Rode para ver o resultado aqui.', onOpenData }: { file: CodeFile; files: FilesState; ask: FileAskState; idle?: string; onOpenData: (id: string) => void }) {
   const output = files.outputs[file.id]
   const own = ask.of(file.id)
   if (own.pending) return <div className="output"><Writing language={file.tipo} changing={Boolean(file.texto.trim())} /></div>
-  if (!output) return <div className="output output-idle"><p>Rode para ver o resultado aqui.</p></div>
+  if (!output) return <div className="output output-idle"><p>{idle}</p></div>
   const { data, error, saida, running } = output
   const look = { vista: data && drawn(data) ? 'grafico' as const : 'tabela' as const, ...files.looks[file.id] }
   const stale = output.code !== file.texto
@@ -99,7 +99,11 @@ function Ask({ file, ask }: { file: CodeFile; ask: FileAskState }) {
   </form>
 }
 
-function FileEditor({ file, files, ask, onOpenData }: { file: CodeFile; files: FilesState; ask: FileAskState; onOpenData: (id: string) => void }) {
+/** The code, its bar and its result. A pipeline step uses it too, with its own words and controls in the bar. */
+export function FileEditor({ file, files, ask, onOpenData, step }: {
+  file: CodeFile; files: FilesState; ask: FileAskState; onOpenData: (id: string) => void
+  step?: { run: string; idle: string; /** After the run button. */ target: ReactNode; menu: ReactNode; note?: ReactNode }
+}) {
   const [asking, setAsking] = useState(false)
   const [beside, setBeside] = useState(savedBeside)
   const own = ask.of(file.id)
@@ -109,15 +113,17 @@ function FileEditor({ file, files, ask, onOpenData }: { file: CodeFile; files: F
   const turn = beside ? 'Resultado embaixo' : 'Resultado ao lado'
   return <>
     <div className="queries-bar">
-      <button type="button" className="primary" disabled={!file.texto.trim() || running || own.pending} onClick={run}><Icon name="play" />{running ? 'Rodando…' : 'Rodar'}</button>
-      <small>Ctrl + Enter</small>
+      <button type="button" className={step ? 'button-outline' : 'primary'} title={step && 'Ctrl + Enter'} disabled={!file.texto.trim() || running || own.pending} onClick={run}><Icon name="play" />{running ? 'Rodando…' : step?.run ?? 'Rodar'}</button>
+      {step ? step.target : <small>Ctrl + Enter</small>}
       <span role="status" data-state={saving}>{saving === 'saving' ? 'Salvando…' : saving === 'failed' ? 'Ainda não salvou. Tentando de novo…' : saving === 'conflict' ? 'Não salvo' : 'Salvo'}</span>
       {ask.enabled && <button type="button" className="button-quiet" aria-expanded={asking} onClick={() => setAsking(!asking)}><Icon name="spark" />Pedir à IA</button>}
       <button type="button" className="icon-button" aria-label={turn} title={turn} onClick={() => {
         setBeside(!beside)
         try { localStorage.setItem(besideKey, beside ? 'nao' : 'sim') } catch { /* the choice still holds until the app closes */ }
       }}><Icon name={beside ? 'below' : 'beside'} /></button>
+      {step?.menu}
     </div>
+    {step?.note}
     {saving === 'conflict' && <div className="ws-ask queries-note" role="alert"><p><strong>Este arquivo mudou ou foi apagado em outra janela.</strong> Escolha com qual versão ficar.</p>
       <button type="button" className="button-outline" onClick={() => void files.resolve(file.id, false)}>Usar a versão guardada</button>
       <button type="button" className="primary" onClick={() => void files.resolve(file.id, true)}>Guardar a minha como cópia</button></div>}
@@ -127,7 +133,7 @@ function FileEditor({ file, files, ask, onOpenData }: { file: CodeFile; files: F
     <Split beside={beside} label="Dividir código e resultado">
       <CodeEditor numbered language={file.tipo} label={fileName(file)} value={file.texto} field={files.field} onChange={texto => files.write(file.id, texto)} onRun={run}
         placeholder={file.tipo === 'sql' ? 'SELECT …' : pythonExample} />
-      <Result file={file} files={files} ask={ask} onOpenData={onOpenData} />
+      <Result file={file} files={files} ask={ask} idle={step?.idle} onOpenData={onOpenData} />
     </Split>
   </>
 }

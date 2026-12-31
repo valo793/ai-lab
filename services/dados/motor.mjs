@@ -285,7 +285,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
       for (const { id, pipeline } of definicao.fontes) {
         if (!pipeline) continue
         const etapas = []
-        for (const { id, nome, descricao, tabelas: enderecos } of pipeline.etapas) {
+        for (const { id, nome, descricao, codigo, tem_arquivos, tabelas: enderecos } of pipeline.etapas) {
           const lista = []
           for (const endereco of enderecos) {
             const chave = nomes.get(endereco.toLowerCase())
@@ -293,11 +293,20 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
             const { linhas: [[linhas]] } = await consulta(`SELECT count(*) FROM ${referencia(chave)}`)
             lista.push({ id: chave, nome: tabelas.get(chave).nome, linhas })
           }
-          etapas.push({ id, nome, descricao, tabelas: lista })
+          etapas.push({ id, nome, descricao, codigo, tem_arquivos, tabelas: lista })
         }
-        pipelines.push({ id, nome: pipeline.nome, descricao: pipeline.descricao, etapas })
+        pipelines.push({ id, nome: pipeline.nome, descricao: pipeline.descricao, ...(pipeline.execucoes && { execucoes: { pode_rodar: pipeline.execucoes.pode_rodar } }), etapas })
       }
       return pipelines
+    }),
+    /** O que mudou em cada arquivo, e quando: `[quando, nome, texto]`. */
+    novidades: sql => usar(async (_, conexao) => {
+      try {
+        return await ler(conexao, `SELECT quando::VARCHAR, nome::VARCHAR, texto::VARCHAR FROM (${sql.trim().replace(/;$/, '')}\n) AS novidades WHERE quando IS NOT NULL ORDER BY quando, nome`,
+          async preparado => (await preparado.runAndReadAll()).getRowsJson())
+      } catch {
+        throw new ErroDeDados(502, 'novidades_invalidas', 'Não foi possível ver o que cada execução trouxe.')
+      }
     }),
     /** O nome que a pessoa conhece para cada caminho. `arquivo` é o pedaço do caminho que o identifica. */
     titulos: (sql, caminhos) => usar(async (_, conexao) => {

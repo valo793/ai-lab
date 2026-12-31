@@ -1,4 +1,4 @@
-use local_agent::data::{Data, Workspace};
+use local_agent::data::{Data, Pipelines, Workspace};
 use serde_json::json;
 use std::{
     io::{Read, Write},
@@ -77,8 +77,11 @@ async fn tells_a_conflict_apart_from_other_refusals() {
 async fn asks_for_a_file_of_a_stage_by_its_path() {
     let (address, server) = answer("200 OK", r#"{"formato":"csv"}"#);
     let data = Data::new(&address).unwrap();
+    let ask = |request| serde_json::from_value::<Pipelines>(request).unwrap();
     let file = data
-        .stage_files("loja", "bronze", Some("a b/ç&x=1.csv"))
+        .pipelines(ask(
+            json!({"action": "file", "source": "loja", "stage": "bronze", "file": "a b/ç&x=1.csv"}),
+        ))
         .await
         .unwrap();
     assert_eq!(file, json!({"formato": "csv"}));
@@ -86,8 +89,13 @@ async fn asks_for_a_file_of_a_stage_by_its_path() {
         .join()
         .unwrap()
         .starts_with("GET /v1/pipelines/loja/bronze/arquivo?caminho=a+b%2F%C3%A7%26x%3D1.csv "));
-    let refused = data.stage_files("loja", "../fontes", None).await;
-    assert_eq!(refused.unwrap_err().code, "invalid_arguments");
+    for request in [
+        json!({"action": "files", "source": "loja", "stage": "../fontes"}),
+        json!({"action": "start", "source": "loja/bronze"}),
+    ] {
+        let refused = data.pipelines(ask(request)).await.unwrap_err();
+        assert_eq!(refused.code, "invalid_arguments");
+    }
 }
 
 #[tokio::test]

@@ -3,6 +3,7 @@ import { Icon } from '../conversation'
 import type { DataCatalog, DataEntry } from './contract'
 
 const medals = ['bronze', 'silver', 'gold']
+export const isMedal = (id: string) => medals.includes(id.toLowerCase())
 /** The layers sign, in its own colour, belongs only to bronze, silver and gold. Any other schema is a folder. */
 export const SchemaIcon = ({ id }: { id: string }) => {
   const medal = medals.find(name => name === id.toLowerCase())

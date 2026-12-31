@@ -31,6 +31,32 @@ pub enum Workspace {
     RunPython { code: String },
 }
 
+/// What the app can ask of the automations that feed the data.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Pipelines {
+    List,
+    Runs {
+        source: String,
+    },
+    Start {
+        source: String,
+    },
+    Code {
+        source: String,
+        stage: String,
+    },
+    Files {
+        source: String,
+        stage: String,
+    },
+    File {
+        source: String,
+        stage: String,
+        file: String,
+    },
+}
+
 pub struct Data {
     client: reqwest::Client,
     base: Url,
@@ -57,27 +83,32 @@ impl Data {
             .await
     }
 
-    pub async fn pipelines(&self) -> Result<Value> {
-        self.ask(Method::GET, "/v1/pipelines", None).await
-    }
-
-    /// The files a stage of the pipeline keeps, or the content of one of them.
-    pub async fn stage_files(
-        &self,
-        source: &str,
-        stage: &str,
-        file: Option<&str>,
-    ) -> Result<Value> {
-        let base = format!("{}/{}", path("pipelines", source)?, segment(stage)?);
-        let Some(file) = file else {
-            return self
-                .ask(Method::GET, &format!("{base}/arquivos"), None)
-                .await;
+    pub async fn pipelines(&self, action: Pipelines) -> Result<Value> {
+        let pipeline = |source: String| path("pipelines", &source);
+        let stage = |source: String, stage: String| -> Result<String> {
+            Ok(format!("{}/{}", pipeline(source)?, segment(&stage)?))
         };
-        let mut url = self.base.clone();
-        url.set_path(&format!("{base}/arquivo"));
-        url.query_pairs_mut().append_pair("caminho", file);
-        self.send(self.client.get(url), FILE_LIMIT).await
+        let path = match action {
+            Pipelines::List => "/v1/pipelines".into(),
+            Pipelines::Runs { source } => format!("{}/execucoes", pipeline(source)?),
+            Pipelines::Start { source } => {
+                let path = format!("{}/rodar", pipeline(source)?);
+                return self.ask(Method::POST, &path, Some(json!({}))).await;
+            }
+            Pipelines::Code { source, stage: id } => format!("{}/codigo", stage(source, id)?),
+            Pipelines::Files { source, stage: id } => format!("{}/arquivos", stage(source, id)?),
+            Pipelines::File {
+                source,
+                stage: id,
+                file,
+            } => {
+                let mut url = self.base.clone();
+                url.set_path(&format!("{}/arquivo", stage(source, id)?));
+                url.query_pairs_mut().append_pair("caminho", &file);
+                return self.send(self.client.get(url), FILE_LIMIT).await;
+            }
+        };
+        self.ask(Method::GET, &path, None).await
     }
 
     pub async fn workspace(&self, action: Workspace) -> Result<Value> {

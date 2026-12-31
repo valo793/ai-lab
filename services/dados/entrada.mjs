@@ -16,16 +16,19 @@ const escrito = valor => typeof valor === 'string' && valor.trim().length > 0
 
 function conferirPipeline(pipeline) {
   if (pipeline === undefined) return
-  const { nome, descricao, etapas } = objeto(pipeline)
+  const { nome, descricao, etapas, execucoes } = objeto(pipeline)
   if (!escrito(nome) || typeof descricao !== 'string' || !Array.isArray(etapas)) recusar('A pipeline precisa de nome, descrição e etapas.')
+  const { novidades, pode_rodar } = objeto(execucoes)
+  if (novidades !== undefined && !escrito(novidades)) recusar('A consulta de novidades da pipeline é inválida.')
   const ids = new Set()
-  return { nome, descricao, etapas: etapas.map(etapa => {
-    const { id, nome, descricao, tabelas, nomes } = objeto(etapa)
+  return { nome, descricao, ...(execucoes && { execucoes: { novidades, pode_rodar: pode_rodar === true } }), etapas: etapas.map(etapa => {
+    const { id, nome, descricao, tabelas, nomes, codigo = [], tem_arquivos = true } = objeto(etapa)
     if (typeof id !== 'string' || !NOME.test(id) || ids.has(id.toLowerCase())) recusar('Há uma etapa com id inválido ou repetido.')
     if (!escrito(nome) || typeof descricao !== 'string' || (nomes !== undefined && !escrito(nomes))) recusar('Há uma etapa com texto inválido.')
     if (!Array.isArray(tabelas) || tabelas.some(tabela => typeof tabela !== 'string' || !ENDERECO.test(tabela))) recusar('Há uma etapa com endereço de tabela inválido.')
+    if (!Array.isArray(codigo) || !codigo.every(escrito)) recusar('Há uma etapa com código inválido.')
     ids.add(id.toLowerCase())
-    return { id, nome, descricao, tabelas, nomes }
+    return { id, nome, descricao, tabelas, nomes, codigo, tem_arquivos: tem_arquivos === true }
   }) }
 }
 

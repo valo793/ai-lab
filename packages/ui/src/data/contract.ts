@@ -31,8 +31,18 @@ export interface DataConcept extends DataContent {
 export interface DataTable extends DataContent { tipo: 'tabela' }
 export type DataItem = DataConcept | DataTable
 
-export interface PipelineStage { id: string; nome: string; descricao: string; tabelas: { id: string; nome: string; linhas: number }[] }
-export interface Pipeline { id: string; nome: string; descricao: string; etapas: PipelineStage[] }
+export interface PipelineStage { id: string; nome: string; descricao: string; tabelas: { id: string; nome: string; linhas: number }[]; /** The files with the code of this stage. */ codigo: string[]; tem_arquivos: boolean }
+export interface Pipeline { id: string; nome: string; descricao: string; etapas: PipelineStage[]; /** Absent when the source does not tell its runs. */ execucoes?: { pode_rodar: boolean } }
+export interface PipelineRun {
+  id: string; inicio: string; fim: string | null; situacao: 'rodando' | 'certo' | 'aviso' | 'falhou'; codigo: number | null
+  /** What that exit code means, when the source explains it. */
+  motivo: string | null
+  /** What the program wrote. */
+  registro: { quando: string; texto: string }[]
+  /** The files this run touched. */
+  novidades: { nome: string; texto: string }[]
+}
+export interface PipelineRuns { agenda: { ligada: boolean; proxima: string | null }; itens: PipelineRun[] }
 interface FileInfo { /** The name the person knows, when the one on the disk is only a code. */ titulo?: string; nome: string; tamanho: number; alterado_em: string }
 export interface StageFile extends FileInfo { caminho: string }
 export interface StageFiles { /** Where they are, in the machine of the source. */ pasta: string; itens: StageFile[]; cortado: boolean }
@@ -47,6 +57,10 @@ export interface DataPort {
   catalog(): Promise<DataCatalog>
   item(id: string): Promise<DataItem>
   pipelines(): Promise<Pipeline[]>
+  /** From the newest to the oldest. */
+  runs(source: string): Promise<PipelineRuns>
+  start(source: string): Promise<unknown>
+  code(source: string, stage: string): Promise<{ nome: string; texto: string }[]>
   files(source: string, stage: string): Promise<StageFiles>
   file(source: string, stage: string, path: string): Promise<FileContent>
   /** Returns the concept as it reads after the choice. */

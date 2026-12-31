@@ -10,6 +10,12 @@ export const count = (total: number, one: string, many: string) => `${whole.form
 const DAY = 86_400_000
 const clock = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' })
 const shortDay = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long' })
+/** How long something took, in words. */
+export function lasted(ms: number) {
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min${seconds % 60 ? ` ${seconds % 60} s` : ''}`
+}
+
 /** When the data was read from its source, in words. */
 export function readAt(at: string, now = new Date()) {
   const when = new Date(at)

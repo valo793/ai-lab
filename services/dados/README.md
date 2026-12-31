@@ -81,7 +81,7 @@ Numa conexão de arquivos, a tabela diz também quais são, em `arquivos`, e pod
 
 Só as colunas de `tipos` ficam no serviço. Cada entrega troca a fonte inteira de uma vez; se algo falhar, a leitura anterior continua no ar. Cada consulta lê a fonte de novo; só pedidos feitos no mesmo instante, com até 2 segundos entre eles, dividem uma leitura. Se a fonte não responder em 15 segundos, a resposta traz os últimos dados guardados, a hora deles e `parada: true`, e o aplicativo avisa.
 
-### Arquivos de uma pipeline
+### A pipeline
 
 O pacote pode trazer `pipeline` na raiz:
 
@@ -100,6 +100,18 @@ O pacote pode trazer `pipeline` na raiz:
   }]
 }
 ```
+
+Para mostrar a automação em si, a pipeline e as etapas aceitam mais dois campos, também opcionais:
+
+```json
+{
+  "execucoes": { "conexao": "agenda", "avisos": { "4": "Há arquivos atrasados" }, "novidades": "SELECT quando, nome, texto FROM bronze.historico" },
+  "etapas": [{ "id": "bronze", "codigo": { "conexao": "fontes", "arquivos": ["carga/leitura.py"] } }]
+}
+```
+
+- `execucoes` vem do registro do systemd. A conexão é `{"tipo": "systemd", "unidade": "carga", "rodar": true}`, e a ponte lê `carga.service` e `carga.timer`. Sem `rodar`, ninguém começa uma execução pelo app. `avisos` explica os códigos de saída que pedem atenção, mas não são falha. `novidades` diz o que mudou em cada arquivo, com `quando` em ISO UTC, e cada linha entra na execução daquele momento.
+- `codigo` lista os arquivos que fazem a etapa. A conexão é `{"tipo": "codigo", "comando": ["tar", "-C", "/srv/carga", "-c", "."]}`: o comando escreve um tar, que a ponte abre na memória e do qual só tira os arquivos da lista.
 
 A etapa aponta para uma conexão de `arquivos` e uma pasta relativa a ela, e a ponte só abre o que está ali dentro. `tabelas` liga a etapa às tabelas do catálogo. O `SELECT` opcional em `nomes` dá a cada arquivo o nome que a pessoa conhece: `arquivo` é o pedaço do caminho que o identifica, e `nome` é o título.
 
@@ -139,6 +151,9 @@ O serviço lê o catálogo ao iniciar. Reinicie depois de mudar o arquivo ou de 
 | `PUT /v1/fontes` | Troca a leitura de uma fonte. Exige a mesma chave e o corpo em gzip. |
 | `GET /v1/catalogo` | Catálogos, schemas e tabelas. |
 | `GET /v1/pipelines` | Pipelines por fonte, com etapas e tabelas, endereços completos e contagem de linhas. |
+| `GET /v1/pipelines/{fonte}/execucoes` | A agenda e as execuções dos últimos 7 dias, até 200, com o registro e as novidades de cada uma. |
+| `POST /v1/pipelines/{fonte}/rodar` | Começa uma execução agora, se a pipeline deixa. |
+| `GET /v1/pipelines/{fonte}/{etapa}/codigo` | O código da etapa, só para ler. |
 | `GET /v1/pipelines/{fonte}/{etapa}/arquivos` | A pasta da etapa e os arquivos dela. |
 | `GET /v1/pipelines/{fonte}/{etapa}/arquivo?caminho=…` | Abre um arquivo da etapa. |
 | `GET /v1/itens/{id}` | Um conceito ou uma tabela, com colunas, 20 linhas de amostra, a linhagem e onde é usado. |

@@ -156,9 +156,9 @@ test('guarda a pipeline, valida as etapas e mostra os endereços completos', asy
     assert.equal((await enviarPipeline({ ...PIPELINE, etapas })).status, 422)
   }
   assert.equal((await enviarPipeline({ ...PIPELINE, etapas: [etapa] })).status, 200)
-  assert.deepEqual(entrada.motor.definicao.fontes[0].pipeline, PIPELINE)
+  assert.deepEqual(entrada.motor.definicao.fontes[0].pipeline, { ...PIPELINE, etapas: [{ ...PIPELINE.etapas[0], codigo: [], tem_arquivos: true }] })
   assert.deepEqual(await (await fetch(base + '/v1/pipelines')).json(), [{ ...PIPELINE, id: 'loja', etapas: [{
-    ...PIPELINE.etapas[0], tabelas: [{ id: 'loja.vendas.itens', nome: 'itens', linhas: 1 }]
+    ...PIPELINE.etapas[0], codigo: [], tem_arquivos: true, tabelas: [{ id: 'loja.vendas.itens', nome: 'itens', linhas: 1 }]
   }] }])
   assert.equal((await pedirArquivo('arquivos', '', { origin: 'http://localhost' })).status, 403)
   assert.equal((await pedirArquivo()).status, 503)
@@ -190,6 +190,34 @@ test('os arquivos entram na fila entre esperas, e a falha e o prazo chegam a que
   const atraso = pedirArquivo()
   assert.equal((await semResposta).pedido.acao, 'listar')
   assert.equal((await atraso).status, 504)
+})
+
+test('mostra as execuções com o que cada uma trouxe, o código e pede uma nova', async () => {
+  const automacao = (caminho, corpo) => fetch(`${base}/v1/pipelines/loja/${caminho}`, corpo ? { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } } : undefined).then(async resposta => ({ status: resposta.status, corpo: await resposta.json() }))
+  await enviarPipeline(PIPELINE)
+  for (const [caminho, corpo, status] of [['execucoes', false, 404], ['bronze/codigo', false, 404], ['rodar', true, 403]]) assert.equal((await automacao(caminho, corpo)).status, status)
+  const novidades = `SELECT * FROM (VALUES ('2026-12-31T15:00:00Z', 'a.csv', 'Lido'), ('2026-12-31T15:00:07Z', 'solto.csv', 'Lido'), ('2026-12-31T15:00:10Z', 'b.csv', 'Parado')) AS n(quando, nome, texto);`
+  const etapas = [{ ...PIPELINE.etapas[0], codigo: ['a.py'], tem_arquivos: false }]
+  await enviarPipeline({ ...PIPELINE, etapas, execucoes: { novidades, pode_rodar: true } })
+  const publica = (await (await fetch(base + '/v1/pipelines')).json())[0]
+  assert.deepEqual([publica.execucoes, publica.etapas[0].codigo, publica.etapas[0].tem_arquivos], [{ pode_rodar: true }, ['a.py'], false])
+  const responder = async (acao, resultado, pedido) => {
+    const resposta = pedido()
+    const { pedido: chegou } = await esperar()
+    assert.equal(chegou.acao, acao)
+    await responderArquivo(chegou, resultado)
+    return resposta
+  }
+  const execucao = (id, inicio, fim) => ({ id, inicio: `2026-12-31T15:00:${inicio}Z`, fim: fim && `2026-12-31T15:00:${fim}Z`, situacao: 'certo', codigo: null, registro: [] })
+  // Conhecida a ponte, os pedidos esperam por ela na fila.
+  await descer()
+  await subir(0, { espera: 50, validade: 60_000 })
+  await esperar()
+  const { corpo } = await responder('execucoes', { agenda: { ligada: true, proxima: null }, itens: [execucao('2', '10.500'), execucao('1', '00.400', '02.000')] }, () => automacao('execucoes'))
+  assert.deepEqual(corpo.itens.map(({ id, novidades }) => [id, novidades]), [['2', [{ nome: 'b.csv', texto: 'Parado' }]], ['1', [{ nome: 'a.csv', texto: 'Lido' }]]])
+  assert.deepEqual((await responder('codigo', { arquivos: [{ nome: 'a.py', texto: 'print()' }] }, () => automacao('bronze/codigo'))).corpo, [{ nome: 'a.py', texto: 'print()' }])
+  assert.deepEqual(await responder('rodar', { pedido: true }, () => automacao('rodar', true)), { status: 200, corpo: { pedido: true } })
+  assert.equal((await responder('rodar', { erro: 'arquivo_falhou' }, () => automacao('rodar', true))).status, 502)
 })
 
 test('um pedido de arquivo não encerra a leitura em andamento', async () => {
@@ -247,6 +275,11 @@ test('lê Parquet e JSON como a automação guarda, e recusa consulta que saia d
 const interpretes = ['python3', 'python'].map(nome => ({ nome, teste: spawnSync(nome, ['--version']) }))
 const python = interpretes.find(({ teste }) => teste.status === 0)?.nome
 const bloqueado = interpretes.some(({ teste }) => teste.error?.code === 'EPERM')
+test('ponte.py entende os registros do systemd e só faz o que a configuração deixa', { skip: !python && 'sem Python' }, () => {
+  const { status, stderr } = spawnSync(python, [fileURLToPath(new URL('ponte_teste.py', import.meta.url))], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1' } })
+  assert.equal(status, 0, stderr)
+})
+
 test('ponte.py lê na hora um SQLite em uso e os arquivos da automação, e volta sozinha quando o serviço cai', { skip: !python && (bloqueado ? 'o ambiente bloqueia iniciar o Python' : 'sem Python') }, async t => {
   const origem = join(pasta, 'origem')
   for (const nome of ['silver/x', 'gold', 'bronze/ab', 'bronze/vazia', 'bronze/muitos']) mkdirSync(join(origem, nome), { recursive: true })

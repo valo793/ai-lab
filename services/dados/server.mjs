@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { abrirEntrada } from './entrada.mjs'
 import { arquivoDaEtapa } from './arquivos.mjs'
+import { codigoDaEtapa, execucoes, rodar } from './execucoes.mjs'
 import { ErroDeDados } from './erro.mjs'
 import { abrirMotor } from './motor.mjs'
 import { abrirPonte } from './ponte.mjs'
@@ -90,6 +91,9 @@ function rotas(dados, workspace, python, ponte) {
     } },
     '/v1/ponte/*/*': { PUT: (fonte, corpo, _, pedido) => ponte.respondeu(fonte, pedido, corpo) },
     '/v1/pipelines': { GET: doAgora(() => dados.motor.pipelines()) },
+    '/v1/pipelines/*/execucoes': { GET: doAgora(fonte => execucoes(dados, ponte, fonte)) },
+    '/v1/pipelines/*/rodar': { POST: fonte => rodar(dados, ponte, fonte) },
+    '/v1/pipelines/*/*/codigo': { GET: (fonte, _, _res, etapa) => codigoDaEtapa(dados, ponte, fonte, etapa) },
     '/v1/pipelines/*/*/arquivos': { GET: (fonte, _, _res, etapa) => arquivoDaEtapa(dados, ponte, fonte, etapa, 'listar', '') },
     '/v1/pipelines/*/*/arquivo': { GET: (fonte, _, _res, etapa, busca) => arquivoDaEtapa(dados, ponte, fonte, etapa, 'abrir', busca.get('caminho') ?? '') },
     '/v1/catalogo': { GET: doAgora(() => {

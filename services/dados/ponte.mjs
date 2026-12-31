@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { ErroDeDados } from './erro.mjs'
 
-const semPonte = () => new ErroDeDados(503, 'ponte_desligada', 'A ponte desta fonte não está conectada.')
-const semPrazo = () => new ErroDeDados(504, 'ponte_atrasada', 'A ponte demorou demais para responder ao pedido de arquivo.')
+const semPonte = () => new ErroDeDados(503, 'ponte_desligada', 'A ligação com a máquina da automação não está no ar agora.')
+const semPrazo = () => new ErroDeDados(504, 'ponte_atrasada', 'A origem demorou demais para responder.')
 
 /** A ponte liga ao serviço e espera pedidos de leitura ou de arquivo. */
 export function abrirPonte(conferida, { espera = 25_000, limite = 15_000, validade = 2_000 } = {}) {

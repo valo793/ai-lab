@@ -80,13 +80,13 @@ async function formatar({ base64, ...arquivo }) {
 
 export async function arquivoDaEtapa(dados, ponte, fonte, id, acao, caminho) {
   const etapa = dados.motor.definicao.fontes.find(item => item.id === fonte)?.pipeline?.etapas.find(etapa => etapa.id === id)
-  if (!etapa) throw new ErroDeDados(404, 'etapa_ausente', 'Etapa não encontrada.')
+  if (!etapa?.tem_arquivos) throw new ErroDeDados(404, 'etapa_ausente', 'Etapa não encontrada.')
   const resultado = await ponte.arquivo(fonte, acao, etapa.id, caminho)
   if (resultado.erro === 'caminho_invalido') throw new ErroDeDados(400, 'caminho_invalido', 'O caminho precisa ficar dentro da etapa.')
   if (resultado.erro === 'arquivo_ausente') throw new ErroDeDados(404, 'arquivo_ausente', 'Arquivo ou pasta não encontrado na etapa.')
   const listar = acao === 'listar'
   if (resultado.erro !== undefined || (listar ? !Array.isArray(resultado.itens) : !resultado.grande && typeof resultado.base64 !== 'string')) {
-    throw new ErroDeDados(502, 'arquivo_falhou', 'A ponte não conseguiu atender ao pedido de arquivo.')
+    throw new ErroDeDados(502, 'arquivo_falhou', 'Não foi possível ler os arquivos na origem.')
   }
   const arquivos = listar ? resultado.itens : [resultado]
   if (etapa.nomes && arquivos.length) {

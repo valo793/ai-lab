@@ -13,6 +13,7 @@ import base64
 import gzip
 import heapq
 import http.client
+import io
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -35,6 +37,11 @@ PRAZO = 60
 LIMITE = 40 * 1024 * 1024
 LIMITE_ARQUIVO = 10 * 1024 * 1024
 LIMITE_LISTA = 1000
+LIMITE_CODIGO = 1024 * 1024
+UNIDADE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@-]*$")
+# Como o systemd marca o fim de uma execução (journalctl --catalog).
+TERMINOU, SAIU = "39f53479d3a045ac8e11786248231fbf", "98e322203f7a4ed290d09fe03c09fe15"
+FALHOU = {"be02cf6855d2428ba40df7e9d022f03d", "d9b373ed55a64feb8242e02dbe79a49c"}
 
 
 class Falha(Exception):
@@ -170,9 +177,102 @@ def abrir(raiz, caminho, alvo, estado):
     return {**metadados(nome, atual), "base64": base64.b64encode(conteudo).decode()}
 
 
+def rodar_comando(comando):
+    try:
+        saida = subprocess.run(comando, stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise Falha() from None
+    if saida.returncode:
+        raise Falha()
+    return saida.stdout
+
+
+def iso(microssegundos):
+    return datetime.fromtimestamp(int(microssegundos) / 1e6, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def montar_execucoes(diario, estado, agenda, avisos):
+    """Junta o que o systemd registrou de cada execução. Recebe a saída de journalctl, systemctl show e list-timers."""
+    servico, timer = (dict(linha.split("=", 1) for linha in bloco.splitlines()) for bloco in estado.strip().split("\n\n"))
+    rodando = servico["InvocationID"] if servico["ActiveState"] in {"activating", "active", "deactivating"} else None
+    execucoes = {}
+    for linha in diario.splitlines():
+        item = json.loads(linha)
+        do_systemd = item.get("INVOCATION_ID")
+        chave = do_systemd or item.get("_SYSTEMD_INVOCATION_ID")
+        if not chave:
+            continue
+        quando = item["__REALTIME_TIMESTAMP"]
+        execucao = execucoes.setdefault(chave, {"id": chave, "inicio": quando, "fim": quando, "situacao": None, "codigo": None, "registro": []})
+        execucao["fim"] = quando
+        marca = item.get("MESSAGE_ID")
+        if marca == TERMINOU:
+            execucao["situacao"] = "certo"
+        elif marca in FALHOU:
+            execucao["situacao"] = "falhou"
+        elif marca == SAIU and str(item.get("EXIT_STATUS", "")).isdigit():
+            execucao["codigo"] = int(item["EXIT_STATUS"])
+        texto = item.get("MESSAGE")
+        if isinstance(texto, list):
+            texto = bytes(texto).decode("utf-8", "replace")
+        if not do_systemd and texto and len(execucao["registro"]) < 200:
+            execucao["registro"].append({"quando": iso(quando), "texto": texto[:2000]})
+    if rodando and rodando not in execucoes:
+        agora = time.time() * 1e6
+        execucoes[rodando] = {"id": rodando, "inicio": agora, "fim": agora, "situacao": None, "codigo": None, "registro": []}
+    itens = []
+    for execucao in sorted(execucoes.values(), key=lambda item: int(item["inicio"]), reverse=True)[:200]:
+        situacao = "rodando" if execucao["id"] == rodando else execucao["situacao"] or "falhou"
+        motivo = avisos.get(str(execucao["codigo"])) if situacao == "falhou" else None
+        if motivo:
+            situacao = "aviso"
+        itens.append(execucao | {"situacao": situacao, "motivo": motivo, "inicio": iso(execucao["inicio"]), "fim": None if situacao == "rodando" else iso(execucao["fim"])})
+    proxima = next((item.get("next") for item in json.loads(agenda)), None)
+    return {"agenda": {"ligada": timer["ActiveState"] == "active", "proxima": iso(proxima) if proxima else None}, "itens": itens}
+
+
+def unidade(conexoes, execucoes):
+    conexao = conexoes[execucoes["conexao"]]
+    if conexao["tipo"] != "systemd" or not UNIDADE.match(conexao["unidade"]):
+        raise Falha()
+    return conexao["unidade"], conexao.get("rodar") is True
+
+
+def ver_execucoes(nome, avisos):
+    diario = rodar_comando(["journalctl", "-u", f"{nome}.service", "--since=-7d", "-o", "json", "--no-pager",
+                            "--output-fields=MESSAGE,MESSAGE_ID,INVOCATION_ID,_SYSTEMD_INVOCATION_ID,EXIT_STATUS"])
+    estado = rodar_comando(["systemctl", "show", f"{nome}.service", f"{nome}.timer", "-p", "Id,ActiveState,InvocationID", "--no-pager"])
+    agenda = rodar_comando(["systemctl", "list-timers", f"{nome}.timer", "--all", "-o", "json", "--no-pager"])
+    return montar_execucoes(diario.decode("utf-8", "replace"), estado.decode(), agenda.decode(), avisos)
+
+
+def ler_codigo(conexao, nomes):
+    """O comando escreve um tar. Ele é aberto na memória, e só saem dali os arquivos que o pacote declara."""
+    if conexao["tipo"] != "codigo":
+        raise Falha()
+    achados = {}
+    with tarfile.open(fileobj=io.BytesIO(rodar_comando(conexao["comando"]))) as pacote:
+        for item in pacote:
+            nome = item.name.removeprefix("./")
+            if nome in nomes and item.isreg() and item.size <= LIMITE_CODIGO:
+                achados[nome] = pacote.extractfile(item).read().decode("utf-8", "replace")
+    return {"arquivos": [{"nome": nome, "texto": achados[nome]} for nome in nomes if nome in achados]}
+
+
 def atender(pacote, conexoes, pedido):
     try:
-        etapa = next(etapa for etapa in pacote.get("pipeline", {}).get("etapas", []) if etapa["id"] == pedido["etapa"])
+        pipeline = pacote.get("pipeline", {})
+        if pedido["acao"] in {"execucoes", "rodar"}:
+            nome, pode_rodar = unidade(conexoes, pipeline["execucoes"])
+            if pedido["acao"] == "execucoes":
+                return ver_execucoes(nome, pipeline["execucoes"].get("avisos", {}))
+            if not pode_rodar:
+                raise Falha()
+            rodar_comando(["systemctl", "start", "--no-block", f"{nome}.service"])
+            return {"pedido": True}
+        etapa = next(etapa for etapa in pipeline.get("etapas", []) if etapa["id"] == pedido["etapa"])
+        if pedido["acao"] == "codigo":
+            return ler_codigo(conexoes[etapa["codigo"]["conexao"]], etapa["codigo"]["arquivos"])
         conexao = conexoes[etapa["conexao"]]
         if conexao["tipo"] != "arquivos":
             raise Falha()
@@ -190,11 +290,26 @@ def atender(pacote, conexoes, pedido):
         return {"erro": "caminho_invalido"}
     except (FileNotFoundError, NotADirectoryError):
         return {"erro": "arquivo_ausente"}
-    except (Falha, OSError, RuntimeError, StopIteration, ValueError, KeyError, TypeError):
+    except (Falha, OSError, RuntimeError, StopIteration, ValueError, KeyError, TypeError, tarfile.TarError):
         return {"erro": "arquivo_falhou"}
 
 
 TIPOS = {"postgres": do_postgres, "sqlite": do_sqlite, "arquivos": do_arquivos}
+
+
+def descrever_pipeline(pipeline, conexoes):
+    """O serviço recebe o que existe para ver, não onde fica nem como se chega lá."""
+    etapas = []
+    for etapa in pipeline["etapas"]:
+        publica = {k: v for k, v in etapa.items() if k not in {"conexao", "pasta", "codigo"}}
+        publica["tem_arquivos"] = "pasta" in etapa
+        publica["codigo"] = etapa.get("codigo", {}).get("arquivos", [])
+        etapas.append(publica)
+    descrita = pipeline | {"etapas": etapas}
+    if "execucoes" in pipeline:
+        execucoes = pipeline["execucoes"]
+        descrita["execucoes"] = {k: v for k, v in execucoes.items() if k == "novidades"} | {"pode_rodar": unidade(conexoes, execucoes)[1]}
+    return descrita
 
 
 def montar(pacote, conexoes, parametros):
@@ -215,8 +330,7 @@ def montar(pacote, conexoes, parametros):
             linhas |= lidas
     fonte = pacote | {"camadas": camadas}
     if "pipeline" in pacote:
-        pipeline = pacote["pipeline"]
-        fonte["pipeline"] = pipeline | {"etapas": [{k: v for k, v in etapa.items() if k not in {"conexao", "pasta"}} for etapa in pipeline["etapas"]]}
+        fonte["pipeline"] = descrever_pipeline(pacote["pipeline"], conexoes)
     return {"fonte": fonte, "linhas": linhas}
 
 

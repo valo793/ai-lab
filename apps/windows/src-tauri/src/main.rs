@@ -8,7 +8,7 @@ mod update;
 use local_agent::{
     analyst::{self, Answer, Question},
     conversations::{Conversations, Draft, Page, Saved},
-    data::{Data, Workspace},
+    data::{Data, Pipelines, Workspace},
     model::{CustomModels, DataPolicy, HttpClient, ModelClient, ModelInfo},
     session::{Access, Decision, Session},
     Error, Turn,
@@ -472,19 +472,8 @@ async fn data_item(id: String) -> Reply<serde_json::Value> {
 }
 
 #[tauri::command]
-async fn data_pipelines() -> Reply<serde_json::Value> {
-    Ok(data()?.pipelines().await?)
-}
-
-#[tauri::command]
-async fn stage_files(
-    source: String,
-    stage: String,
-    file: Option<String>,
-) -> Reply<serde_json::Value> {
-    Ok(data()?
-        .stage_files(&source, &stage, file.as_deref())
-        .await?)
+async fn pipelines(request: Pipelines) -> Reply<serde_json::Value> {
+    Ok(data()?.pipelines(request).await?)
 }
 
 #[tauri::command]
@@ -631,8 +620,7 @@ fn main() {
             data_enabled,
             data_catalog,
             data_item,
-            data_pipelines,
-            stage_files,
+            pipelines,
             decide_concept,
             workspace,
             ask_data,

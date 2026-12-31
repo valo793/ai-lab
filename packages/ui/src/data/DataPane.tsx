@@ -50,7 +50,7 @@ export function Address({ id, label = 'Copiar nome' }: { id: string; label?: str
     onClick={() => void navigator.clipboard?.writeText(id).then(() => setDone(true), () => {})}><Icon name={done ? 'check' : 'copy'} /></button></p>
 }
 
-function Tabs({ tabs }: { tabs: { name: string; content: ReactNode }[] }) {
+export function Tabs({ tabs }: { tabs: { name: string; content: ReactNode }[] }) {
   const [at, setAt] = useState(0)
   const id = useId()
   function move(event: KeyboardEvent<HTMLDivElement>) {

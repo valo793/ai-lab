@@ -3,12 +3,13 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join, resolve } from 'node:path'
 import { ErroDeDados } from './erro.mjs'
 import { ESQUEMAS, NOME, tabelasLab } from './lab.mjs'
+import { ontologiasGuardadas } from './ontologia.mjs'
 import { gravarPlanilha } from './planilha.mjs'
 
 export { NOME }
 const ESQUEMA = /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/i
 const CITADO = /(?<![\w.])[a-z_]\w*(?:\s*\.\s*[a-z_]\w*){1,2}(?!\w)/gi
-export const RESERVADOS = ['meu', 'main', 'memory', 'system', 'temp', 'lab']
+export const RESERVADOS = ['meu', 'main', 'memory', 'system', 'temp', 'lab', 'ontologia']
 const AMOSTRA = 20
 const TEXTO = 200
 const LINHAS = 1000
@@ -25,11 +26,12 @@ const CATALOGO = 60_000
 
 export const id = nome => {
   if (!NOME.test(nome)) throw new Error('Nome inválido no catálogo: ' + nome)
-  return '"' + nome + '"'
+  return citar(nome)
 }
+const citar = nome => '"' + nome.replaceAll('"', '""') + '"'
 const referencia = tabela => tabela.split('.').map(id).join('.')
 /** Uma coluna em reais: porque o conceito diz ou porque o nome termina assim. */
-const formato = (nome, formatos) => (formatos?.[nome] || EM_REAIS.test(nome)) && { formato: 'reais' }
+const formato = (nome, formatos) => ((formatos && Object.hasOwn(formatos, nome) && formatos[nome]) || EM_REAIS.test(nome)) && { formato: 'reais' }
 export const texto = valor => "'" + valor.replaceAll("'", "''") + "'"
 const simples = valor => valor.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 const INTEIRO = /^(?:U?BIGINT|U?HUGEINT)$/
@@ -55,12 +57,15 @@ function enderecar({ fontes, conceitos }) {
   if (fontes.some(fonte => fonte.id.toLowerCase() === 'lab') || camadas.some(({ camada }) => camada.id.toLowerCase() === 'lab')) {
     throw new ErroDeDados(422, 'pacote_invalido', 'O nome lab está reservado para pipelines próprias.')
   }
+  if (fontes.some(fonte => /^ontologia$/i.test(fonte.id)) || camadas.some(({ camada }) => /^ontologia$/i.test(camada.id)))
+    throw new ErroDeDados(422, 'pacote_invalido', 'O nome ontologia está reservado para ontologias próprias.')
   const curtos = [...RESERVADOS, ...camadas.map(({ camada }) => camada.id.toLowerCase())]
   if (new Set(curtos).size !== curtos.length) throw new ErroDeDados(422, 'pacote_invalido', 'Há camadas com o mesmo id no catálogo.')
   for (const { esquema } of [...camadas, ...definicoes]) {
     if (!ESQUEMA.test(esquema)) throw new ErroDeDados(422, 'pacote_invalido', `O esquema ${esquema} precisa ter a forma catalogo.esquema.`)
     const [catalogo] = esquema.toLowerCase().split('.')
     if (catalogo === 'lab') throw new ErroDeDados(422, 'pacote_invalido', 'O catálogo lab está reservado para pipelines próprias.')
+    if (catalogo === 'ontologia') throw new ErroDeDados(422, 'pacote_invalido', 'O catálogo ontologia está reservado para ontologias próprias.')
     if (curtos.includes(catalogo)) throw new ErroDeDados(422, 'pacote_invalido', `O catálogo ${catalogo} tem o mesmo nome de uma camada.`)
   }
   return { camadas, definicoes }
@@ -91,9 +96,37 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
   const emUso = new Set()
   const esperarLeituras = () => Promise.all(emUso)
 
-  async function usar(acao, prazo = prazoMs, erroDoPasso = false) {
+  let mudando
+  const lendo = new Set()
+  async function marcar(conjuntos, acao) {
     const { promise, resolve: soltar } = Promise.withResolvers()
-    emUso.add(promise)
+    for (const conjunto of conjuntos) conjunto.add(promise)
+    try { return await acao() } finally {
+      for (const conjunto of conjuntos) conjunto.delete(promise)
+      soltar()
+    }
+  }
+  async function emLeitura(acao) {
+    while (mudando) await mudando
+    return marcar([emUso, lendo], acao)
+  }
+  // Uma leitura pode consultar a mesma visão várias vezes antes de terminar.
+  async function semLeituras(acao) {
+    while (mudando) await mudando
+    const { promise, resolve: soltar } = Promise.withResolvers()
+    mudando = promise
+    try {
+      await Promise.all(lendo)
+      return await acao()
+    } finally {
+      mudando = undefined
+      soltar()
+    }
+  }
+  const usar = (...args) => emLeitura(() => usarBanco(...args))
+  // O código da pessoa pode demorar. Ele não segura uma mudança nas visões, senão as telas esperariam por ele.
+  const usarSemVez = (...args) => marcar([emUso], () => usarBanco(...args))
+  async function usarBanco(acao, prazo = prazoMs, erroDoPasso = false) {
     let conexao, relogio, venceu
     try {
       conexao = await banco.connect()
@@ -112,8 +145,6 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
     } finally {
       clearTimeout(relogio)
       conexao?.closeSync()
-      emUso.delete(promise)
-      soltar()
     }
   }
 
@@ -140,7 +171,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
   const escolhida = ({ id: conceito, decisao }) => decisao?.opcoes.find(opcao => opcao.id === escolhas[conceito])
   const opcaoEmUso = conceito => escolhida(conceito) ?? conceito.decisao?.opcoes.find(opcao => opcao.id === conceito.decisao.padrao)
 
-  const sqlDo = (conceito, sql = conceito.sql) => sql.replaceAll('{{decisao}}', () => opcaoEmUso(conceito)?.valor ?? '')
+  const sqlDo = (conceito, sql = conceito.sql) => conceito.decisao ? sql.replaceAll('{{decisao}}', () => opcaoEmUso(conceito)?.valor ?? '') : sql
 
   const publicar = (consulta, chave, curto) => {
     nomes.set(chave.toLowerCase(), chave).set(curto.toLowerCase(), chave)
@@ -175,10 +206,153 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
     tabelas.set(endereco, { nome, vem_de, camada: camadasLab.get(`${catalogo}.${esquema}`) })
   }
 
+  let ontologias = []
+  const nomeDoCampo = (conceito, coluna) => conceito.campos.find(campo => campo.coluna === coluna)?.nome
+  const comparacoes = { igual: '=', diferente: 'IS DISTINCT FROM', maior: '>', menor: '<' }
+  function condicao({ coluna, operador, valor }) {
+    const campo = citar(coluna)
+    const comoTexto = `CAST(${campo} AS VARCHAR)`
+    if (Object.hasOwn(comparacoes, operador))
+      return `${campo} ${comparacoes[operador]} cast_to_type(${texto(valor)}, ${campo})`
+    if (operador === 'contem') return `contains(lower(${comoTexto}), lower(${texto(valor)}))`
+    return `COALESCE(${comoTexto}, '') ${operador === 'vazio' ? '=' : '<>'} ''`
+  }
+  async function prepararConceito(proprio, esquema) {
+    const { id: nomeId, nome, descricao, base, campos, filtros } = proprio
+    const chaveBase = nomes.get(base.toLowerCase())
+    const item = conceitos.get(chaveBase) ?? tabelas.get(chaveBase)
+    const endereco = referencia(chaveBase ?? base)
+    const selecao = campos.map(({ coluna, nome }) => `${citar(coluna)} AS ${id(nome)}`).join(', ')
+    const onde = filtros.map(condicao).join(' AND ')
+    const sql = `SELECT ${selecao} FROM ${endereco}${onde ? ` WHERE ${onde}` : ''}`
+    const pronto = { id: nomeId, nome, descricao, esquema, proprio, chaveBase, sql,
+      campos: Object.fromEntries(campos.map(({ nome, descricao }) => [nome, descricao])), formatos: {}, erro: null }
+    if (!item) return { ...pronto, erro: 'A base não está no catálogo.' }
+    return usarBanco(async consulta => {
+      const { colunas: nomesDaBase } = await consulta(`SELECT * FROM ${endereco} LIMIT 0`)
+      const colunas = new Map(nomesDaBase.map(coluna => [coluna.toLowerCase(), coluna]))
+      const ausente = [...campos, ...filtros].find(({ coluna }) => !colunas.has(coluna.toLowerCase()))
+      if (ausente) return { ...pronto, erro: `A coluna ${ausente.coluna} não existe mais na base.` }
+      const tipados = filtros.filter(({ operador }) => Object.hasOwn(comparacoes, operador))
+      if (tipados.length) {
+        // A subconsulta mantém o tipo da coluna, mesmo quando a base está vazia.
+        const conversoes = tipados.map(({ coluna, valor }) =>
+          `TRY(cast_to_type(${texto(valor)}, base.${citar(coluna)})) IS NOT NULL`)
+        const { linhas: [certas] } = await consulta(`SELECT ${conversoes.join(', ')}
+          FROM (SELECT 1) LEFT JOIN (SELECT * FROM ${endereco} LIMIT 0) AS base ON true`)
+        const ruim = tipados.find((_, i) => !certas[i])
+        if (ruim) return { ...pronto, erro: `O valor do filtro de ${ruim.coluna} não combina com o tipo da coluna.` }
+      }
+      await consulta(`DESCRIBE ${sql}`)
+      pronto.formatos = Object.fromEntries(campos.filter(({ coluna }) =>
+        formato(colunas.get(coluna.toLowerCase()), item.formatos)).map(({ nome }) => [nome, 'reais']))
+      return pronto
+    }).catch(erro => ({ ...pronto, erro: erro.message }))
+  }
+  async function montarOntologias(registros, guardar = () => {}) {
+    const anteriores = new Map([...conceitos].filter(([, conceito]) => conceito.proprio))
+    const novos = new Map()
+    for (const { id, conceitos } of registros) {
+      const esquema = `ontologia.${id}`
+      for (const conceito of conceitos) novos.set(`${esquema}.${conceito.id}`, await prepararConceito(conceito, esquema))
+    }
+    const trocar = (remover, criar) => usarBanco(async (_, conexao) => {
+      await conexao.run('BEGIN')
+      try {
+        for (const [chave, conceito] of remover) {
+          if (!conceito.erro) await conexao.run(`DROP VIEW ${referencia(chave)}`)
+        }
+        for (const esquema of new Set([...criar.values()].map(({ esquema }) => esquema))) {
+          await conexao.run(`CREATE SCHEMA IF NOT EXISTS ${referencia(esquema)}`)
+        }
+        for (const [chave, conceito] of criar) {
+          if (!conceito.erro) await conexao.run(`CREATE VIEW ${referencia(chave)} AS ${conceito.sql}`)
+        }
+        await conexao.run('COMMIT')
+      } catch (erro) {
+        await conexao.run('ROLLBACK')
+        throw erro
+      }
+    }, prazoMs, true)
+    if (anteriores.size || novos.size) await trocar(anteriores, novos)
+    try { guardar() } catch (erro) {
+      if (anteriores.size || novos.size) await trocar(novos, anteriores)
+      throw erro
+    }
+    for (const [chave] of anteriores) {
+      conceitos.delete(chave)
+      nomes.delete(chave.toLowerCase())
+    }
+    for (const [chave, conceito] of novos) {
+      conceitos.set(chave, conceito)
+      nomes.set(chave.toLowerCase(), chave)
+    }
+    ontologias = [...registros].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { sensitivity: 'base' }) || a.id.localeCompare(b.id))
+  }
+  const mudarOntologias = (registros, guardar) => semLeituras(() => montarOntologias(registros, guardar))
+
+  function ligacoesDe(esquema, proprio) {
+    return proprio.ligacoes.map(ligacao => {
+      const endereco = `${esquema}.${ligacao.alvo}`
+      const alvo = conceitos.get(endereco).proprio
+      return { ligacao, endereco, coluna: nomeDoCampo(proprio, ligacao.coluna), chave: nomeDoCampo(alvo, alvo.chave) }
+    })
+  }
+  const mostrarOntologias = id => emLeitura(async () => {
+    const lista = []
+    for (const ontologia of ontologias) {
+      if (id !== undefined && ontologia.id !== id) continue
+      const detalhes = []
+      const legiveis = new Set()
+      for (const proprio of ontologia.conceitos) {
+        const endereco = `ontologia.${ontologia.id}.${proprio.id}`
+        const conceito = { ...proprio, endereco, erro: conceitos.get(endereco).erro, linhas: null, repetidas: null,
+          ligacoes: proprio.ligacoes.map(ligacao => ({ ...ligacao, preenchidas: null, encontradas: null })) }
+        detalhes.push(conceito)
+        if (conceito.erro) continue
+        try {
+          const chave = nomeDoCampo(proprio, proprio.chave)
+          const origem = referencia(endereco)
+          const medida = chave
+            ? `SELECT count(*), count(*) FILTER (WHERE chave IS NULL OR copias > 1)
+              FROM (SELECT ${citar(chave)} AS chave, count(*) OVER (PARTITION BY ${citar(chave)}) AS copias FROM ${origem})`
+            : `SELECT count(*), NULL FROM ${origem}`
+          const { linhas: [[linhas, repetidas]] } = await usarBanco(consulta => consulta(medida))
+          Object.assign(conceito, { linhas, repetidas })
+          legiveis.add(endereco)
+        } catch (erro) { conceito.erro = erro.message }
+      }
+      for (const conceito of detalhes) {
+        if (conceito.erro || !conceito.ligacoes.length) continue
+        const ligacoes = ligacoesDe(`ontologia.${ontologia.id}`, conceito)
+        try {
+          const medidas = ligacoes.flatMap(({ endereco, coluna, chave }) => {
+            const campo = `origem.${citar(coluna)}`
+            return [`count(${campo})`, legiveis.has(endereco)
+              ? `count(*) FILTER (WHERE ${campo} IS NOT NULL AND EXISTS (
+                SELECT 1 FROM ${referencia(endereco)} AS alvo WHERE alvo.${citar(chave)}::VARCHAR = ${campo}::VARCHAR))`
+              : 'NULL']
+          })
+          const { linhas: [contagens] } = await usarBanco(consulta => consulta(
+            `SELECT ${medidas.join(', ')} FROM ${referencia(conceito.endereco)} AS origem`))
+          conceito.ligacoes.forEach((ligacao, i) => {
+            ligacao.preenchidas = contagens[2 * i]
+            ligacao.encontradas = contagens[2 * i + 1]
+          })
+        } catch (erro) {
+          Object.assign(conceito, { erro: erro.message, linhas: null, repetidas: null })
+        }
+      }
+      lista.push({ ...ontologia, conceitos: detalhes })
+    }
+    return lista
+  })
+
   try {
     await usar(async (consulta, conexao) => {
       await consulta('CREATE SCHEMA meu')
       await consulta("ATTACH ':memory:' AS lab")
+      await consulta("ATTACH ':memory:' AS ontologia")
       for (const esquema of camadasLab.keys()) await consulta(`CREATE SCHEMA ${referencia(esquema)}`)
       const esquemas = [...definicoes, ...camadas].map(({ esquema }) => esquema)
       for (const catalogo of new Set(esquemas.map(esquema => esquema.split('.')[0]))) await consulta(`ATTACH ':memory:' AS ${id(catalogo)}`)
@@ -209,6 +383,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
         registrarLab(registro)
       }
     })
+    await montarOntologias(ontologiasGuardadas(estado))
   } catch (erro) {
     banco.closeSync()
     throw erro
@@ -224,11 +399,24 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
     return [...itens].filter(([chave]) => achados.has(chave))
   }
   const semTextos = sql => sql.replace(/--.*|\/\*[^]*?\*\/|'(?:[^']|'')*'/g, ' ').replaceAll('"', '')
-  const origem = conceito => citados(tabelas, semTextos(sqlDo(conceito)))
+  function origem(conceito) {
+    if (!conceito.proprio) return citados(tabelas, semTextos(sqlDo(conceito)))
+    const vistas = new Set()
+    const bases = new Set()
+    function descer(chave) {
+      if (vistas.has(chave)) return
+      vistas.add(chave)
+      if (tabelas.has(chave)) bases.add(chave)
+      else if (conceitos.has(chave)) pais(chave).forEach(descer)
+    }
+    descer(conceito.chaveBase)
+    return [...bases].map(chave => [chave, tabelas.get(chave)])
+  }
 
   /** De onde cada item vem: a tabela diz em `vem_de`, o conceito diz no próprio SQL. */
   function pais(chave) {
     const conceito = conceitos.get(chave)
+    if (conceito?.proprio) return conceito.chaveBase ? [conceito.chaveBase] : []
     if (conceito) return citados([...conceitos, ...tabelas], semTextos(sqlDo(conceito))).map(([pai]) => pai).filter(pai => pai !== chave)
     return (tabelas.get(chave)?.vem_de ?? []).map(pai => nomes.get(pai.toLowerCase())).filter(pai => pai && pai !== chave)
   }
@@ -334,7 +522,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
     }
   }
 
-  const gravarLab = (arquivo, codigo, entrada) => usar(async (consulta, conexao) => {
+  const gravarLab = (arquivo, codigo, entrada) => usarSemVez(async (consulta, conexao) => {
     const copiar = async select => (await consulta(`COPY (${select}) TO ${texto(join(pastaLab, arquivo))} (FORMAT parquet)`)).linhas[0][0]
     if (!entrada) return ler(conexao, codigo, async preparado => {
       const colunas = Array.from({ length: preparado.columnCount }, (_, i) => preparado.columnName(i))
@@ -380,10 +568,10 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
     }
   }, 60_000, true)
 
-  async function mudarLab(sair, entrar, guardar) {
+  const mudarLab = (sair, entrar, guardar) => semLeituras(async () => {
     const anteriores = sair.map(chave => doLab.get(chave.toLowerCase())).filter(Boolean)
     if (!anteriores.length && !entrar.length) return guardar()
-    const mudar = (remover, criar) => usar(async (consulta, conexao) => {
+    const mudar = (remover, criar) => usarBanco(async (consulta, conexao) => {
       await conexao.run('BEGIN')
       try {
         for (const { endereco } of remover) await conexao.run(`DROP VIEW IF EXISTS ${referencia(endereco)}`)
@@ -394,21 +582,31 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
         throw erro
       }
     }, prazoMs, true)
+    const registrar = (remover, criar) => {
+      for (const { endereco } of remover) {
+        doLab.delete(endereco.toLowerCase())
+        nomes.delete(endereco.toLowerCase())
+        tabelas.delete(endereco)
+      }
+      for (const registro of criar) registrarLab(registro)
+    }
     await mudar(anteriores, entrar)
-    try { guardar() } catch (erro) {
+    registrar(anteriores, entrar)
+    let remontou = false
+    try {
+      await montarOntologias(ontologias)
+      remontou = true
+      guardar()
+    } catch (erro) {
       await mudar(entrar, anteriores)
+      registrar(entrar, anteriores)
+      if (remontou) await montarOntologias(ontologias)
       throw erro
     }
-    for (const { endereco } of anteriores) {
-      doLab.delete(endereco.toLowerCase())
-      nomes.delete(endereco.toLowerCase())
-      tabelas.delete(endereco)
-    }
-    for (const registro of entrar) registrarLab(registro)
-  }
+  })
 
   return {
-    definicao, gravarLab, mudarLab,
+    definicao, gravarLab, mudarLab, mudarOntologias, mostrarOntologias,
     pipelines: () => usar(async consulta => {
       const pipelines = []
       for (const { id, pipeline } of definicao.fontes) {
@@ -465,6 +663,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
 
     item: nome => usar(async consulta => {
       const { chave, item } = achar(nome)
+      if (item.proprio && item.erro) throw new ErroDeDados(422, 'conceito_indisponivel', item.erro)
       const conceito = conceitos.has(chave) ? item : undefined
       const alvo = referencia(chave)
       const ordem = item.ordem ? ` ORDER BY ${id(item.ordem)} DESC` : ''
@@ -507,7 +706,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
     usados,
 
     /** Roda uma consulta e devolve até mil linhas, prontas para mostrar. */
-    consultar: sql => usar((_, conexao) => ler(conexao, sql, async preparado => {
+    consultar: sql => usarSemVez((_, conexao) => ler(conexao, sql, async preparado => {
       const comecou = performance.now()
       const leitor = await preparado.streamAndReadUntil(LINHAS + 1)
       const tipos = leitor.columnTypes().map(String)
@@ -526,7 +725,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
     })),
 
     /** Grava todas as linhas num arquivo da pasta do laboratório: de uma consulta ou, com `entrada`, do Parquet que o Python devolveu. */
-    baixar: (arquivo, formato, sql, entrada) => usar((_, conexao) =>
+    baixar: (arquivo, formato, sql, entrada) => usarSemVez((_, conexao) =>
       ler(conexao, entrada ? `SELECT * FROM read_parquet(${texto(join(pastaLab, entrada))})` : sql, async preparado => {
         const resultado = await preparado.stream()
         const tipos = resultado.columnTypes().map(String)
@@ -538,7 +737,7 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
       }), PRAZO_ARQUIVO),
 
     /** As colunas inteiras de uma consulta, para o Python. */
-    exportar: sql => usar((_, conexao) => ler(conexao, sql, async preparado => {
+    exportar: sql => usarSemVez((_, conexao) => ler(conexao, sql, async preparado => {
       const leitor = await preparado.streamAndReadUntil(LINHAS_PYTHON + 1)
       if (leitor.currentRowCount > LINHAS_PYTHON || leitor.currentRowCount * leitor.columnCount > VALORES_PYTHON) {
         throw new ErroDeDados(413, 'grande_demais', 'São linhas demais para o Python. Filtre com ailab.sql("SELECT …").')
@@ -561,11 +760,11 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
       const achados = []
       const partes = []
       for (const [chave, item] of [...conceitos, ...tabelas]) {
-        if (!colunas.has(chave)) continue
+        if (!colunas.has(chave) && !item.proprio) continue
         const campos = []
-        for (const [, campo, tipo] of colunas.get(chave)) {
+        for (const [, campo, tipo] of (colunas.get(chave) ?? [])) {
           // Um conceito cuja fonte saiu do ar não pode derrubar a pergunta sobre os outros.
-          const valores = tipo !== 'VARCHAR' ? [] : await consulta(`SELECT DISTINCT ${id(campo)} FROM ${referencia(chave)} WHERE ${id(campo)} IS NOT NULL LIMIT ${VALORES + 1}`)
+          const valores = tipo !== 'VARCHAR' ? [] : await consulta(`SELECT DISTINCT ${citar(campo)} FROM ${referencia(chave)} WHERE ${citar(campo)} IS NOT NULL LIMIT ${VALORES + 1}`)
             .then(({ linhas: distintos }) => distintos.length > VALORES ? [] : distintos.map(([valor]) => valor).filter(valor => valor.length <= 80), () => [])
           for (const valor of valores) {
             if (simples(valor).length > 2 && palavras.includes(` ${simples(valor)} `)) achados.push(`${chave}.${campo} = ${texto(valor)}`)
@@ -574,7 +773,12 @@ export async function abrirMotor({ pasta: caminho, estado = caminho + '-estado',
         }
         const regra = item.decisao && `  Regra: ${item.decisao.pergunta} ${opcaoEmUso(item).nome}.`
         const contagem = [['Entra', item.entra], ['Fica de fora', item.fora?.map(motivo => motivo.texto)]].filter(([, itens]) => itens?.length).map(([nome, itens]) => `  ${nome}: ${itens.join('; ')}.`)
-        partes.push([`${chave}${conceitos.has(chave) ? ' (conceito)' : ''}: ${item.descricao ?? ''}`, ...contagem, regra, ...campos].filter(Boolean).join('\n'))
+        const relacoes = item.proprio ? [
+          ` Chave: ${nomeDoCampo(item.proprio, item.proprio.chave) ?? 'sem chave'}`,
+          ...ligacoesDe(item.esquema, item.proprio).map(({ ligacao, endereco, coluna, chave }) =>
+            ` Ligação ${ligacao.nome}: ${coluna} → ${endereco}.${chave}`)
+        ] : []
+        partes.push([`${chave}${conceitos.has(chave) ? ' (conceito)' : ''}: ${item.descricao ?? ''}`, ...contagem, regra, ...campos, ...relacoes].filter(Boolean).join('\n'))
       }
       const catalogo = partes.join('\n\n')
       if (catalogo.length > CATALOGO) throw new ErroDeDados(413, 'catalogo_grande', 'Há tabelas demais para a IA ler de uma vez.')

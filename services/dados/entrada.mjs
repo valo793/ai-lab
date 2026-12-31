@@ -38,6 +38,9 @@ function conferir({ fonte, linhas }) {
   if (fonte.id.toLowerCase() === 'lab' || camadas.some(camada => /^lab$/i.test(camada?.id ?? ''))) {
     recusar('O nome lab está reservado para pipelines próprias.')
   }
+  if (/^ontologia$/i.test(fonte.id) || camadas.some(camada => /^ontologia$/i.test(camada?.id ?? ''))) {
+    recusar('O nome ontologia está reservado para ontologias próprias.')
+  }
   for (const camada of camadas) {
     if (typeof camada?.id !== 'string' || !NOME.test(camada.id) || RESERVADOS.includes(camada.id.toLowerCase())) recusar('Há uma camada com nome inválido.')
     for (const [nome, tabela] of Object.entries(objeto(camada.tabelas))) {

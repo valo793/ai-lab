@@ -58,6 +58,7 @@ const createPort = (changes: Partial<DataPort> = {}): DataPort => ({
   file: vi.fn(async () => ({ ...file, formato: 'csv' as const, colunas: [{ nome: 'dia', tipo: 'VARCHAR' }], linhas: [['01/12/2026']], cortado: false })),
   decide: vi.fn(async (_, option) => ({ ...spending, decisao: { ...spending.decisao!, em_uso: option, decidida: true } })),
   lab: { list: async () => [] } as unknown as DataPort['lab'],
+  ontologies: { list: async () => [] } as unknown as DataPort['ontologies'],
   ...changes,
 })
 const open = (data?: DataPort) => render(<AgentWorkspace port={agent} models={[]} selectRoot={async () => null} data={data} />)

@@ -113,7 +113,7 @@ async fn fixes_once_and_then_shows_the_error() {
         &Data::new(&data).unwrap(),
         &client,
         "m",
-        &question(json!({"codigo": "SELECT antigo", "erro": "falhou"})),
+        &question(json!({"codigo": "SELECT antigo", "erro": "falhou", "conversa": [{"pedido": "o que faz?", "resposta": "Soma."}]})),
     )
     .await
     .unwrap();
@@ -122,6 +122,8 @@ async fn fixes_once_and_then_shows_the_error() {
     assert!(answer.resultado.is_none());
     let asked = model_server.join().unwrap();
     assert!(text(&asked[0].1, 1).contains("SELECT antigo"));
+    assert!(text(&asked[0].1, 1).contains("deixe sql vazio e responda em aviso"));
+    assert!(text(&asked[0].1, 1).contains("pediu: o que faz?\nVocê respondeu: Soma."));
     assert!(text(&asked[0].1, 1).contains("A resposta foi:\nfalhou"));
     assert!(text(&asked[1].1, 3).contains("Coluna valo não existe"));
     data_server.join().unwrap();

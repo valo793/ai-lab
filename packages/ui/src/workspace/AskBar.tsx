@@ -8,13 +8,13 @@ import type { AskState } from './useAsk'
 const slow = 15
 
 /** Says that the model is working, and why it takes long when it does. */
-export function Writing({ changing = false, language = 'sql' }: { changing?: boolean; language?: Language }) {
+export function Writing({ changing = false, language = 'sql', thinking = false }: { changing?: boolean; language?: Language; /** It may only answer, without code. */ thinking?: boolean }) {
   const [seconds, setSeconds] = useState(0)
   useEffect(() => {
     const clock = setInterval(() => setSeconds(old => old + 1), 1000)
     return () => clearInterval(clock)
   }, [])
-  return <p className="ws-writing" role="status"><span>{changing ? 'Mudando' : 'Escrevendo'} {language === 'sql' ? 'a consulta' : 'o código'}…</span>
+  return <p className="ws-writing" role="status"><span>{thinking ? 'Pensando' : `${changing ? 'Mudando' : 'Escrevendo'} ${language === 'sql' ? 'a consulta' : 'o código'}`}…</span>
     {seconds >= slow && <small>Se o modelo estava desligado, ele leva até 2 minutos para responder a primeira vez.</small>}</p>
 }
 

@@ -19,7 +19,8 @@ fn answer(status: &str, body: &str) -> (String, thread::JoinHandle<String>) {
         let mut request = String::new();
         let mut buffer = [0; 1024];
         while !request.contains("\r\n\r\n")
-            || (request.starts_with("PUT") && !request.ends_with('}'))
+            || ((request.starts_with("PUT") || request.starts_with("POST"))
+                && !request.ends_with('}'))
         {
             let size = stream.read(&mut buffer).unwrap();
             request.push_str(std::str::from_utf8(&buffer[..size]).unwrap());
@@ -71,6 +72,52 @@ async fn tells_a_conflict_apart_from_other_refusals() {
         .unwrap_err();
     assert_eq!(error.code, "conflict");
     assert!(server.join().unwrap().starts_with("PUT /v1/notebooks/a-1 "));
+}
+
+#[tokio::test]
+async fn routes_ontology_actions_to_the_data_service() {
+    let cases = [
+        (
+            json!({"action": "ontology_list"}),
+            "GET /v1/ontologias ",
+            None,
+        ),
+        (
+            json!({"action": "ontology_create", "input": {"nome": "Mapa"}}),
+            "POST /v1/ontologias ",
+            Some(json!({"nome": "Mapa"})),
+        ),
+        (
+            json!({"action": "ontology_save", "id": "mapa", "input": {"revisao": 1, "conceitos": []}}),
+            "PUT /v1/ontologias/mapa ",
+            Some(json!({"revisao": 1, "conceitos": []})),
+        ),
+        (
+            json!({"action": "ontology_delete", "id": "mapa"}),
+            "DELETE /v1/ontologias/mapa ",
+            None,
+        ),
+    ];
+    for (action, route, body) in cases {
+        let (address, server) = answer("200 OK", r#"{"id":"mapa"}"#);
+        let result = Data::new(&address)
+            .unwrap()
+            .pipelines(serde_json::from_value(action).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(result, json!({"id":"mapa"}));
+        let request = server.join().unwrap();
+        assert!(request.starts_with(route), "{request}");
+        let (_, sent) = request.split_once("\r\n\r\n").unwrap();
+        if let Some(body) = body {
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(sent).unwrap(),
+                body
+            );
+        } else {
+            assert!(sent.is_empty());
+        }
+    }
 }
 
 #[tokio::test]

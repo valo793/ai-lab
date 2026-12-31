@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from 'react'
-import { modelOption } from '../agent/models'
-import { Notice, Select } from '../controls'
+import { Notice } from '../controls'
 import { Icon } from '../conversation'
 import { readAt, count } from '../data/format'
 import { Writing } from './AskBar'
+import { Assistant } from './Assistant'
 import { drawn } from './chartModel'
 import { CodeEditor } from './CodeEditor'
 import type { CodeFile, QueryResult } from './contract'
@@ -17,8 +17,9 @@ import { fileName, type FilesState, type Tab } from './useFiles'
 import type { WorkspaceState } from './useWorkspace'
 import { View, ViewTools } from './Views'
 
-const besideKey = 'ai-lab.resultado-ao-lado'
-const savedBeside = () => { try { return localStorage.getItem(besideKey) === 'sim' } catch { return false } }
+const besideKey = 'ai-lab.resultado-ao-lado', askingKey = 'ai-lab.assistente'
+const saved = (key: string) => { try { return localStorage.getItem(key) === 'sim' } catch { return false } }
+const save = (key: string, on: boolean) => { try { localStorage.setItem(key, on ? 'sim' : 'nao') } catch { /* the choice still holds until the app closes */ } }
 const seconds = (ms: number) => `${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: ms < 1000 ? 2 : 1, minimumFractionDigits: ms < 1000 ? 2 : 1 }).format(Math.max(ms, 10) / 1000)} s`
 
 /** A name that becomes a field. The file only changes when the person finishes. */
@@ -66,10 +67,10 @@ function Origin({ data, onOpen }: { data: QueryResult; onOpen: (id: string) => v
     {data.parada && data.atualizado_em && <span className="ws-stale"> · não foi possível ler a fonte agora, dados de {readAt(data.atualizado_em)}</span>}</p>
 }
 
-function Result({ file, files, ask, idle = 'Rode para ver o resultado aqui.', onOpenData }: { file: CodeFile; files: FilesState; ask: FileAskState; idle?: string; onOpenData: (id: string) => void }) {
+function Result({ file, files, ask, asking, onFix, idle = 'Rode para ver o resultado aqui.', onOpenData }: { file: CodeFile; files: FilesState; ask: FileAskState; /** The chat is open and already tells what the AI is doing. */ asking: boolean; onFix: (error: string) => void; idle?: string; onOpenData: (id: string) => void }) {
   const output = files.outputs[file.id]
   const own = ask.of(file.id)
-  if (own.pending) return <div className="output"><Writing language={file.tipo} changing={Boolean(file.texto.trim())} /></div>
+  if (own.pending && !asking) return <div className="output"><Writing language={file.tipo} changing={Boolean(file.texto.trim())} /></div>
   if (!output) return <div className="output output-idle"><p>{idle}</p></div>
   const { data, error, saida, running } = output
   const look = { vista: data && drawn(data) ? 'grafico' as const : 'tabela' as const, ...files.looks[file.id] }
@@ -82,24 +83,12 @@ function Result({ file, files, ask, idle = 'Rode para ver o resultado aqui.', on
         <Download key={data.ms} download={files.download} name={file.nome} code={output.code} language={file.tipo} />
         <ViewTools data={data} look={look} onChange={change => files.look(file.id, change)} /></>}</header>}
     {stale && !running && <p className="ws-stale output-note">O código mudou depois deste resultado. Rode de novo.</p>}
-    {!stale && data && own.reading?.code === file.texto && <p className="ws-counted output-note"><b>O que foi contado:</b> {own.reading.text}</p>}
+    {!stale && !asking && data && own.reading?.code === file.texto && <p className="ws-counted output-note"><b>O que foi contado:</b> {own.reading.text}</p>}
     {saida && <pre className="output-print" aria-label="O que o código mostrou">{saida.trimEnd()}</pre>}
     {error && <div className="ws-error" role="alert"><strong>Não rodou</strong><pre>{error}</pre>
-      {ask.enabled && ask.model && !stale && <button type="button" className="button-outline" onClick={() => void ask.ask(file.id, 'Corrija para rodar.', error)}>Corrigir com a IA</button>}</div>}
+      {ask.enabled && ask.model && !stale && <button type="button" className="button-outline" disabled={own.pending} onClick={() => onFix(error)}>Corrigir com a IA</button>}</div>}
     {data && data.colunas.length > 0 && <View data={data} look={look} title={file.nome} />}
   </div>
-}
-
-function Ask({ file, ask }: { file: CodeFile; ask: FileAskState }) {
-  const own = ask.of(file.id)
-  return <form className="queries-ask" onSubmit={event => { event.preventDefault(); void ask.ask(file.id, own.text) }}>
-    <input autoFocus aria-label="Pedido para a IA" value={own.text} maxLength={4000} disabled={own.pending}
-      placeholder={file.texto.trim() ? 'O que mudar neste arquivo?' : `Diga o que quer saber e a IA escreve ${file.tipo === 'sql' ? 'o SQL' : 'o Python'}`} onChange={event => ask.write(file.id, event.target.value)} />
-    <Select label="Modelo" icon="model" options={ask.models.map(id => modelOption(id))} value={ask.model} onChange={ask.choose} disabled={own.pending} empty="Sem modelo" />
-    {/* The keys keep React from turning the clicked stop button into the send button, which would submit the form. */}
-    {own.pending ? <button key="stop" type="button" className="icon-button" aria-label="Parar" title="Parar" onClick={ask.stop}><Icon name="stop" /></button> :
-      <button key="send" type="submit" className="icon-button" aria-label="Pedir" title="Pedir" disabled={!own.text.trim() || !ask.model}><Icon name="send" /></button>}
-  </form>
 }
 
 /** The code, its bar and its result. A pipeline step uses it too, with its own words and controls in the bar. */
@@ -107,22 +96,25 @@ export function FileEditor({ file, files, ask, onOpenData, step }: {
   file: CodeFile; files: FilesState; ask: FileAskState; onOpenData: (id: string) => void
   step?: { run: string; idle: string; /** After the run button. */ target: ReactNode; menu: ReactNode; note?: ReactNode }
 }) {
-  const [asking, setAsking] = useState(false)
-  const [beside, setBeside] = useState(savedBeside)
+  // 'now' puts the cursor in the chat; an open chat from before leaves it in the code.
+  const [chat, setChat] = useState<boolean | 'now'>(() => saved(askingKey))
+  const [beside, setBeside] = useState(() => saved(besideKey))
+  const asking = ask.enabled && Boolean(chat)
+  const talk = (open: boolean) => { setChat(open && 'now'); save(askingKey, open) }
   const own = ask.of(file.id)
   const saving = files.saving[file.id]
   const running = files.outputs[file.id]?.running
   const run = () => void files.run(file.id)
   const turn = beside ? 'Resultado embaixo' : 'Resultado ao lado'
-  return <>
+  return <Split beside name="assistente" start={window.innerWidth > 1900 ? 78 : 68} label="Dividir código e assistente"><div className="editor-main">
     <div className="queries-bar">
       <button type="button" className={step ? 'button-outline' : 'primary'} title={step && 'Ctrl + Enter'} disabled={!file.texto.trim() || running || own.pending} onClick={run}><Icon name="play" />{running ? 'Rodando…' : step?.run ?? 'Rodar'}</button>
       {step ? step.target : <small>Ctrl + Enter</small>}
       <span role="status" data-state={saving}>{saving === 'saving' ? 'Salvando…' : saving === 'failed' ? 'Ainda não salvou. Tentando de novo…' : saving === 'conflict' ? 'Não salvo' : 'Salvo'}</span>
-      {ask.enabled && <button type="button" className="button-quiet" aria-expanded={asking} onClick={() => setAsking(!asking)}><Icon name="spark" />Pedir à IA</button>}
+      {ask.enabled && <button type="button" className="button-quiet" aria-expanded={asking} data-on={asking || undefined} onClick={() => talk(!asking)}><Icon name="spark" />Pedir à IA</button>}
       <button type="button" className="icon-button" aria-label={turn} title={turn} onClick={() => {
         setBeside(!beside)
-        try { localStorage.setItem(besideKey, beside ? 'nao' : 'sim') } catch { /* the choice still holds until the app closes */ }
+        save(besideKey, !beside)
       }}><Icon name={beside ? 'below' : 'beside'} /></button>
       {step?.menu}
     </div>
@@ -130,15 +122,12 @@ export function FileEditor({ file, files, ask, onOpenData, step }: {
     {saving === 'conflict' && <div className="ws-ask queries-note" role="alert"><p><strong>Este arquivo mudou ou foi apagado em outra janela.</strong> Escolha com qual versão ficar.</p>
       <button type="button" className="button-outline" onClick={() => void files.resolve(file.id, false)}>Usar a versão guardada</button>
       <button type="button" className="primary" onClick={() => void files.resolve(file.id, true)}>Guardar a minha como cópia</button></div>}
-    {asking && <Ask file={file} ask={ask} />}
-    {own.notice && <p className="ws-notice queries-note" role="alert"><Icon name="alert" /><span>{own.notice}</span></p>}
-    {own.before !== undefined && <p className="ws-removed queries-note" role="status">A IA {own.before.trim() ? 'mudou' : 'escreveu'} este arquivo.<button type="button" className="ws-link" onClick={() => ask.undo(file.id)}>Voltar ao que estava</button></p>}
     <Split beside={beside} label="Dividir código e resultado">
       <CodeEditor numbered language={file.tipo} label={fileName(file)} value={file.texto} field={files.field} onChange={texto => files.write(file.id, texto)} onRun={run}
         placeholder={file.tipo === 'sql' ? 'SELECT …' : pythonExample} />
-      <Result file={file} files={files} ask={ask} idle={step?.idle} onOpenData={onOpenData} />
+      <Result file={file} files={files} ask={ask} asking={asking} idle={step?.idle} onOpenData={onOpenData} onFix={error => { talk(true); void ask.ask(file.id, 'Corrija para rodar.', error) }} />
     </Split>
-  </>
+  </div>{asking && <Assistant file={file} ask={ask} focus={chat === 'now'} onClose={() => talk(false)} />}</Split>
 }
 
 export function QueriesPane({ files, workspace, fileAsk, notebookAsk, onOpenData }: {

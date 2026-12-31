@@ -79,6 +79,41 @@ export interface LabPort {
   runs(id: string): Promise<LabRun[]>
 }
 
+/** What the tables mean: concepts taken from them, and how one leads to another. They read as `ontologia.<ontology>.<concept>`. */
+export type FilterOperator = 'igual' | 'diferente' | 'maior' | 'menor' | 'contem' | 'vazio' | 'preenchido'
+export interface ConceptField { /** The column in the base. It also identifies the field. */ coluna: string; /** The column in the concept. */ nome: string; descricao: string }
+export interface ConceptFilter { coluna: string; operador: FilterOperator; /** Empty when the operator needs none. */ valor: string }
+export interface ConceptLink { id: string; nome: string; /** The field, by its column in the base, that holds the key of the target. */ coluna: string; /** Another concept of the same ontology. */ alvo: string }
+export interface ConceptDraft {
+  /** The last part of the address. It never changes, so queries keep working after a new name. */
+  id: string; nome: string; descricao: string
+  /** The address of the table or concept it comes from. */
+  base: string
+  /** The field that identifies each row, by its column in the base. */
+  chave: string | null
+  campos: ConceptField[]; filtros: ConceptFilter[]; ligacoes: ConceptLink[]
+  /** Where it is on the map. */
+  x: number; y: number
+}
+export interface Concept extends Omit<ConceptDraft, 'ligacoes'> {
+  endereco: string
+  /** Why it cannot be read now. */
+  erro: string | null
+  linhas: number | null
+  /** Rows whose key is empty or belongs to another row too. */
+  repetidas: number | null
+  /** `preenchidas` rows have the field, and `encontradas` of them find their target. */
+  ligacoes: (ConceptLink & { preenchidas: number | null; encontradas: number | null })[]
+}
+export interface Ontology { id: string; nome: string; descricao: string; revisao: number; alterado_em: string; conceitos: Concept[] }
+export interface OntologyPort {
+  list(): Promise<Ontology[]>
+  create(nome: string): Promise<Ontology>
+  /** Changes only what is given. Fails with the code `conflict` when another window saved first. */
+  save(id: string, input: { revisao: number; nome?: string; descricao?: string; conceitos?: ConceptDraft[] }): Promise<Ontology>
+  remove(id: string): Promise<unknown>
+}
+
 export interface DataPort {
   catalog(): Promise<DataCatalog>
   item(id: string): Promise<DataItem>
@@ -92,4 +127,5 @@ export interface DataPort {
   /** Returns the concept as it reads after the choice. */
   decide(id: string, option: string): Promise<DataItem>
   lab: LabPort
+  ontologies: OntologyPort
 }

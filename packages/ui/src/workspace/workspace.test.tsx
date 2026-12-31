@@ -442,6 +442,18 @@ it('a IA conversa sobre o arquivo, muda o código e desfaz uma mudança de cada 
   expect(screen.queryByRole('button', { name: 'Desfazer' })).toBeNull()
 })
 
+it('mostra o resultado na conversa do assistente e abre em gráfico quando a pessoa pede', async () => {
+  localStorage.clear()
+  const resultado = { colunas: [{ nome: 'conta', tipo: 'VARCHAR' }, { nome: 'total', tipo: 'DOUBLE' }], linhas: [['Cartão', 10], ['Conta', 20]], cortado: false, usa: [] }
+  await openFile(createPort({ ask: vi.fn(async () => ({ ...answer, titulo: 'Total por conta', codigo: 'SELECT 2', resultado })) }), 'por_mes.sql')
+  await userEvent.click(screen.getByRole('button', { name: 'Pedir à IA' }))
+  await sayTo('total por conta')
+  expect(within(await screen.findByRole('figure', { name: 'Total por conta' })).getByRole('table')).toBeVisible()
+  await sayTo('faz um gráfico')
+  await waitFor(() => expect(screen.getAllByRole('figure', { name: 'Total por conta' })).toHaveLength(2))
+  expect(within(screen.getAllByRole('figure', { name: 'Total por conta' })[1]).getByRole('img', { name: /2 valores/ })).toBeVisible()
+})
+
 it('parar ou falhar deixa tentar de novo, sem repetir o pedido na conversa', async () => {
   localStorage.clear()
   const ask = vi.fn<NonNullable<WorkspacePort['ask']>>().mockReturnValueOnce(new Promise(() => {})).mockRejectedValueOnce(new Error('caiu')).mockResolvedValueOnce({ ...answer, codigo: 'print(2)' })

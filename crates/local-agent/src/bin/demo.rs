@@ -68,7 +68,7 @@ impl ModelClient for Script {
         &'a self,
         _: &'a str,
         messages: &'a [Value],
-        _project_tools: bool,
+        _tools: &'a [Value],
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(async move {
             let call = |id, name, args| {

@@ -135,7 +135,7 @@ it('envia o nível de raciocínio escolhido e lembra dele por modelo', async () 
   expect(slider).toHaveAttribute('aria-valuetext', 'Baixo')
   await user.type(screen.getByLabelText('Tarefa'), 'Revisar')
   await user.click(screen.getByRole('button', { name: 'Enviar tarefa' }))
-  expect(port.start_task).toHaveBeenCalledExactlyOnceWith({ session_id: 'session', prompt: 'Revisar', model: 'Modelo', effort: 'low' })
+  expect(port.start_task).toHaveBeenCalledExactlyOnceWith({ session_id: 'session', prompt: 'Revisar', model: 'Modelo', effort: 'low', today: expect.any(String) })
   expect(JSON.parse(localStorage.getItem('ai-lab.raciocinio')!)).toEqual({ Modelo: 'low' })
 })
 
@@ -227,7 +227,7 @@ it('modelo de fora da rede nunca é o padrão e só envia depois da confirmaçã
   expect(send()).toBeDisabled()
   await user.click(screen.getByRole('button', { name: 'Entendi, usar mesmo assim' }))
   await user.click(send())
-  expect(port.start_task).toHaveBeenCalledExactlyOnceWith({ session_id: 's2', prompt: 'Revisar', model: outside.id, effort: undefined, data_exposure_accepted: true })
+  expect(port.start_task).toHaveBeenCalledExactlyOnceWith({ session_id: 's2', prompt: 'Revisar', model: outside.id, effort: undefined, today: expect.any(String), data_exposure_accepted: true })
 })
 
 it('voltar ao modelo da rede cancela o de fora e envia sem confirmação de dados', async () => {
@@ -239,7 +239,7 @@ it('voltar ao modelo da rede cancela o de fora e envia sem confirmação de dado
   await user.click(screen.getByRole('button', { name: 'Voltar ao meu modelo' }))
   await user.type(screen.getByLabelText('Tarefa'), 'Revisar')
   await user.click(screen.getByRole('button', { name: 'Enviar tarefa' }))
-  expect(port.start_task).toHaveBeenCalledExactlyOnceWith({ session_id: 's1', prompt: 'Revisar', model: 'Modelo', effort: undefined })
+  expect(port.start_task).toHaveBeenCalledExactlyOnceWith({ session_id: 's1', prompt: 'Revisar', model: 'Modelo', effort: undefined, today: expect.any(String) })
 })
 
 it('não troca de modelo sozinho quando o escolhido some, nem escolhe um de fora no lugar do seu', async () => {

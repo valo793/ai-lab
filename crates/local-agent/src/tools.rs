@@ -73,6 +73,59 @@ pub enum Tool {
     Delete(Delete),
     GitStatus,
     Run(Run),
+    QueryData(QueryData),
+    ShowResult(ShowResult),
+}
+
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum View {
+    Chart,
+    Table,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryData {
+    pub question: String,
+    #[serde(default, deserialize_with = "optional_view")]
+    pub view: Option<View>,
+    #[serde(default)]
+    pub python: bool,
+}
+
+fn optional_view<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<View>, D::Error> {
+    View::deserialize(input).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShowResult {
+    pub title: String,
+    pub view: View,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+impl ShowResult {
+    pub fn into_result(self) -> Value {
+        let columns: Vec<_> = self
+            .columns
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let numeric = self
+                    .rows
+                    .iter()
+                    .all(|row| row[index].is_null() || row[index].is_number());
+                json!({"nome": name, "tipo": if numeric { "DOUBLE" } else { "VARCHAR" }})
+            })
+            .collect();
+        json!({"title": self.title, "view": self.view, "private": false,
+            "result": {"colunas": columns, "linhas": self.rows, "cortado": false, "usa": []}})
+    }
 }
 
 const NAMES: &[&str] = &[
@@ -84,6 +137,8 @@ const NAMES: &[&str] = &[
     "delete_file",
     "git_status",
     "run_command",
+    "query_data",
+    "show_result",
 ];
 
 pub fn known_name(name: &str) -> &str {
@@ -146,6 +201,40 @@ impl Tool {
                 Self::GitStatus
             }
             "run_command" => Self::Run(decode(arguments)?),
+            "query_data" => {
+                let args: QueryData = decode(arguments)?;
+                if args.question.trim().is_empty() || args.question.chars().count() > 2000 {
+                    return Err(invalid("question deve ter de 1 a 2000 letras"));
+                }
+                Self::QueryData(args)
+            }
+            "show_result" => {
+                let args: ShowResult = decode(arguments)?;
+                if args.title.trim().is_empty() || args.title.chars().count() > 200 {
+                    return Err(invalid("title deve ter de 1 a 200 letras"));
+                }
+                if !(1..=12).contains(&args.columns.len())
+                    || args.columns.iter().any(|name| name.trim().is_empty())
+                {
+                    return Err(invalid("columns deve ter de 1 a 12 nomes não vazios"));
+                }
+                if !(1..=200).contains(&args.rows.len()) {
+                    return Err(invalid("rows deve ter de 1 a 200 linhas"));
+                }
+                for row in &args.rows {
+                    if row.len() != args.columns.len() {
+                        return Err(invalid(
+                            "Cada linha de rows deve ter o mesmo tamanho de columns",
+                        ));
+                    }
+                    if row.iter().any(|cell| cell.is_array() || cell.is_object()) {
+                        return Err(invalid(
+                            "Use apenas texto, número, booleano ou null nas linhas",
+                        ));
+                    }
+                }
+                Self::ShowResult(args)
+            }
             _ => return Err(invalid("Ferramenta desconhecida")),
         })
     }
@@ -159,7 +248,7 @@ impl Tool {
             Self::Edit(a) => Some(&a.path),
             Self::Delete(a) => Some(&a.path),
             Self::Run(a) => a.cwd.as_deref(),
-            Self::GitStatus => None,
+            Self::GitStatus | Self::QueryData(_) | Self::ShowResult(_) => None,
         }
     }
 }
@@ -323,11 +412,35 @@ pub fn search(root: &Root, args: Search, cancelled: impl Fn() -> bool) -> Result
     Ok(json!({"ok": true, "matches": matches, "omitted": omitted, "truncated": truncated}))
 }
 
-pub fn schemas() -> Vec<Value> {
-    let string = || json!({"type":"string"});
-    let integer = |min: usize, max: usize| json!({"type":"integer","minimum":min,"maximum":max});
-    let hash = || json!({"type":"string","pattern":"^[a-fA-F0-9]{64}$"});
-    let specs = [
+pub(crate) struct Available {
+    pub folder: bool,
+    pub outside: bool,
+    pub data: bool,
+}
+
+impl Available {
+    pub fn denial(&self, name: &str) -> Option<&'static str> {
+        match known_name(name) {
+            "unknown" => Some("Ferramenta desconhecida"),
+            "show_result" => None,
+            "run_command" | "query_data" if self.outside => {
+                Some("Esta ferramenta só está disponível para modelos da sua rede")
+            }
+            "query_data" if !self.data => {
+                Some("A consulta precisa do serviço de dados e da data de hoje")
+            }
+            "query_data" => None,
+            _ if !self.folder => Some("Escolha uma pasta para usar esta ferramenta"),
+            _ => None,
+        }
+    }
+
+    pub fn schemas(&self) -> Vec<Value> {
+        let string = || json!({"type":"string"});
+        let integer =
+            |min: usize, max: usize| json!({"type":"integer","minimum":min,"maximum":max});
+        let hash = || json!({"type":"string","pattern":"^[a-fA-F0-9]{64}$"});
+        let specs = [
         (
             NAMES[0],
             "Lista caminhos relativos",
@@ -371,9 +484,25 @@ pub fn schemas() -> Vec<Value> {
             json!({"program":string(),"args":{"type":"array","items":string()},"cwd":string(),"timeout_s":integer(1,300)}),
             vec!["program", "args"],
         ),
+        (
+            NAMES[8],
+            "Consulta seus dados no catálogo do seu servidor. Faça uma pergunta completa, que se entenda sozinha, com período e filtros. O app mostra o resultado na conversa. Use python só se a pessoa pedir pandas ou se SQL não bastar.",
+            json!({"question":{"type":"string","minLength":1,"maxLength":2000},"view":{"enum":["chart","table"]},"python":{"type":"boolean"}}),
+            vec!["question"],
+        ),
+        (
+            NAMES[9],
+            "Mostra na conversa um gráfico ou uma tabela com números que já estão na conversa ou nos arquivos.",
+            json!({"title":{"type":"string","minLength":1,"maxLength":200},"view":{"enum":["chart","table"]},
+                "columns":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"string","minLength":1}},
+                "rows":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"array","minItems":1,
+                    "maxItems":12,"items":{"type":["string","number","boolean","null"]}}}}),
+            vec!["title", "view", "columns", "rows"],
+        ),
     ];
-    specs.into_iter().map(|(name, description, props, required)| {
+        specs.into_iter().filter(|(name, _, _, _)| self.denial(name).is_none()).map(|(name, description, props, required)| {
         json!({"type":"function","function":{"name":name,"description":description,
             "parameters":{"type":"object","properties":props,"required":required,"additionalProperties":false}}})
     }).collect()
+    }
 }

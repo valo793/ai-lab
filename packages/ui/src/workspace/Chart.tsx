@@ -42,6 +42,8 @@ export function Chart({ chart, title }: { chart: ChartModel; title: string }) {
     const [start, stop] = [x(at) - thick / 2, x(at) + thick / 2]
     return `M${start} ${zero}V${end - down * round}Q${start} ${end} ${start + round} ${end}H${stop - round}Q${stop} ${end} ${stop} ${end - down * round}V${zero}z`
   }
+  /** Keeps a centred label from being cut at the right edge; 3.6 is half a letter. */
+  const inside = (at: number, text: string) => Math.min(x(at), wide - text.length * 3.6)
   const active = over === undefined ? undefined : points[over]
 
   return <div className="ws-chart" ref={measure} onPointerLeave={() => setOver(undefined)}>
@@ -52,15 +54,17 @@ export function Chart({ chart, title }: { chart: ChartModel; title: string }) {
       setOver(Math.max(0, Math.min(points.length - 1, near)))
     }}>
       {ticks.map(tick => <g key={tick}><line x1={left} x2={wide} y1={y(tick)} y2={y(tick)} data-zero={tick === 0 || undefined} /><text x={left - 9} y={y(tick) + 4} textAnchor="end">{short(tick)}</text></g>)}
-      {points.map((point, at) => at % every === 0 && <text key={at} x={x(at)} y={base + 20} textAnchor="middle" data-best={kind === 'columns' && at === best || undefined}>
-        {/^\d\d\/\d\d\/\d{4}$/.test(point.label) ? point.label.slice(0, 5) : point.label}</text>)}
+      {points.map((point, at) => {
+        const label = /^\d\d\/\d\d\/\d{4}$/.test(point.label) ? point.label.slice(0, 5) : point.label
+        return at % every === 0 && <text key={at} x={inside(at, label)} y={base + 20} textAnchor="middle" data-best={kind === 'columns' && at === best || undefined}>{label}</text>
+      })}
       {kind === 'line' ? <>
         <path className="ws-line" d={points.map((point, at) => `${at ? 'L' : 'M'}${x(at).toFixed(1)} ${y(point.value).toFixed(1)}`).join('')} />
         {over !== undefined && <line className="ws-cross" x1={x(over)} x2={x(over)} y1={top} y2={base} />}
         <circle cx={x(over ?? points.length - 1)} cy={y(points[over ?? points.length - 1].value)} r="4.5" />
       </> : <>
         {points.map((_, at) => <path key={at} d={column(at)} data-best={at === best || undefined} data-over={at === over || undefined} />)}
-        <text x={x(best)} y={y(points[best].value) - 8} textAnchor="middle" data-best="">{points[best].text}</text>
+        <text x={inside(best, points[best].text)} y={y(points[best].value) - 8} textAnchor="middle" data-best="">{points[best].text}</text>
       </>}
     </svg>
     {active && over !== undefined && <div className="ws-tip" style={{ left: `${Math.min(88, Math.max(12, x(over) / wide * 100))}%` }}><small>{active.label}</small><strong>{active.text}</strong></div>}

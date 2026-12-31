@@ -11,11 +11,12 @@ const errorText: Record<string, string> = {
   denied: 'Não permitido.', read_only: 'Esta conversa está em Só leitura.', stale_file: 'O arquivo mudou desde a leitura.', not_found: 'Não encontrado.', no_match: 'O trecho a trocar não foi encontrado.',
   ambiguous_match: 'O trecho a trocar aparece mais de uma vez.', outside_root: 'Fora da pasta do projeto.', secret_blocked: 'Arquivo protegido por conter segredos.',
   command_not_allowed: 'Comando não permitido.', timeout: 'Passou do tempo limite.', cancelled: 'Interrompido.', not_text: 'Não é um arquivo de texto.',
-  too_large: 'Arquivo grande demais.', invalid_arguments: 'Pedido inválido do modelo.',
+  too_large: 'Arquivo grande demais.', invalid_arguments: 'Pedido inválido do modelo.', query_failed: 'A consulta não rodou.', io: 'Não respondeu.',
 }
 const tools: Record<string, [IconName, string, string]> = {
   read_file: ['file', 'Lendo', 'Leu'], search_files: ['search', 'Procurando', 'Procurou'], list_files: ['folder', 'Listando arquivos', 'Listou arquivos'],
   git_status: ['changes', 'Consultando o Git', 'Consultou o Git'], edit_file: ['edit', 'Editando', 'Editou'], create_file: ['edit', 'Criando', 'Criou'],
+  query_data: ['data', 'Consultando seus dados', 'Consultou seus dados'], show_result: ['table', 'Montando o resultado', 'Montou o resultado'],
   delete_file: ['edit', 'Excluindo', 'Excluiu'], run_command: ['tool', 'Rodando um comando', 'Rodou um comando'],
 }
 

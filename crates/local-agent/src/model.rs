@@ -1,4 +1,4 @@
-use crate::{tools, Error, Result};
+use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin};
@@ -65,7 +65,7 @@ pub trait ModelClient: Send + Sync {
         &'a self,
         model: &'a str,
         messages: &'a [Value],
-        project_tools: bool,
+        tools: &'a [Value],
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>>;
 }
 
@@ -107,6 +107,7 @@ pub struct HttpClient {
     api_key: Option<String>,
     effort: Option<String>,
     exposure_accepted: bool,
+    external: bool,
 }
 
 /// What to do in the list of outside models.
@@ -172,6 +173,7 @@ impl HttpClient {
             api_key,
             effort: None,
             exposure_accepted: false,
+            external: false,
         })
     }
 }
@@ -333,13 +335,14 @@ impl HttpClient {
     }
 
     pub fn local_external(base_url: &str) -> Result<Self> {
-        let client = Self::new(base_url, None)?;
+        let mut client = Self::new(base_url, None)?;
         if client.endpoint.host_str() != Some("127.0.0.1") {
             return Err(Error::new(
                 "invalid_arguments",
                 "Use 127.0.0.1 para o serviço de modelos externos",
             ));
         }
+        client.external = true;
         Ok(client)
     }
 
@@ -498,21 +501,21 @@ impl HttpClient {
 
 impl ModelClient for HttpClient {
     fn leaves_network(&self) -> bool {
-        self.exposure_accepted
+        self.external || self.remote() || self.exposure_accepted
     }
 
     fn complete<'a>(
         &'a self,
         model: &'a str,
         messages: &'a [Value],
-        project_tools: bool,
+        tools: &'a [Value],
     ) -> Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>> {
         Box::pin(async move {
             let mut body = json!({
                 "model": model, "messages": messages,
             });
-            if project_tools {
-                body["tools"] = json!(tools::schemas());
+            if !tools.is_empty() {
+                body["tools"] = json!(tools);
             }
             if let Some(effort) = &self.effort {
                 body["reasoning_effort"] = json!(effort);

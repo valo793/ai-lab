@@ -22,6 +22,7 @@ use tokio::time::Instant;
 const CALL_LIMIT: usize = 40;
 const RESULT_ROWS: usize = 1000;
 const RESULT_BYTES: usize = 400_000;
+const QUERY_GUIDANCE: &str = "A consulta traz tudo o que existe para a pergunta. Se total_rows indicar poucas linhas, uma ou nenhuma, responda com o que há e diga o que falta. Só refaça se a consulta respondeu outra coisa, nunca para confirmar. Escreva só a resposta final, sem contar as tentativas nem o que vai fazer. O app já mostra a tabela ou o gráfico: responda com os números que importam, como o valor, o total ou o maior, sem repetir todas as linhas.";
 /// Local models can take over ten minutes on a harder task.
 const TASK_LIMIT: Duration = Duration::from_secs(45 * 60);
 /// Refusals in a row after which the task stops asking and returns to the user.
@@ -59,8 +60,9 @@ pub(crate) async fn run(
     instruction.push_str(" Quando a pessoa pedir um gráfico ou uma tabela com números que já estão na conversa ou nos arquivos, use show_result.");
     if available.denial("query_data").is_none() {
         instruction.push_str(
-            " Para perguntas sobre os dados da pessoa, use query_data. Nunca invente números.",
+            " Para perguntas sobre os dados da pessoa, use query_data. Nunca invente números. ",
         );
+        instruction.push_str(QUERY_GUIDANCE);
     }
     let mut messages = vec![json!({"role": "system", "content": instruction})];
     messages.extend(context::recall(&session.state().history));
@@ -253,8 +255,12 @@ impl Task<'_> {
             };
             if let Some(text) = &reply.content {
                 if !text.is_empty() {
-                    self.session
-                        .emit(self.id, "assistant_text", json!({"text": text}));
+                    let mut event = json!({"text": text});
+                    // The UI can tell this is an interim message before the request arrives.
+                    if let Some(call) = reply.tool_calls.first() {
+                        event["next_tool"] = json!(tools::known_name(&call.function.name));
+                    }
+                    self.session.emit(self.id, "assistant_text", event);
                 }
             }
             if reply.tool_calls.is_empty() {
@@ -538,13 +544,16 @@ impl Task<'_> {
         let response = json!({
             "title": answer.titulo, "reading": answer.leitura, "columns": columns,
             "rows": rows.iter().take(30).collect::<Vec<_>>(), "total_rows": rows.len(),
-            "notice": "A pessoa já está vendo o resultado. Use os dados para responder sem repetir as linhas."
+            "notice": QUERY_GUIDANCE
         });
         let mut event = json!({
             "call_id": call, "title": answer.titulo, "reading": answer.leitura,
             "code": answer.codigo, "language": if args.python { "python" } else { "sql" },
             "private": true, "result": result
         });
+        if args.retry {
+            event["retry"] = json!(true);
+        }
         if let Some(view) = args.view {
             event["view"] = json!(view);
         }

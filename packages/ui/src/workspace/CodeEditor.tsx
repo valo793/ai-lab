@@ -1,4 +1,4 @@
-import type { KeyboardEvent, RefObject } from 'react'
+import { useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from 'react'
 import type { Language } from './contract'
 
 const words = {
@@ -44,6 +44,13 @@ export function CodeEditor({ language, label, value, onChange, onRun, placeholde
   language: Language; label: string; value: string; onChange: (value: string) => void; onRun: () => void; placeholder?: string
   /** Fills its space with numbered lines and takes over Tab, like a code editor. */ numbered?: boolean; field?: RefObject<HTMLTextAreaElement | null>
 }) {
+  const shown = useRef<HTMLPreElement>(null)
+  // The browser scrolls to the cursor before the coloured lines grow, and not at all after `insert`.
+  useLayoutEffect(() => {
+    const field = shown.current?.nextElementSibling
+    if (!numbered || !(field instanceof HTMLTextAreaElement) || document.activeElement !== field) return
+    shown.current!.children[field.value.slice(0, field.selectionEnd).split('\n').length - 1]?.scrollIntoView?.({ block: 'nearest' })
+  }, [numbered, value])
   function type(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); onRun(); return }
     if (!numbered || event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey) return
@@ -59,7 +66,7 @@ export function CodeEditor({ language, label, value, onChange, onRun, placeholde
     }
   }
   return <div className="code-editor" data-numbered={numbered || undefined}>
-    <pre aria-hidden="true"><Code code={value} language={language} /></pre>
+    <pre ref={shown} aria-hidden="true"><Code code={value} language={language} /></pre>
     <textarea ref={field} aria-label={label} value={value} spellCheck={false} autoCapitalize="off" autoComplete="off" placeholder={placeholder}
       onChange={event => onChange(event.target.value)} onKeyDown={type} onFocus={event => { delete event.currentTarget.dataset.leaving }} /></div>
 }

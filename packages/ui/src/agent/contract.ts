@@ -39,7 +39,7 @@ export type Approval = {
 /** A chart or table the model put in the conversation. `private`: the rows came from the person's server. */
 export interface ShownResult {
   call_id: string; title: string; private: boolean; result: QueryResult
-  view?: 'chart' | 'table'; reading?: string; code?: string; language?: Language
+  view?: 'chart' | 'table'; reading?: string; code?: string; language?: Language; retry?: true
 }
 
 export type TaskStatus = 'completed' | 'cancelled' | 'failed' | 'limit_reached'
@@ -47,7 +47,7 @@ export type TaskStatus = 'completed' | 'cancelled' | 'failed' | 'limit_reached'
 export interface EventPayloads {
   task_started: { prompt: string; model: string; simulated: boolean; leaves_network?: boolean; attachments?: AttachmentMetadata[] }
   attachment_notice: { message: string }
-  assistant_text: { text: string }
+  assistant_text: { text: string; next_tool?: string }
   tool_requested: { call_id: string; tool: string; summary: string }
   result_shown: ShownResult
   tool_finished: { call_id: string; ok: boolean; error_code?: string; duration_ms: number }

@@ -1322,6 +1322,12 @@ async fn task_offers_only_the_tools_it_can_execute() {
                 }
                 if data && !outside {
                     expected.push("query_data");
+                    let parameters = &schemas[expected.len() - 1]["function"]["parameters"];
+                    assert_eq!(parameters["properties"]["retry"]["type"], "boolean");
+                    assert!(parameters["required"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("retry")));
                 }
                 expected.push("show_result");
                 assert_eq!(offered, expected);
@@ -1375,17 +1381,23 @@ async fn outside_model_cannot_run_commands_or_look_up_data() {
 #[tokio::test]
 async fn query_shows_limited_rows_and_keeps_its_conversation_private() {
     let audit = tempfile::tempdir().unwrap();
-    for (text, shown_rows) in [
-        (String::from("dezembro"), Some(1000)),
-        ("á".repeat(300), None),
+    for (text, shown_rows, retry) in [
+        (String::from("dezembro"), Some(1000), false),
+        ("á".repeat(300), None, true),
     ] {
         let (session, mut events) = Session::open(None, audit.path()).unwrap();
         let lookup = Arc::new(DataLookup {
             result: json!({"colunas":[{"nome":"mes","tipo":"VARCHAR"}], "linhas":vec![vec![text]; 1200]}),
             ..DataLookup::default()
         });
+        let mut call = query();
+        if retry {
+            let mut arguments: Value = serde_json::from_str(&call.function.arguments).unwrap();
+            arguments["retry"] = json!(true);
+            call.function.arguments = arguments.to_string();
+        }
         let local = Arc::new(Script {
-            calls: vec![query()],
+            calls: vec![call],
             ..Script::default()
         });
         session
@@ -1417,6 +1429,7 @@ async fn query_shows_limited_rows_and_keeps_its_conversation_private() {
         assert_eq!(shown["code"], "gastos");
         assert_eq!(shown["language"], "python");
         assert_eq!(shown["view"], "chart");
+        assert_eq!(shown.get("retry"), retry.then_some(&Value::Bool(true)));
         assert_eq!(shown["result"]["cortado"], true);
         let rows = shown["result"]["linhas"].as_array().unwrap().len();
         assert!(shown.to_string().len() <= 400_000);

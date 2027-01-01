@@ -39,6 +39,7 @@ import { useFileAsk } from '../workspace/useFileAsk'
 import { useFiles } from '../workspace/useFiles'
 import { useWorkspace } from '../workspace/useWorkspace'
 import { fromServer, isRestored, turns, unpack, useSaved, type WaitForSaves } from './saved'
+import { resultTools, transcript } from './transcript'
 
 type Update = AgentEvent | { type: 'open'; id: string; events?: AgentEvent[] }
   | { type: 'retire'; id: string; root: string | null } | { type: 'close'; id: string }
@@ -104,8 +105,6 @@ function collect(states: Record<string, SessionState>, event: Update) {
 }
 
 const projectName = (root: string | null) => root?.split(/[/\\]/).filter(Boolean).at(-1) || root || 'Conversa'
-/** Tools whose result is already part of the answer. */
-const talking = new Set(['query_data', 'show_result'])
 const conversationTitle = (events: AgentEvent[]) =>
   Array.from(events.find(event => event.type === 'task_started')?.prompt.trim().replace(/\s+/g, ' ') ?? '').slice(0, 200).join('') || 'Nova sessão'
 
@@ -215,6 +214,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   const [decisions, setDecisions] = useState<Record<string, Record<string, Decision>>>({})
   const session = sessions.find(item => item.session_id === selected)
   const events = selected ? states[selected]?.events ?? emptyEvents : emptyEvents
+  const { hidden, previous } = useMemo(() => transcript(events), [events])
   const draftId = selected ?? ''
   const draft = drafts[draftId] ?? ''
   const setDraft = (value: string, id = draftId) => setDrafts(items => ({ ...items, [id]: value }))
@@ -517,6 +517,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
   }
 
   function renderEvent(event: AgentEvent, index: number) {
+    if (hidden.has(event.seq)) return null
     const related = events.filter(item => item.task_id === event.task_id)
     const active = running && event.task_id === taskId
     switch (event.type) {
@@ -525,9 +526,20 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
         {event.leaves_network && <p className="prompt-away"><Icon name="alert" />Enviado para fora da sua rede: {modelOption(event.model).label}</p>}</Fragment>
       case 'attachment_notice': return <p className="muted" role="status" key={event.seq}>{event.message}</p>
       case 'assistant_text': return <div className="answer" key={event.seq}><Markdown>{event.text}</Markdown></div>
-      case 'result_shown': return <ResultCard key={event.seq} title={event.title} data={event.result} view={event.view} reading={event.reading} code={event.code} language={event.language} download={dataPort && workspace.download} />
+      case 'result_shown': {
+        const earlier = previous.get(event.seq)
+        return <Fragment key={event.seq}>
+          {earlier && <details className="row-group"><summary className="row"><Icon name="data" />
+            <span className="row-text">{earlier.length === 1 ? '1 consulta anterior' : `${earlier.length} consultas anteriores`}</span><Icon name="chevron" /></summary>
+            <ul>{earlier.map(item => <li key={item.seq}>{item.title}{item.code && <pre><code>{item.code}</code></pre>}</li>)}</ul>
+          </details>}
+          <ResultCard title={event.title} data={event.result} view={event.view} reading={event.reading} code={event.code} language={event.language} download={dataPort && workspace.download} />
+        </Fragment>
+      }
       case 'tool_requested': {
-        if (related.some(item => item.type === 'result_shown' && item.call_id === event.call_id)) return null
+        // While a query runs, the status line below already says so.
+        if (active && event.tool === 'query_data' && !related.some(item => item.type === 'tool_finished' && item.call_id === event.call_id)) return null
+        if (event.tool !== 'query_data' && related.some(item => item.type === 'result_shown' && item.call_id === event.call_id)) return null
         if (related.some(item => item.type === 'approval_requested' && item.call_id === event.call_id)) return null
         const previous = events[index - 1]
         const previousRequest = events[index - 2]
@@ -569,7 +581,7 @@ export function AgentWorkspace({ port, store, models, selectRoot, simulated = fa
         const proof = verifiedCommand(snapshot)
         const good = event.status === 'completed'
         // Uma resposta de conversa já é o resultado: só há o que resumir quando a IA usou alguma ferramenta.
-        if (good && !applied.length && !related.some(item => item.type === 'tool_requested' && !talking.has(item.tool))) return null
+        if (good && !applied.length && !related.some(item => item.type === 'tool_requested' && !resultTools.has(item.tool))) return null
         return <div className="task-summary" key={event.seq} data-state={good ? proof || !applied.length ? 'ok' : 'warn' : 'failed'}>
           <p className="summary-title"><Icon name={good ? 'check' : 'alert'} />{canInspect && applied.length ?
             <button type="button" className="delivery-link" onClick={() => inspect(applied[0].path, 'diff')}>{statusText[event.status]}</button> : statusText[event.status]}</p>

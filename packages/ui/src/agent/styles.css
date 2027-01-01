@@ -5,6 +5,7 @@
 .row-group summary { width: fit-content; border-radius: 8px; transition: color 140ms; }
 .row-group summary:hover { color: var(--text); }
 .row-group ul { margin: 2px 0 6px 7px; padding: 2px 0 2px 17px; list-style: none; border-left: 1px solid var(--line-strong); color: var(--muted); }
+.row-group pre { margin: 2px 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 summary > svg:last-child { width: 14px; height: 14px; opacity: .6; transform: rotate(-90deg); transition: transform 200ms var(--ease); }
 details[open] > summary > svg:last-child { transform: none; }
 details[open] > :not(summary) { animation: rise 200ms var(--ease); }

@@ -92,6 +92,8 @@ pub struct QueryData {
     pub view: Option<View>,
     #[serde(default)]
     pub python: bool,
+    #[serde(default)]
+    pub retry: bool,
 }
 
 fn optional_view<'de, D: serde::Deserializer<'de>>(
@@ -487,8 +489,9 @@ impl Available {
         (
             NAMES[8],
             "Consulta seus dados no catálogo do seu servidor. Faça uma pergunta completa, que se entenda sozinha, com período e filtros. O app mostra o resultado na conversa. Use python só se a pessoa pedir pandas ou se SQL não bastar.",
-            json!({"question":{"type":"string","minLength":1,"maxLength":2000},"view":{"enum":["chart","table"]},"python":{"type":"boolean"}}),
-            vec!["question"],
+            json!({"question":{"type":"string","minLength":1,"maxLength":2000},"view":{"enum":["chart","table"]},"python":{"type":"boolean"},
+                "retry":{"type":"boolean","description":"Use true quando esta consulta corrige, refaz ou amplia a anterior do mesmo pedido. A pessoa passa a ver só esta. Use false na primeira consulta ou para outro resultado que a pessoa também pediu."}}),
+            vec!["question", "retry"],
         ),
         (
             NAMES[9],

@@ -94,10 +94,12 @@
 .code-editor > textarea::placeholder { color: #7c7f8a; }
 .code-editor > pre { font-variant-ligatures: none; min-height: 62px; color: #d9d8dc; pointer-events: none; }
 .code-line { display: block; min-height: 1.65em; }
-.code-editor[data-numbered] { min-height: 0; margin: 0; border: 0; border-radius: 0; background: none; align-content: start; overflow: auto; scrollbar-width: thin; scrollbar-color: #ffffff26 transparent; }
+/* The text row sizes to the text; the field spans the rest so it still fills the pane and never scrolls itself. */
+.code-editor[data-numbered] { min-height: 0; margin: 0; border: 0; border-radius: 0; background: none; grid-template-rows: max-content 1fr; overflow: auto; scroll-padding-block: 12px; scrollbar-width: thin; scrollbar-color: #ffffff26 transparent; }
+.code-editor[data-numbered] > textarea { grid-row: 1 / -1; }
 .code-editor[data-numbered] > * { padding: 12px 20px 40px 56px; font-size: 13.5px; line-height: 1.7; }
 .code-editor[data-numbered] .code-line { position: relative; min-height: 1.7em; }
-.code-editor[data-numbered] > pre { min-height: 100%; counter-reset: line; }
+.code-editor[data-numbered] > pre { counter-reset: line; }
 .code-editor[data-numbered] .code-line::before { counter-increment: line; content: counter(line); position: absolute; left: -56px; width: 40px; text-align: right; color: #5f626d; }
 [data-code="word"] { color: #e79abf; }
 [data-code="text"] { color: #a9d8bd; }
